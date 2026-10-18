@@ -171,14 +171,23 @@ tweak proves unavoidable — none expected), `docs/QWEN36_METAL.md` (numbers).
   the flag stays strictly opt-in (`--mtp 0` default, no flip). The named follow-up lever: the
   draft-vocab subset head (CUDA's `STRATA_Q36_DRAFT_VOCAB`) — with the head over the most
   frequent tokens the draft calls stop paying the 248K-vocab GEMV twice per step.
-- **One fix landed from the M2 run (Gemini, `2bfa3bbe`), replacing my first `mtp_commit`:** the
-  M2 run exposed the kept-state application corrupting the recurrent state (the saved chunk-input
-  rows are not dependable for the re-run). The shipped variant is simpler and is what the gates
-  passed with: on a full accept it copies the window scratch states (which the chunk kernels
-  updated in the decode-exact per-token arithmetic) into the real S/conv; on a partial accept it
-  re-runs the kept prefix through `forward_prompt_chunk` against the real states (which stayed at
-  the accept point). Also added: the Q2_K GEMV kernels (`deq<T_Q2_K>`, BB=84) — the UD-Q2_K_XL
-  draft block's expert weights are Q2_K, which the pipeline tables did not register.
+- **One fix landed from the M2 run (Gemini, `2bfa3bbe`), replacing my first `mtp_commit` — the
+  precise cause, from the reviewer's note:** the chunk pass's scratch is transient per-layer —
+  each layer's projections overwrite `qkv_c`/`alpha_c`/`beta_c`, so by the end of the window's
+  pass those buffers hold only the LAST GDN layer's (layer 39's) values. My commit looped over
+  all 31 GDN layers reading the same buffers — 30 of them re-ran conv/GDN on another layer's
+  inputs (CUDA's verify mode saved per-layer `v_qkv[li]`/`v_alpha[li]`/`v_beta[li]` arrays; the
+  Metal chunk path has one shared set). The shipped variant avoids saved inputs entirely: on a
+  full accept it copies the window scratch states (which the chunk kernels updated in the
+  decode-exact per-token arithmetic) into the real S/conv; on a partial accept it re-runs the
+  kept prefix through `forward_prompt_chunk` against the real states (which stayed at the accept
+  point). Also added: the Q2_K GEMV kernels (`deq<T_Q2_K>`, BB=84) — the UD-Q2_K_XL draft block's
+  expert weights are Q2_K, which the pipeline tables did not register ("unhandled GEMV type 10"
+  at runtime).
+- **Lesson for a port of this design:** a commit that re-runs saved per-row inputs needs
+  PER-LAYER saved-input arrays (the CUDA `v_*[li]` pattern); the shared chunk scratch cannot
+  serve. Copying final states (full accept) / re-running full rows against the untouched real
+  states (partial accept) is the simpler correct shape on Metal.
 - Numbers land in `docs/QWEN36_METAL.md` §7; the roadmap T4 line records "green, gates verified,
   opt-in".
 
