@@ -159,6 +159,29 @@ tweak proves unavoidable — none expected), `docs/QWEN36_METAL.md` (numbers).
   -I third_party/ggml metal/src/engine/q36_metal.cpp` (the engine TU is Metal-free at the header
   level). The Metal gates themselves need the M2.
 
+## Gate results (M2, 2026-10-18, UD-Q2_K_XL) and the post-mortem
+
+- **Parity (gate 1): met.** `--mtp 2` vs `--mtp 0` token-identical on all 10 prompts, twice
+  (`q36_cmp_gate.py`: `identical: 10 of 10`, both passes); `q36_chunk_parity` 38/38
+  bit-identical; the base path byte-identical (T3's shipping-default parity re-verified the same
+  day on the same arg-parse code).
+- **Speed (gate 2): measured, target missed.** 5.6–11.7 tok/s with MTP against ~17.5–21.4 base,
+  accept rate ~15–25%. The step cost (two full-vocab draft-head passes + the draft block rows +
+  the 3-row window + the checkpoint copy) outweighs ~0.2 accepted tokens per step. Per the gate,
+  the flag stays strictly opt-in (`--mtp 0` default, no flip). The named follow-up lever: the
+  draft-vocab subset head (CUDA's `STRATA_Q36_DRAFT_VOCAB`) — with the head over the most
+  frequent tokens the draft calls stop paying the 248K-vocab GEMV twice per step.
+- **One fix landed from the M2 run (Gemini, `2bfa3bbe`), replacing my first `mtp_commit`:** the
+  M2 run exposed the kept-state application corrupting the recurrent state (the saved chunk-input
+  rows are not dependable for the re-run). The shipped variant is simpler and is what the gates
+  passed with: on a full accept it copies the window scratch states (which the chunk kernels
+  updated in the decode-exact per-token arithmetic) into the real S/conv; on a partial accept it
+  re-runs the kept prefix through `forward_prompt_chunk` against the real states (which stayed at
+  the accept point). Also added: the Q2_K GEMV kernels (`deq<T_Q2_K>`, BB=84) — the UD-Q2_K_XL
+  draft block's expert weights are Q2_K, which the pipeline tables did not register.
+- Numbers land in `docs/QWEN36_METAL.md` §7; the roadmap T4 line records "green, gates verified,
+  opt-in".
+
 ## Gate commands
 
 ```bash
