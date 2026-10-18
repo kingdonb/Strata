@@ -2,8 +2,11 @@
 
 ## Where attention runs today
 
-One shared helper serves both the decode step and the chunk path — `push_qsa_attention`
-(`metal/src/engine/q36_metal.cpp:356`, the `02d7aeec` pattern: shared, not mirrored):
+One shared helper serves three callers — `push_qsa_attention`
+(`metal/src/engine/q36_metal.cpp:374`, the `02d7aeec` pattern: shared, not mirrored): the decode step
+(`forward_token`), the chunk path (`forward_prompt_chunk`, which now threads `sk_force` and the MTP
+verify window's state overrides), and the MTP draft block's rows (`push_mtp_block_row`, against the
+draft block's own KV cache `s.mtp_kc`/`s.mtp_vc` — T4's `--mtp N`).
 
 - n_pos <= 8,192 (`SK_TG_CAP`): one `k_attn` dispatch per query row — grid (H), 128 threads,
   scores in dynamic threadgroup memory (`d.tg_mem = n_pos * 4`), one-pass structure:
@@ -86,11 +89,13 @@ from staged tiles in the P·V phase.
 ## Engagement, guards, plumbing
 
 - `const bool gqa = env_flag("STRATA_Q36M_ATTN_GQA")` beside the SK knob
-  (`q36_metal.cpp:1287`); threaded into `forward_token` (the `sk_force` pattern — 4 call sites) and
-  into `forward_prompt_chunk` (which currently hardcodes `sk_force=false`; the fold MUST reach the
-  chunk rows — the read acceleration is a measured gate). The selection lives inside
-  `push_qsa_attention`: fold on -> path A pair replaces `k_attn`, `k_attn_sk_part_gqa` replaces
-  `k_attn_sk_part` (merge common).
+  (`q36_metal.cpp:1629`); threaded alongside `sk_force` into `forward_token` (the 4 call sites),
+  `forward_prompt_chunk` (a parameter since T4 — it already threads `sk_force`), and the MTP helpers
+  (`push_mtp_block_row`, `mtp_draft`, `mtp_verify`, `mtp_commit` — the MTP draft rows and the
+  verify window's `(mtp_d + 1)`-row chunk pass are ordinary `push_qsa_attention` callers, so the
+  fold reaches them through the same parameter). The selection lives inside `push_qsa_attention`:
+  fold on -> path A pair replaces `k_attn`, `k_attn_sk_part_gqa` replaces `k_attn_sk_part`
+  (merge common).
 - Startup guards, knob-gated, printed like the `head_dim 256` refusals: HG < 2 (the fold is a
   no-op); HG x (D + SK_CELLS) x 4 B + slack vs the documented 32,768 B `maxThreadgroupMemoryLength`
   (no accessor in `mtl_rt.h` — hardcode with a comment). HG=8 needs 16 KB. Refuse, don't fall back.
@@ -115,9 +120,10 @@ from staged tiles in the P·V phase.
 
 ## Out of scope
 
-Default flips (the fold, `--prefill`); the CUDA engine's same redundancy (`src/qwen35/q36_engine.cu`,
-a later ticket); FP16 KV (T5); MTP (T4); the QSA indexer (not implemented on Metal — attention is
-dense over all cells there).
+Default flips (the fold, `--prefill` — T3 measured and declined the latter); the CUDA engine's same
+redundancy (`src/qwen35/q36_engine.cu`, a later ticket); FP16 KV (T5); MTP behavior changes (T4 is
+merged — this task only threads the flag through its helpers, exactly as `sk_force` already is);
+the QSA indexer (not implemented on Metal — attention is dense over all cells there).
 
 ## Notes for the implementer
 
@@ -125,14 +131,30 @@ dense over all cells there).
   `q36_cmp_gate.py` (compare two jsons, exit 1 on mismatch), `q36_chunk_parity` (38-stage
   bit-identity harness). The 4K ladder is the oracle; verify against the same-day base json, not a
   stored one.
-- Depth benchmark: no dedicated tool exists — build a ~4,098-token ids file (repeated filler ids,
-  the `q36_proto_edge.py` long_prompt pattern), run `q36_solo_gate.py --prompts <file> --args
-  "--native $Q36_MODEL --ctx 16384 --prefill 512" --n 128` fold off and on, same build, same day;
-  TTFT = the read, `len(toks)/(wall-ttft)` = the decode rate at pos ~4,100; `--log` captures the
-  per-chunk `PP` lines for the doc.
+- Depth benchmark (gate 4): `tools/qwen35/q36_prefill_bench.py` (landed with T3) is the tool — it
+  appends `--prefill` itself, generates deterministic seeded ids per (size, round) so the prefix
+  matcher never hides a read, discards the cold warm-up, and records TTFT, prompt tok/s AND decode
+  tok/s per row into JSON with the date. Two runs, same build, same day, env knob off then on:
+  `--args "--native $Q36_MODEL --ctx 16384" --sizes 2048,4098 --chunks 0,512 --rounds 3 --gen 128` —
+  the TTFT/prompt tok/s medians are the read delta (the ~243 s baseline at 4,098), the decode tok/s
+  median is the decode-at-depth delta (pos ~4,100-4,226, the 8 tok/s baseline); the 2K cell shows
+  the depth trend cheaply and mirrors T3's table shape. The env knob propagates
+  through the tool to the engine (inherited environment); the tool's own >=5x flip verdict is not
+  this gate's — read the raw rows. `bench/results/<date>-m2-q36-gqa/` for the two JSONs.
+- The `--prefill` default flip was measured and NOT taken (T3, merged): the chunk path reads
+  1.24-1.51x the token-by-token rate, the gain shrinking with depth as the KV re-read grows; the
+  flip scaffold sits at `default_prefill_chunk = 0` behind a measured >=5x gate. The fold's numbers
+  feed that question later — if the fold makes the chunked read much faster at depth, the flip
+  case changes; that decision stays out of this task.
+- MTP (T4, merged) is opt-in and off by default; the fold reaches its draft rows and verify windows
+  through the shared helper automatically. Cheap cross-check: `--mtp 2` with and without the fold
+  -> 10/10 (same argument as the SK cross-check: the folded kernels reproduce the unfolded rows'
+  floats exactly).
 - Cheap extra check: `STRATA_Q36M_ATTN_SK=1` with and without the fold should be 10/10 identical
   (the folded part reproduces the part kernel's partials exactly).
 - Files this task touches: `metal/kernels/q36.metal`, `metal/src/engine/q36_metal.cpp`,
   `metal/tests/q36_compile_test.cpp`, `docs/QWEN36_METAL.md`,
-  `docs/QWEN36_METAL_ROADMAP.md` (T6 State line). No shared headers -> the CUDA/HIP/SYCL builds
-  are untouched; say so in the PR description (the contributing rule).
+  `docs/QWEN36_METAL_ROADMAP.md` (T6 State line). The doc's GQA section lands as §8, mirroring
+  §6 (split-K + chunk prefill + the T3 bench table) and §7 (MTP): what it is, the knob, the
+  guards, the gates with commands, the measured numbers with hardware + date. No shared headers ->
+  the CUDA/HIP/SYCL builds are untouched; say so in the PR description (the contributing rule).
