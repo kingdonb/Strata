@@ -161,6 +161,8 @@ tweak proves unavoidable — none expected), `docs/QWEN36_METAL.md` (numbers).
 
 ## Gate results (M2, 2026-10-18, UD-Q2_K_XL) and the post-mortem
 
+Merged as PR #7 (https://github.com/kingdonb/Strata/pull/7) into `main`, 2026-10-18 — all gates
+verified on the branch before merge.
 - **Parity (gate 1): met.** `--mtp 2` vs `--mtp 0` token-identical on all 10 prompts, twice
   (`q36_cmp_gate.py`: `identical: 10 of 10`, both passes); `q36_chunk_parity` 38/38
   bit-identical; the base path byte-identical (T3's shipping-default parity re-verified the same
