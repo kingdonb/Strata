@@ -7,7 +7,7 @@
 - [x] Add a `--bench` mode to `metal/tests/q36_chunk_parity.cpp`: `k_gdn_chunk` vs prep + trio per-part timings at T = 512 and 2048 (published before any engine swap, per design)
 - [x] Add harness stages: prep bit-exact vs `k_gdn_chunk`'s inline norms/gates; WY trio vs `k_gdn_chunk` (y and final state rel < 1e-5, T ∈ {1, 3, 37, 300, 512}); extend `q36_compile_test`'s kernel list
 - [x] Wire the knob in `q36_metal.cpp`: read `STRATA_Q36M_GDN_WY` once in `run()`, compile the new pipelines in `init_prompt` only when on, dispatch the new sequence per GDN layer, scratch buffers sized for the run's largest chunk and counted into the startup working-set refusal
-- [ ] M2 round 1 (build, then on the Mac): `q36_chunk_parity` all-OK, `q36_compile_test` green, knobs-off base json 10/10 vs pre-change build (byte-identity), GDN-knob-on ladder 10/10 twice, per-part timings recorded
+- [~] M2 round 1 (build, then on the Mac): `q36_chunk_parity` all-OK, `q36_compile_test` green, knobs-off base json 10/10 vs pre-change build (byte-identity), GDN-knob-on ladder 10/10 twice, per-part timings recorded — **in progress: the M2 team pushed `4836ba99` (k_gdn_prep_c's HV was undeclared; fixed from `threadgroups_per_grid`) while running the compile test**
 
 ## Slice 2 — 2D tiled GEMM for the dense chunk projections (`STRATA_Q36M_DENSE_MMA=1`)
 
@@ -15,7 +15,7 @@
 - [x] Add `push_c_gemm` mirroring `push_c_gemv` for the eligible matrices (qkv, attn_gate, ssm_out, QSA q/k/v/attn_output, shared-expert gate/up/down); router/alpha/beta and routed experts unchanged; fp16 arena (2 × 40 MB) + accounting in `init_prompt` and the working-set refusal — done with ONE arena (the per-layer graph's dispatches are barrier-ordered, so there is nothing to ping-pong into); arena sized from the model's actual tensors whose type has a dq pipeline; already counted by the working-set gate (allocation order)
 - [x] Add the harness stage: MMA dense vs `k_gemv_c` (rel < 1e-3) for each eligible matrix at T = 512; extend the compile test; extend the bench mode with per-matrix `k_gemv_c` vs dequant+matmul timings — the parity stage runs at the harness geometry (T = 8, M = 8 inside a 64-row tile, NOUT = 96 inside two 64-wide tiles: the ragged-tile clamp the reviewer flagged); the T = 512/2048 timings live in the bench (attn_qkv shape, Q4_K + Q2_K)
 - [x] Wire the knob (same read-once pattern; composes with the GDN knob, SK and GQA folds)
-- [ ] M2 round 2: `q36_chunk_parity` all-OK, compile test green, knobs-off byte-identity 10/10, both-knobs-on ladder 10/10 twice, `--mtp 2` with knobs on 10/10 vs `--mtp 0`, per-part timings recorded
+- [~] M2 round 2: `q36_chunk_parity` all-OK, compile test green, knobs-off byte-identity 10/10, both-knobs-on ladder 10/10 twice, `--mtp 2` with knobs on 10/10 vs `--mtp 0`, per-part timings recorded — folded into the same M2 round as slice 1 (both slices share the task branch; the knobs are independent so each is validated separately within the round)
 
 ## Measurement, docs, and the flip decision
 

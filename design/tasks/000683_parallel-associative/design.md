@@ -143,6 +143,21 @@ Port shape in the q36 chunk path, behind `STRATA_Q36M_DENSE_MMA=1`:
   >12 TFLOPS sustained on the M2 for a 3B-active model (≈24.6 TFLOP per 4K prompt); requirements.md
   open question 1 carries the decision on how to gate that number.
 
+## Mid-flight events (2026-10-18/19, while the first M2 round ran)
+
+- The M2 team validated slice 1 as it landed and pushed `4836ba99` directly to the task branch:
+  `k_gdn_prep_c` used `HV` without declaring it (a class of bug the Linux side cannot catch — MSL
+  compiles only on the Mac); their fix reads it from `threadgroups_per_grid`, which needs no dispatch
+  change (builtins take no arg slot). Lesson recorded: audit new MSL for undeclared identifiers
+  before every Mac round; the dispatch-shape cross-check (arg counts vs buffer indices) is scriptable
+  and was done for all four kernels + the three MMA kernels.
+- Slice 2's commit landed on the same task branch (`3dca4b47`, rebased onto their fix) rather than a
+  separate stacked branch — the pending PR proposal was written for slice 1 only, so when it opens it
+  carries both slices. The knobs are independent, so the single M2 round validates each separately
+  (compile test + parity cover both; the ladder runs per knob combination). If the reviewer prefers
+  the two-PR split anyway: reject the proposal, and the branch splits into the task branch
+  (`4836ba99`) + a stacked `feature/000683-dense-mma` at `3dca4b47` rebased onto it.
+
 ## Implementation Notes (slice 2, updated while implementing)
 
 - **The donor kernels are reused verbatim, not ported.** `metal/kernels/q36_dense.metal` is a copy of
