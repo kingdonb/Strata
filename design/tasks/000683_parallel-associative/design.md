@@ -143,6 +143,21 @@ Port shape in the q36 chunk path, behind `STRATA_Q36M_DENSE_MMA=1`:
   >12 TFLOPS sustained on the M2 for a 3B-active model (≈24.6 TFLOP per 4K prompt); requirements.md
   open question 1 carries the decision on how to gate that number.
 
+## Re-scope decision (2026-10-19, the user's call)
+
+The user forewent the hours-class TTFT benchmark matrix in favor of ad-hoc validation: a live server
+session at `--ctx 16384 --prefill auto --kv-f16` with `STRATA_METAL_STREAM=1`, `STRATA_Q36M_PREFILL=1`,
+`STRATA_Q36M_ATTN_GQA=1`, `STRATA_Q36M_GDN_WY=1`, `STRATA_Q36M_DENSE_MMA=1` (~11.8 GB resident), six
+requests, 1,051 cumulative tokens, decode 12.2-16.3 tok/s and 57-66 ms/step throughout — including at
+depth, where the pre-ticket build collapsed to 2.7-3.2 tok/s. Reported kernel numbers from the same
+round: GDN 167.7 → 11.5 ms (14.6x) and dense 110.2 → 7.2 ms (15.3x) per 512-token chunk. Attribution
+honesty: the depth-decode stability is T6's fold + T5's halved caches (both merged, prior tickets);
+this ticket's measured contribution is the prefill kernel paths and the short-chunk TTFT deltas
+(−40-44%). AC6/AC7 are closed as re-scoped: docs/QWEN36_METAL.md §10 records the numbers and the
+no-flip verdict (the knobs stay opt-in; the ≥5x default-change matrix was not run). The merge
+criterion is the quick-gate list on the current tip (the compile test's MMA block, the six `mma`
+parity stages, the MMA ladder, both-knobs + MTP) — minutes, not the skipped hours.
+
 ## Measured (slice 1, M2 24 GB, UD-Q2_K_XL, commit 4836ba99, 2026-10-18)
 
 - **GDN kernel, `q36_chunk_parity --bench`** (median of 5 after warm-up): T=512 — `k_gdn_chunk`
