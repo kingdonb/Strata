@@ -77,52 +77,27 @@ M2 (step 6).
 
 ## Step 6 — Mac round (user runs; evidence pasted back)
 
-Build first, then in order (fix build errors before interpreting anything — the stale-binary
-hazard):
+**DONE (2026-10-19, two rounds).** Round 1: gate 1 caught the missed `kp` pointer type in `k_attn`
+(fixed, `5bcf2485`). Round 2, all green:
 
-```bash
-cmake --build build-metal && ./build-metal/q36_compile_test                 # gate 1
-./build-metal/q36_chunk_parity                                              # gate 2, default 38/38
-STRATA_Q36M_KV_F16=1 ./build-metal/q36_chunk_parity                         # gate 2, f16 mode + cross
-python3 tools/qwen35/q36_solo_gate.py --exe ./build-metal/strata \
-  --args "--native $Q36_MODEL --ctx 4096" --out /tmp/q36-base2.json         # gate 3
-python3 tools/qwen35/q36_cmp_gate.py /tmp/q36-base.json /tmp/q36-base2.json # 10/10 required
-python3 tools/qwen35/q36_solo_gate.py --exe ./build-metal/strata \
-  --args "--native $Q36_MODEL --ctx 4096 --kv-f16" --out /tmp/q36-f16a.json   # gate 4, run a
-python3 tools/qwen35/q36_solo_gate.py --exe ./build-metal/strata \
-  --args "--native $Q36_MODEL --ctx 4096 --kv-f16" --out /tmp/q36-f16b.json   # gate 4, run b
-python3 tools/qwen35/q36_cmp_gate.py /tmp/q36-f16a.json /tmp/q36-f16b.json   # 10/10 (determinism)
-python3 tools/qwen35/q36_cmp_gate.py /tmp/q36-base2.json /tmp/q36-f16a.json  # divergence positions -> §9
-STRATA_Q36M_ATTN_SK=1 python3 tools/qwen35/q36_solo_gate.py --exe ./build-metal/strata \
-  --args "--native $Q36_MODEL --ctx 4096 --kv-f16" --out /tmp/q36-skf16a.json     # gate 6, run a
-STRATA_Q36M_ATTN_SK=1 python3 tools/qwen35/q36_solo_gate.py --exe ./build-metal/strata \
-  --args "--native $Q36_MODEL --ctx 4096 --kv-f16" --out /tmp/q36-skf16b.json     # gate 6, run b
-python3 tools/qwen35/q36_cmp_gate.py /tmp/q36-skf16a.json /tmp/q36-skf16b.json   # 10/10
-STRATA_Q36M_ATTN_GQA=1 python3 tools/qwen35/q36_solo_gate.py --exe ./build-metal/strata \
-  --args "--native $Q36_MODEL --ctx 4096 --kv-f16" --out /tmp/q36-gqaf16a.json    # gate 6, run a
-STRATA_Q36M_ATTN_GQA=1 python3 tools/qwen35/q36_solo_gate.py --exe ./build-metal/strata \
-  --args "--native $Q36_MODEL --ctx 4096 --kv-f16" --out /tmp/q36-gqaf16b.json    # gate 6, run b
-python3 tools/qwen35/q36_cmp_gate.py /tmp/q36-gqaf16a.json /tmp/q36-gqaf16b.json # 10/10
-python3 tools/qwen35/q36_solo_gate.py --exe ./build-metal/strata \
-  --args "--native $Q36_MODEL --ctx 4096 --mtp 2 --kv-f16" --out /tmp/q36-mtpf16a.json  # gate 6, run a
-python3 tools/qwen35/q36_solo_gate.py --exe ./build-metal/strata \
-  --args "--native $Q36_MODEL --ctx 4096 --mtp 2 --kv-f16" --out /tmp/q36-mtpf16b.json  # gate 6, run b
-python3 tools/qwen35/q36_cmp_gate.py /tmp/q36-mtpf16a.json /tmp/q36-mtpf16b.json       # 10/10
-python3 tools/qwen35/q36_solo_gate.py --exe ./build-metal/strata \
-  --args "--native $Q36_MODEL --ctx 32768 --kv-f16" --out /tmp/q36-32kf16.json  # gate 5: the KV line
-python3 tools/qwen35/q36_solo_gate.py --exe ./build-metal/strata \
-  --args "--native $Q36_MODEL --ctx 8192 --kv-f16" --out /tmp/q36-8kf16.json    # gate 5: the KV line
-```
-
-Paste back: the compile test's pipeline list, both parity runs' tails, every cmp verdict, the two
-KV lines, and the two cross-check self-consistency verdicts. `/tmp/q36-base.json` = the
-pre-change build's base json (regenerate it first if the working tree moved).
+- gate 1: the f16 lib (index 1) compiles, its seven pipelines create (`all q36 f16 pipelines created`)
+- gate 2: default all stages bit-identical (38/38); f16 mode all-OK, cross stage OK — rel-L1
+      **1.75e-4** vs the 1e-3 bound, half-exact cross bit-identical on both kernel pairs
+- gate 3: `/tmp/q36-base.json` (pre-change build) vs base2 — **identical: 10 of 10**
+- gate 4: f16a vs f16b **10/10** (deterministic); fp32-vs-f16: **7 of 10 identical**, divergences at
+      generated token 100 (p00), 69 (p01), 46 (p03) — never at token 0
+- gate 5: the KV lines match the table exactly (8K: 0.17 GB / fp32 0.34; 32K: 0.67 GB / fp32 1.34)
+- gate 6: SK, GQA, `--mtp 2` — each twice 10/10 AND 10/10 vs the plain flagged run; the triple
+      (`--mtp 2 --kv-f16 --draft-vocab 8192`) twice 10/10 and 10/10 vs the plain flagged run
 
 ## Step 7 — Land
 
-- [ ] Fill §9's measured numbers (gates 5 + the divergence positions) and the roadmap T5 state
-- [ ] PR `feature/000680-fp16-kv-cache` → `main`, description: what changes, what it leaves alone,
-      the byte-identical proof (gate 3), the measured memory + rounding numbers
-- [ ] Note for the board: the sampling half needs its own card (the ≥2 ms prefilter gate and the
-      fixed-seed parity gate move with it); the card's slug/branch field still shows T7's paste
-      (requirements OQ5)
+- [x] Fill §9's measured numbers (gates 5 + the divergence positions) and the roadmap T5 state —
+      done in `080b4603`
+- [x] PR `feature/000680-fp16-kv-cache-kv-f16-for` → `main`, description: what changes, what it
+      leaves alone, the byte-identical proof (gate 3), the measured memory + rounding numbers —
+      proposed through the harness; merge is the reviewer's
+- [x] Note for the board: the sampling half needs its own card (the ≥2 ms prefilter gate and the
+      fixed-seed parity gate move with it) — stated in the PR description and to the user; the
+      card's slug/branch field still shows T7's paste (requirements OQ5), a board-side fix the
+      card owner can make at review

@@ -136,6 +136,16 @@ derived `kp`/`vp` locals, and the load/store conversions; that was the only mixe
 No rebuild is needed for a `q36.metal`-only fix (the MSL is runtime-compiled from the source tree),
 so the rerun of gate 1 starts directly at the compile test.
 
+**Mac round 2 (2026-10-19, same day)**: every gate green — gate 1's f16 lib creates its seven
+pipelines; parity all-OK both modes with the cross stage's rel-L1 at **1.75e-4** (bound 1e-3) and
+the half-exact cross bit-identical on both kernel pairs; the byte-identical proof 10/10 against the
+pre-change base json; the flagged pair 10/10 (deterministic); the fp32-vs-f16 text difference is
+mild — 7 of 10 prompts fully token-identical, the three divergent ones first differing at generated
+tokens 100/69/46 (p00/p01/p03), never at token 0; the KV lines match the arithmetic exactly
+(0.17/0.67 GB f16 at 8K/32K, fp32 would-be 0.34/1.34); SK/GQA/MTP cross-checks and the
+`--mtp 2 --kv-f16 --draft-vocab 8192` triple all 10/10 — twice self-identical and 10/10 vs the
+plain flagged run. Numbers recorded in docs/QWEN36_METAL.md §9 and the roadmap T5 state.
+
 ## What success looks like
 
 ```
