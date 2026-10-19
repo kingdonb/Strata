@@ -134,14 +134,17 @@ static void ref_k_attn(const Data& d, int n_pos, int ctx, float scale, std::vect
 // ---------------------------------------------------------------------- path A: the folded pair
 static void fold_k_attn(const Data& d, int n_pos, int ctx, float scale, std::vector<float>& out) {
     out.assign((size_t)H * D, 0.0f);
-    // k_attn_gqa_part: one threadgroup per kvh; qs staging (HG*D), then per thread tid the HG
-    // dots for its cells; scores to scratch [head][cell] (global head index, row stride n_pos)
+    // k_attn_gqa_part (v2): grid (HKV, ceil(n_pos/128)); one cell per thread, the group's q rows
+    // staged per threadgroup; scores to scratch [head][cell] (global head index, row stride n_pos)
     std::vector<float> scr((size_t)H * n_pos);
     std::vector<float> qs((size_t)HG * D);
     for (int kvh = 0; kvh < HKV; ++kvh) {
         for (int j = 0; j < HG * D; ++j) qs[j] = d.q[((size_t)(kvh * HG) * D) + j];
-        for (int tid = 0; tid < 128; ++tid)
-            for (int p = tid; p < n_pos; p += 128) {
+        const int tiles = (n_pos + 127) / 128;
+        for (int pt = 0; pt < tiles; ++pt)
+            for (int tid = 0; tid < 128; ++tid) {
+                const int p = pt * 128 + tid;
+                if (p >= n_pos) continue;
                 const float* kp = &d.kc[((size_t)kvh * ctx + p) * D];
                 for (int hh = 0; hh < HG; ++hh) {
                     const float* qh = &qs[(size_t)hh * D];
@@ -151,7 +154,8 @@ static void fold_k_attn(const Data& d, int n_pos, int ctx, float scale, std::vec
                 }
             }
     }
-    // k_attn_gqa_merge: per kvh, per head: max (tree-free), exp into the tile, block_sum, P.V
+    // k_attn_gqa_merge (v2): grid (HKV, HG) - the same per-head one-pass body, the head loop now
+    // hoisted into the grid; max (tree-free), exp into the tile, block_sum, P.V per head
     std::vector<float> et((size_t)n_pos);
     for (int kvh = 0; kvh < HKV; ++kvh) {
         for (int hh = 0; hh < HG; ++hh) {

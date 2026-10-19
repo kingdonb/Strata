@@ -169,38 +169,57 @@ the QSA indexer (not implemented on Metal — attention is dense over all cells 
   the dispatched n_chunk or the merge reads past the partials (the engine keeps these consistent
   per row by construction).
 
-## Wrap-up state and follow-up ticket caveats (2026-10-19)
+## Wrap-up state and follow-up ticket caveats (2026-10-19, updated after the live deep-decode finding)
 
 M2 gates reported by the user's run (Gemini driving): compile test green; forced-fold ladder 10/10;
-SK+GQA 10/10; `q36_chunk_parity` 38/38. The chunk LADDER with the fold and the depth bench (gate 4)
-were not run — the user's call; the doc's `Measured on the M2: pending` marker stays honest. PR #8
-opened for merge.
+SK+GQA and MTP+GQA cross-checks 10/10; `q36_chunk_parity` 38/38. The LIVE deep-context test then found
+the first merge-kernel revision collapsing deep decode to 2.7-3.2 tok/s (vs the 8 tok/s no-fold
+baseline at pos ~4,100): the (HKV)-grid merge looped the heads inside one threadgroup - bit-identical
+output (the sim was right about parity) but the per-head V re-walks streamed the whole n_pos x D
+slice through a too-small L1 once per head (V traffic UNFOLDED) on 2 threadgroups / 256 threads.
+FIXED on the branch: the head loop hoisted into the grid - merge grid (HKV, HG) = 16 threadgroups
+with k_attn's own per-head body; the score pass position-tiled (HKV, ceil(n_pos/128)). Every chain's
+arithmetic unchanged (host sim re-proven, 3 seeds x 2 gain variants). The deep-decode/read deltas of
+the FIXED pair are the pending M2 measurement (§8's commands).
 
 The user's post-merge direction: prefill speed is the showcase target; T5 (FP16 KV + sampling
-profile) is deferred; the next levers are the two Gemini scoped. Technical notes for whoever picks
-them up (verified against the kernels):
+profile) is deferred; Gemini scoped four tickets. Vetting notes for whoever picks them up:
 
-1. **The diagnosis is right.** `k_gdn_chunk` runs `for (int t = 0; t < T; ++t)` — the delta rule is
-   a serial T-step loop per head with ~3 threadgroup barriers per token (`block_sum` twice + one
-   explicit) — ~16K barrier-separated serial iterations per 512-token chunk across 31 GDN layers.
-   And the chunk projections are GEMV-shaped (`k_gemv_c` walks the tokens inside the threadgroup
-   per weight row — parity-preserving but not MMA-shaped). A parallel associative scan / WY-form
-   chunked GDN (the CUDA engine's docs already name WY as its future work) and a tiled 2D GEMM
-   are the two real remaining prefill ceilings.
-2. **Both levers break the structural bit-parity contract — say so in the ticket, up front.** The
-   scan reassociates the recurrence's fp composition; a simdgroup-MMA GEMM has its own fixed
-   internal K-dim accumulation order. Either changes ULPs vs the shipped sequential chain, and the
-   T2 history shows ULP reordering CAN flip greedy tokens (the row-blocked split-K vs `k_attn`
-   flip at layer 3). The realistic gate story: opt-in knob, EMPIRICAL 10/10 twice on the parity
-   prompts + documented tolerance, and an explicit fallback plan if empirical identity fails
-   (the lever is then dead for this model's parity contract, not tweakable). Do not promise
-   bit-parity these kernels cannot structurally give.
-3. **Do not oversell the fold from the 4K ladder.** The fold's target term only exists at depth;
-   4K is a parity gate (passed). If a deep-prefill showcase number is wanted before/with the scan
-   work, the 16K bench (§8's commands) is the measurement — ~30-60 min.
-4. **FP16 KV (deferred T5) is part of the speed story, not a distraction**: it is ~2x on the same
-   depth KV-read traffic the fold attacks (8x x 2x compounding on that term), plus the memory
-   halving. Worth sequencing after the scan/GEMM rather than dropping.
+1. **Ticket "fix deep decode" (Gemini's #1) was the merge-kernel bug - fixed on this branch** (see
+   above), not a separate ticket. What REMAINS as the follow-up experiment: the V-SHARED merge
+   variant - one thread owning one output dim's HG chains p-outer (`v` loaded once per (p, dim),
+   8 chains updated per load; per-tile e staging HG x TILE in threadgroup memory): V traffic 1x
+   (vs v2's per-head-once) BUT occupancy is capped at HKV x D = 512 threads by the parity contract
+   (a chain per (h, i) must stay in one thread, p-ascending; splitting the p range across
+   threadgroups re-rounds the chain tail). The depth regime looks latency-bound (the no-fold
+   baseline's effective KV bandwidth is ~2 GB/s, not 100), so in-flight-load count decides:
+   512 threads x 8-chain ILP ~ 2,048 threads x 2-chain ILP - plausible win, MEASURE IT behind the
+   knob before flipping anything. Grid shape: (HKV, D / dims-per-thread) dim-tiles; p cannot tile.
+2. **Draft-vocab subset head for MTP (Gemini's #2): legit, no dependencies.** Matches the CUDA
+   engine's STRATA_Q36_DRAFT_VOCAB and T4's verdict. Parity-safe by construction: drafts only
+   PROPOSE; the verify window's main-model argmax still decides, so the kept text is unchanged.
+   The full-vocab draft head GEMV reads ~2.5 GB per draft row at this vocab - that is the whole
+   MTP problem on a 100 GB/s bus; a 4-8K subset is ~40-80 MB.
+3. **FP16 KV cache (Gemini's #3 = deferred T5): legit, no hard dependencies, but sequence it AFTER
+   the deep-decode fix is measured** - it multiplies whatever the attention fix achieves (~2x on
+   the same KV-read term at depth, plus the cache-memory halving). NOT bit-parity (fp16 storage
+   rounds the cached values): opt-in with the documented text difference, per the roadmap's T5
+   scope. The fp32 unpack happens in the attention kernels' dot loops - the fold's scratch scores
+   stay fp32.
+4. **Associative scan + tiled GEMM (Gemini's #4): legit as the prefill lever, do it LAST and with
+   relaxed-gate expectations.** Both reorder fp arithmetic (the scan reassociates the recurrence's
+   composition; MMA has its own K-dim order) - the structural 10/10 contract cannot hold; the gate
+   story is opt-in knob + EMPIRICAL 10/10 twice + documented tolerance + an explicit fallback if
+   empirical identity fails (T2's history shows ULP reordering CAN flip greedy tokens). The
+   1,500-3,000 tok/s projection is the doc's Section 4 estimate, not a measurement - scope the
+   ticket around the measured delta, whatever it is. Depends on the deep-decode fix being measured
+   first (the read's depth term must be honestly attributed before the GDN term is optimized).
+   Note the GDN scan is position-INDEPENDENT work: it fixes the flat per-chunk cost, the fold
+   (K side) fixes the position-growing term - both needed for the full prefill win.
+
+Order: deep-decode fix (done, measure next) -> draft-vocab (independent, safe win) -> scan+GEMM
+(the big prefill lift) -> FP16 KV (the multiplier). The chunk-ladder-with-fold check and the
+16K bench from the runbook are the immediate M2 items for THIS branch.
 
 ## Notes for the implementer
 
