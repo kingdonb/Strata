@@ -143,3 +143,36 @@ python3 tools/qwen35/q36_cmp_gate.py /tmp/q36-mtp.json  /tmp/q36-dv.json   # 10/
 - The frequency-ordered subset-file mechanism for q36 (`draft_vocab.bin`-style) — open question 1.
 - Any `--mtp` default flip — stays governed by the roadmap's ≥1.2× rule (T4/T5).
 - GPU-side pick kernels, KV-cache fp16 (T5), `--batch-mtp` interactions.
+
+## Implementation notes (added during implementation)
+
+- **Review answers folded in** (all four open questions resolved by the reviewer): first-N-rows kept
+  as designed (no file mechanism); `{4096, 8192, 16384}` all in the measurement matrix (16,384 costs
+  only ~0.19 ms/step more than 8,192 for far wider coverage); "recommended for English/code,
+  opt-in, CJK trade-off documented" is the approved verdict shape; the 20–25+ tok/s figure is
+  aspirational — the merge gates are the deterministic ones (build + compile test, 10/10 parity
+  twice, the stderr traffic line, the table recorded in docs).
+- **What changed** (commit `acd8c8a0`): `metal/src/engine/q36_metal.cpp` only (+ 3 docs). `run()`
+  gains `draft_vocab` parsing (one branch beside `--mtp`), a resolution block after the MTP-block
+  check (flag wins → env fallback → `draft_n = max(0, ·)`; the ≥ n_vocab note + full-head fallback;
+  the `--mtp 0` no-effect note), and the startup traffic line. `mtp_draft()` gains the `int draft_n`
+  parameter, builds `Tensor head_v = m.W("output.weight")`, sets `head_v.shape[1] = nv` when
+  restricted, and bounds both `mtp_argmax` calls to `nv`. Both call sites (serve loop, CLI loop)
+  pass `draft_n`. Nothing else moved: `s.mtp_logits`, the verify window, `mtp_commit` and the
+  working-set refusal math are byte-for-byte the old code (checked in the diff).
+- **A simplification made during implementation:** the spec's "note when the value is clamped or
+  ineffective" collapses to exactly two notes — the ≥ n_vocab full-head fallback note and the
+  `--mtp 0` no-effect note. An explicit `--draft-vocab 0` is the documented off, so it stays silent;
+  a draft-vocab branch for "0 given" would have printed a misleading "ignoring" note and was removed
+  before commit.
+- **Validation on this box is review-only:** `metal/CMakeLists.txt` refuses to configure off Apple
+  (`if(NOT APPLE) FATAL_ERROR`), and `q36_metal.cpp` includes `mtl_rt.h` (Metal framework) — so no
+  local compile, no local run. The validation that was possible: the full-diff read, a grep proving
+  `mtp_draft` has exactly two call sites (serve ~2193, CLI ~2320) and no batch-MTP path on Metal q36,
+  and a check that `Model::W` returns a const ref (the local `Tensor head_v` copy is safe) and that
+  every loaded tensor gets `row_bytes` (so the stderr line prints real bytes). The reviewer also
+  confirmed the kernel side: `k_gemv_lpr8` bounds-checks `o >= p.n_out` (q36.metal:119), and
+  N ∈ {4096, 8192, 16384} make exact grids.
+- **M2 gate state:** pending, recorded as such in docs/QWEN36_METAL.md §7 ("M2 numbers: **pending**")
+  and in the roadmap's T4.5 entry — the same honest state the T6 ticket recorded mid-flight
+  (`c5ba697b`). The exact commands are in the doc; the verdict line gets filled by the M2 run.
