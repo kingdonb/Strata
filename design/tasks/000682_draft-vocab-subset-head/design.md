@@ -192,3 +192,15 @@ python3 tools/qwen35/q36_cmp_gate.py /tmp/q36-mtp.json  /tmp/q36-dv.json   # 10/
   compare, the `{4096, 8192, 16384}` measurement table, and the GQA-composability run
   (`STRATA_Q36M_ATTN_GQA=1 --mtp 2 --draft-vocab 8192`, task-4338 — first points seen: 5.5-8.0
   tok/s on the first three prompts).
+- **Final M2 verdict (2026-10-19, all gates complete):** build + `q36_compile_test` clean;
+  `q36_chunk_parity` 38/38; parity 10/10 ×3 (`--mtp 2 --draft-vocab 8192` vs `--mtp 0`, vs
+  `--mtp 2` full head, and the GQA combo vs `--mtp 0` — the two opt-ins compose); traffic 9.4 MB
+  of 286 MB per draft step (30.4×). Speed: 5.0–8.7 tok/s vs the ~17 base at a ~15–25% accept rate
+  → the ≥1.2× rule is **not met**; both flags ship strictly opt-in. **The key lesson for the next
+  MTP-on-Metal attempt:** the draft head was never the binding constraint — with the head cut
+  30.4×, the round's traffic is dominated by the verify window (three rows through all 40 layers
+  per round) at the ~15–25% acceptance the draft block itself delivers. MTP turns net-positive on
+  the M2 only through the window (a cheaper per-row window cost or a materially higher accept
+  rate), not through the head; the {4096, 16384} rows were deliberately left unmeasured for that
+  reason (stated in docs/QWEN36_METAL.md §7). Commits `acd8c8a0`..`0f018bc3` on
+  `feature/000682-draft-vocab-subset-head`; pull request #9 (kingdonb/Strata) carries all of it.
