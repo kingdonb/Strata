@@ -7,7 +7,7 @@ M2 (step 6).
 
 ## Step 1 — The kernels (`metal/kernels/q36.metal`)
 
-- [ ] The `STRATA_KV_F16` typedef block (`KV_T` = `half` / `float`) near the program-scope
+- [~] The `STRATA_KV_F16` typedef block (`KV_T` = `half` / `float`) near the program-scope
       constants (`enum`, not `constexpr` — docs §6's MSL note)
 - [ ] The seven kernels' `kc`/`vc` params → `device (const) KV_T*` (indices/arity unchanged):
       `k_attn_prep` (L305), `k_attn` (L366), `k_attn_sk_part` (L549), `k_attn_gqa_part` (L655),
