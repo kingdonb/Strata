@@ -75,11 +75,11 @@ static float sk_sum(const float perthread[256]) {
 struct Data {
     std::vector<float> q, kc, vc, gate;
     enum { QROWS = 128 };   // row = t*H + h; the deepest sim shape reaches row 127
-    Data(int ctx, std::mt19937& rng)
+    Data(int ctx, std::mt19937& rng, float gain = 1.0f)
         : q((size_t)QROWS * D), kc((size_t)HKV * ctx * D), vc((size_t)HKV * ctx * D), gate((size_t)QROWS * D) {
         std::normal_distribution<float> nd(0.0f, 1.0f);
-        for (auto& x : q) x = nd(rng);
-        for (auto& x : kc) x = nd(rng);
+        for (auto& x : q) x = nd(rng) * gain;
+        for (auto& x : kc) x = nd(rng) * gain;
         for (auto& x : vc) x = nd(rng);
         for (auto& x : gate) x = nd(rng);
     }
@@ -329,11 +329,14 @@ static void compare(const char* what, const std::vector<float>& a, const std::ve
     }
 }
 
-int main() {
-    std::mt19937 rng(12345);
+int main(int argc, char** argv) {
+    const unsigned base_seed = argc > 1 ? (unsigned) std::atoi(argv[1]) : 12345;
     const int ctx = 8192;
-    Data d(ctx, rng);
-    const float scale = 1.0f / std::sqrt((float)D);
+    for (int variant = 0; variant < 2; ++variant) {
+        const float gain = variant == 0 ? 1.0f : 40.0f;   // variant 1: large scores, exercises exp(s - mx) near the top
+        std::mt19937 rng(base_seed + variant * 7919);
+        Data d(ctx, rng, gain);
+        const float scale = 1.0f / std::sqrt((float)D);
 
     const int npos_list[] = {1, 2, 127, 128, 129, 255, 256, 257, 1000, 4097, 8191, 8192};
     for (int n_pos : npos_list) {
@@ -375,6 +378,7 @@ int main() {
         compare(what, oa, ob);
     }
 
+    }   // variants
     std::printf(fails == 0 ? "ALL BIT-IDENTICAL\n" : "%d COMPARISONS FAILED\n", fails);
     return fails == 0 ? 0 : 1;
 }
