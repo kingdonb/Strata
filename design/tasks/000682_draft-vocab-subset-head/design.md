@@ -214,3 +214,11 @@ python3 tools/qwen35/q36_cmp_gate.py /tmp/q36-mtp.json  /tmp/q36-dv.json   # 10/
   which their 4,096 sweep makes half-stale) and close the task. Coordination lesson: when a
   hardware runner is filling a doc table, the implementation agent should freeze edits to that
   region and own only the spec-tracking side (helix-specs).
+- **Merged (2026-10-19):** the M2 runner pulled (clean fast-forward), filled the complete sweep
+  table (`a0d37da6`: {4096, 8192, 16384} — parity 10/10 each, traffic 60.6×/30.4×/15.1×, speeds
+  5.0–8.8 / 5.0–8.7 / 5.5–11.1 tok/s, no-flag baseline compare 10/10, GQA combo 10/10) and removed
+  my now-stale "left unmeasured" sentence while doing it — so no reconciliation commit was needed.
+  Pull request #9 merged to main (`0042bda5`). The last finding worth carrying forward: wider
+  coverage measurably improves acceptance (16,384 is the best N measured, 11.1 tok/s on code) but
+  cannot beat the verify window's cost at a ~15–25% band — the next MTP-on-Metal lever is the
+  window or the draft block's quality, not the head.
