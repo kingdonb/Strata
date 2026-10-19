@@ -2,7 +2,7 @@
 
 ## Slice 1 — GDN parallel associative scan (`STRATA_Q36M_GDN_WY=1`)
 
-- [ ] Add the per-token prep kernel `k_gdn_prep_c` to q36.metal: reads `conv_out_c`, produces `qn`/`kn`/`vc`/`gb` using `k_gdn_chunk`'s exact norm/gate arithmetic and reduction order (bit-identical by construction); grid parallel over (head, token)
+- [~] Add the per-token prep kernel `k_gdn_prep_c` to q36.metal: reads `conv_out_c`, produces `qn`/`kn`/`vc`/`gb` using `k_gdn_chunk`'s exact norm/gate arithmetic and reduction order (bit-identical by construction); grid parallel over (head, token)
 - [ ] Port the WY trio (`gdn_cprep_c`, `gdn_cstate_c`, `gdn_cout_c`) from `metal/kernels/gdn_prompt.metal` to the q36 state layout `S[(h*D + i)*D + j]` and buffers, GC = 32, ragged-T guards intact
 - [ ] Add a `--bench` mode to `metal/tests/q36_chunk_parity.cpp`: `k_gdn_chunk` vs prep + trio per-part timings at T = 512 and 2048 (published before any engine swap, per design)
 - [ ] Add harness stages: prep bit-exact vs `k_gdn_chunk`'s inline norms/gates; WY trio vs `k_gdn_chunk` (y and final state rel < 1e-5, T ∈ {1, 3, 37, 300, 512}); extend `q36_compile_test`'s kernel list
