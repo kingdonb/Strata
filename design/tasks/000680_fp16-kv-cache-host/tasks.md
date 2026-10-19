@@ -7,47 +7,60 @@ M2 (step 6).
 
 ## Step 1 — The kernels (`metal/kernels/q36.metal`)
 
-- [~] The `STRATA_KV_F16` typedef block (`KV_T` = `half` / `float`) near the program-scope
-      constants (`enum`, not `constexpr` — docs §6's MSL note)
-- [ ] The seven kernels' `kc`/`vc` params → `device (const) KV_T*` (indices/arity unchanged):
+- [x] The `STRATA_KV_F16` typedef block (`KV_T` = `half` / `float`) near the program-scope
+      constants (`enum`, not `constexpr` — docs §6's MSL note) — placed directly before `k_attn_prep`
+      (the first KV kernel; the SK_ enums live later in the file, after the split-K preamble)
+- [x] The seven kernels' `kc`/`vc` params → `device (const) KV_T*` (indices/arity unchanged):
       `k_attn_prep` (L305), `k_attn` (L366), `k_attn_sk_part` (L549), `k_attn_gqa_part` (L655),
       `k_attn_gqa_merge` (L695), `k_attn_sk_part_gqa` (L753), `k_attn_prep_chunk` (L1323)
-- [ ] Loads convert at the load site (`float(kp[i])`), stores once (`(KV_T)v`); the fp32 chains
-      between untouched; no other kernel's params change; no vectorization introduced
+- [x] Loads convert at the load site (`float(kp[i])`), stores once (`(KV_T)v`); the fp32 chains
+      between untouched; no other kernel's params change; no vectorization introduced.  One forced
+      structural note: both prep kernels built their store target as a ternary over `q` and `kc`
+      (`device float* dst = isq ? q + ... : kc + ...`) — under the define that ternary mixes `float*`
+      and `half*`, so the store became an `if (isq) q[...] = v; else kc[...] = (KV_T)v;` inside the
+      same loop (same math, same values stored; the local `kp`/`vp` pointers in the split-K kernels
+      are `KV_T*` now, their loads wrapped where read)
 - Accept: the default build's source diff is casts-only (reviewable by eye); MSL checked on the
   Mac in step 6 (gate 1–2)
 
 ## Step 2 — The engine (`metal/src/engine/q36_metal.cpp`)
 
-- [ ] Arg loop (~L1585–1624): `else if (a == "--kv-f16")` → `kv_f16`, + the house-style stderr line
-- [ ] `Pipelines`: `kv_f16`, `lib_f16`, the seven f16 pipeline members, `init_kv_f16(cx)` —
+- [x] Arg loop (~L1585–1624): `else if (a == "--kv-f16")` → `kv_f16`, + the house-style stderr line
+- [x] `Pipelines`: `kv_f16`, `lib_f16`, the seven f16 pipeline members, `init_kv_f16(cx)` —
       `cx.compile({"quant.metal", "q36.metal"}, "#define STRATA_KV_F16 1\n")` + the seven
       `cx.pipeline(lib_f16, ...)`; called from `run()` right after `pipes.init(cx)`, flag-gated,
       before `init_prompt`
-- [ ] Selection: `push_qsa_attention`'s four reader variants × f16; the three writer sites
+- [x] Selection: `push_qsa_attention`'s four reader variants × f16; the three writer sites
       (`forward_token` ~L599, `forward_prompt_chunk` ~L1049, `push_mtp_block_row` ~L1361)
-- [ ] Allocation: `cache_bytes` at the layer loop (~L1900) and the MTP block (~L1920) use
+- [x] Allocation: `cache_bytes` at the layer loop (~L1900) and the MTP block (~L1920) use
       2-or-4 B/elem; `reset()` untouched (memsets on `b.bytes`)
-- [ ] The gate: `mtp_bytes`' draft term (~L1878) 2-or-4; when `kv_f16`, `est` += the main-KV
+- [x] The gate: `mtp_bytes`' draft term (~L1878) 2-or-4; when `kv_f16`, `est` += the main-KV
       projection (`n_qsa` via `is_qsa_layer`) — default path's `est` untouched (requirements OQ1)
-- [ ] The KV line after the caches are up (real bytes + fp32 would-be; the design's example)
-- Accept: `g++ -fsyntax-only` where the headers allow; the no-flag code path reads as today
+- [x] The KV line after the caches are up (real bytes + fp32 would-be; the design's example)
+- Accept: `g++ -fsyntax-only` where the headers allow — DONE: `g++ -fsyntax-only -Imetal/src -Iinclude
+  -Ithird_party/ggml -std=c++17 metal/src/engine/q36_metal.cpp` exits 0 on Linux (mtl_rt.h is plain C++);
+  the no-flag code path reads as today (every f16 reference is flag-gated)
 
 ## Step 3 — The compile test (`metal/tests/q36_compile_test.cpp`)
 
-- [ ] Compile the f16 lib (the prelude define) and create the seven f16 pipelines, printed like
+- [x] Compile the f16 lib (the prelude define) and create the seven f16 pipelines, printed like
       the rest
-- Accept (M2): gate 1 — green, f16 pipelines listed
+- Accept (M2): gate 1 — green, f16 pipelines listed (Linux: syntax pass only)
 
 ## Step 4 — The harness (`metal/tests/q36_chunk_parity.cpp`)
 
-- [ ] `STRATA_Q36M_KV_F16=1`: compile both libs; attention-stage pipelines from `lib_f16`
+- [x] `STRATA_Q36M_KV_F16=1`: compile both libs; attention-stage pipelines from `lib_f16`
       (`p_prep`, `p_prep_c`, `p_sk_part`; `p_sk_merge` from the default lib)
-- [ ] Stage 12: half-sized `kc1/kc2/vc1/vc2` + byte-wise compare
-- [ ] Stage 13: `kc`/`vc` seeded through the float→half rounding once; att compares unchanged
-- [ ] New cross stage (f16 mode only, the 39th line): half-exact cache → `k_attn` and the split-K
-      pair bit-identical across libs; random-cache rel-L1 printed, bounded 1e-3
-- Accept (M2): gate 2 — default mode 38/38, f16 mode all-OK incl. the cross stage
+- [x] Stage 12: half-sized `kc1/kc2/vc1/vc2` + byte-wise compare (`check_bytes`, new helper — the
+      float `check()` would misread half pairs as one float)
+- [x] Stage 13: `kc`/`vc` seeded through the float→half rounding once (`ref::f32_to_f16`, already
+      linked into this harness); att compares unchanged
+- [x] New cross stage (f16 mode only, the 39th line): half-exact cache → `k_attn` and the split-K
+      pair bit-identical across libs (memcmp on the float outputs); random-cache rel-L1 printed,
+      bounded 1e-3 — the qsa_parity metric `sum|a−b|/sum|a|`, max over both kernel pairs
+- Accept (M2): gate 2 — default mode 38/38, f16 mode all-OK incl. the cross stage.  Linux notes:
+  both test files syntax-pass with the same include set the engine needs; the seeding helpers are
+  `ref::f32_to_f16`/`ref::f16_to_f32` (ref_quant.h, already a harness include)
 
 ## Step 5 — The docs
 
