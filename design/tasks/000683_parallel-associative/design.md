@@ -143,6 +143,43 @@ Port shape in the q36 chunk path, behind `STRATA_Q36M_DENSE_MMA=1`:
   >12 TFLOPS sustained on the M2 for a 3B-active model (≈24.6 TFLOP per 4K prompt); requirements.md
   open question 1 carries the decision on how to gate that number.
 
+## Implementation Notes (slice 1, updated while implementing)
+
+- **Scale placement resolved.** The donor folds no scale into `qn` and applies 1/sqrt(128) once at the
+  output write (`gdn_scan_r` L218, `gdn_cout` L483); q36's decode folds 1/sqrt(D) into `sh_q`
+  (k_gdn L256) and applies none at output — the same total scaling, one factor each. The port follows
+  q36's convention: `k_gdn_prep_c` folds the scale into `qn`, `k_gdn_cout_c` writes `o` unscaled. This
+  makes the WY path's `o` directly comparable to `k_gdn_chunk`'s `out` buffer.
+- **The port's only structural change is the state indexing** (donor `S[(i·hv+h)·S+j]` → q36
+  `S[(h·D+i)·D+j]`, i.e. the cstate load/store lines; `o`, `qn`, `kn`, `vc`, `gb`, `U`, `W`, `delta`,
+  `lgo` keep the donor's expressions verbatim). The donor orientation maps cleanly: the cstate
+  thread's 16 registers hold `S[h][value j][key i0..i0+15]`, which also makes the q36 state access
+  contiguous (the donor's was stride-`hv·S`).
+- **What the harness can and cannot check GPU-vs-GPU** (adjusted AC2 reading): the v copy and the
+  beta gate are bit-exact checks (vc vs the conv v-slice; gb.y vs `k_gdn_gb`'s transform — a compiled
+  but never-dispatched kernel, ideal as a reference). The q/k norms cannot be isolated (simd_sum's
+  tree is GPU-defined, and `k_gdn_chunk` keeps its norms inline) — they are bit-identical **by
+  construction** (the same `block_sum`, the same 128-thread mapping per (token, head), the same
+  formulas) and guarded by the composite rel bounds (`wy out`/`wy S` < 1e-5, `wy out 2c`/`wy S 2c` at
+  T = 40 for the multi-chunk + ragged-tail path). gb.x has no GPU-vs-GPU check (no exp-elementwise
+  kernel to reference); it is covered by the composite bounds.
+- **A harness bug caught while writing stage 9b:** stage 9's runs mutate S1/S2 to their FINAL states,
+  so the WY stage needed a pristine copy of the initial state (`S0`, added to stage 9) — otherwise the
+  comparison would have compared two different token walks.
+- **AC8 is satisfied by allocation order, not an est change:** the WY scratch allocates inside the
+  `ct > 0` block, which runs BEFORE the working-set refusal — `cx.allocated()` already counts it, so
+  the est arithmetic needed no edit (mtp_bytes/kv_est are the only not-yet-allocated terms the gate
+  adds manually). A stderr line prints the scratch size when the knob engages.
+- **Knob read-once implemented as a function-local static** (`q36_gdn_wy()` next to `env_flag`) —
+  process-lifetime, so the MTP verify window and the commit re-run cannot diverge; signatures stay
+  untouched (no param threading needed). Slice 2's `q36_dense_mma()` will follow the same shape.
+- **Kernel names**: `k_gdn_prep_c`, `k_gdn_cprep_c`, `k_gdn_cstate_c`, `k_gdn_cout_c` in q36.metal
+  (the `k_*_c` chunk-kernel convention; the donor's `gdn_c*` names stay in the donor lib). Host-side
+  width constants `WY_GC = 32` / `WY_S = 128` sit next to the SK_* constants, with the
+  `ssm_state_size != 128` startup guard.
+- **Validation state**: all three C++ files pass `g++ -fsyntax-only -std=c++17` on Linux; the MSL
+  compiles only on the Mac (task 6's round). Brace/paren balance and kernel count checked by script.
+
 ## Codebase notes for the implementer (learned while writing this spec)
 
 - **Two Metal prompt paths exist.** `q36_metal.cpp` (this ticket's target, the Qwen3.6-35B-A3B
