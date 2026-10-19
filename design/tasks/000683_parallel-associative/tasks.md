@@ -11,10 +11,10 @@
 
 ## Slice 2 — 2D tiled GEMM for the dense chunk projections (`STRATA_Q36M_DENSE_MMA=1`)
 
-- [ ] Port `act_f16` / `dq_f16<F>` / `gemm_f16<TM,TN,SG>` from `metal/kernels/dense_mm.metal` into the q36 chunk library (or reuse the donor lib), with the q36 dense matrices' type set covered
-- [ ] Add `push_c_gemm` mirroring `push_c_gemv` for the eligible matrices (qkv, attn_gate, ssm_out, QSA q/k/v/attn_output, shared-expert gate/up/down); router/alpha/beta and routed experts unchanged; fp16 arena (2 × 40 MB) + accounting in `init_prompt` and the working-set refusal
-- [ ] Add the harness stage: MMA dense vs `k_gemv_c` (rel < 1e-3) for each eligible matrix at T = 512; extend the compile test; extend the bench mode with per-matrix `k_gemv_c` vs dequant+matmul timings
-- [ ] Wire the knob (same read-once pattern; composes with the GDN knob, SK and GQA folds)
+- [x] Port `act_f16` / `dq_f16<F>` / `gemm_f16<TM,TN,SG>` from `metal/kernels/dense_mm.metal` into the q36 chunk library (or reuse the donor lib), with the q36 dense matrices' type set covered — done as `metal/kernels/q36_dense.metal`, a verbatim donor copy (+3 dq types), compiled only when the knob is on with the donor set quant+units+mma
+- [x] Add `push_c_gemm` mirroring `push_c_gemv` for the eligible matrices (qkv, attn_gate, ssm_out, QSA q/k/v/attn_output, shared-expert gate/up/down); router/alpha/beta and routed experts unchanged; fp16 arena (2 × 40 MB) + accounting in `init_prompt` and the working-set refusal — done with ONE arena (the per-layer graph's dispatches are barrier-ordered, so there is nothing to ping-pong into); arena sized from the model's actual tensors whose type has a dq pipeline; already counted by the working-set gate (allocation order)
+- [x] Add the harness stage: MMA dense vs `k_gemv_c` (rel < 1e-3) for each eligible matrix at T = 512; extend the compile test; extend the bench mode with per-matrix `k_gemv_c` vs dequant+matmul timings — the parity stage runs at the harness geometry (T = 8, M = 8 inside a 64-row tile, NOUT = 96 inside two 64-wide tiles: the ragged-tile clamp the reviewer flagged); the T = 512/2048 timings live in the bench (attn_qkv shape, Q4_K + Q2_K)
+- [x] Wire the knob (same read-once pattern; composes with the GDN knob, SK and GQA folds)
 - [ ] M2 round 2: `q36_chunk_parity` all-OK, compile test green, knobs-off byte-identity 10/10, both-knobs-on ladder 10/10 twice, `--mtp 2` with knobs on 10/10 vs `--mtp 0`, per-part timings recorded
 
 ## Measurement, docs, and the flip decision

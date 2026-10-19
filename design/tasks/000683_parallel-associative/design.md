@@ -143,6 +143,41 @@ Port shape in the q36 chunk path, behind `STRATA_Q36M_DENSE_MMA=1`:
   >12 TFLOPS sustained on the M2 for a 3B-active model (≈24.6 TFLOP per 4K prompt); requirements.md
   open question 1 carries the decision on how to gate that number.
 
+## Implementation Notes (slice 2, updated while implementing)
+
+- **The donor kernels are reused verbatim, not ported.** `metal/kernels/q36_dense.metal` is a copy of
+  `dense_mm.metal` (the repo's "copied from; keep in step" convention) with three more dq types —
+  `T_Q2_K`, `T_IQ2_XS`, `T_IQ3_XXS` — the types `k_gemv_c` has and the donor's dq list lacked. They
+  work through the GENERIC `DW<F>` path (mma.metal's primary template, which delegates to quant.metal's
+  `deq<F>`, which covers them — specializations verified at quant.metal L157/L185/L336/L406/L436). The
+  q36-side lib compiles the donor set `quant + units + mma` (mma.metal is DW<F>'s home and
+  self-instantiates) only when the knob is on — the no-flag startup compiles nothing extra.
+- **The dq_f16 host names are numeric** (`dq_f16_12` for Q4_K): the donor's two-level `DQ_` macro
+  exists precisely to force the type-token macros (quant.metal's `#define T_Q4_K 12`) to expand before
+  stringification. The q36 host enum's values match the MSL defines exactly (verified type by type,
+  including this repo's T_IQ4_XS = 23). Dispatch is `"dq_f16_" + std::to_string(ty)`, the
+  prompt_chain.inc/prompt_parity.cpp convention.
+- **One weight arena, not two.** The reviewer's ping-pong note assumed overlap; the q36 chunk graph's
+  dispatches are all barrier-ordered (the round-8b/14 race lesson), so a second arena has nothing to
+  overlap into. `s.wh_c` is one max-sized arena (40 MB at the qkv shape), reused per matrix.
+- **Arena sizing scans the model's actual tensors** (all layers, the ten eligible names, filtered by
+  dq-pipeline support) rather than assuming geometry: `xh_c` = CT × max n_in halves (ssm_out's 6144 is
+  the largest input), `wh_c` = max n_out×n_in halves. Matrices whose type has no dq pipeline fall back
+  to `k_gemv_c` per matrix at dispatch time (the same check the sizing used), so a mixed-quant model
+  engages the MMA path exactly where it can.
+- **The harness stage runs at the harness geometry, not T = 512** (tasks.md deviation, recorded): the
+  parity stage uses M = 8 rows inside a 64-row tile and NOUT = 96 inside two 64-wide tiles — which is
+  what actually exercises the matmul2d ragged clamp (M/N extents travel in GemmArgs; the MPP tensors
+  clamp) — while the T = 512/2048 timings live in the bench mode at the attn_qkv shape for Q4_K and
+  Q2_K. F32 weights in the stage are filled as floats (the byte-sanitize would denormal them past
+  fp16's range and the MMA side would read zeros); BF16 is not staged separately (bf16 values
+  round-trip exactly through fp16 — the F32 case covers it).
+- **The MMA stage gate is 1e-3, not 1e-5**: the dominant error is the fp16 operand rounding
+  (~2⁻¹¹ ≈ 5e-4 per element, K-independent for random-sign sums), matching dense_mm_parity's "vs
+  exact" reporting; 1e-5 remains the WY stages' gate (reassociation only, no operand re-rounding).
+- **Validation state**: engine, harness and compile test pass `g++ -fsyntax-only` on Linux; the MSL
+  (q36_dense.metal and the second lib set) compiles only on the Mac (task 9's round).
+
 ## Implementation Notes (slice 1, updated while implementing)
 
 - **Scale placement resolved.** The donor folds no scale into `qn` and applies 1/sqrt(128) once at the
