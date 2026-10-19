@@ -128,6 +128,14 @@ the two libs' pipelines for one cache: same arity, different pointee type — no
 plumbing can catch it, the gates are the catch. Stale-binary hazard as in T2: a failed build that
 leaves the old binary + fresh MSL under-binds; fix build errors before reading any run.
 
+**Mac round 1 (2026-10-19)**: gate 1 failed exactly in the predicted class — an MSL type error the
+Linux check cannot see: `k_attn`'s local `device const float* kp = kc + ...` no longer type-checks
+once `kc` is `KV_T*` (the load site was wrapped; the pointer declaration was missed). Fixed
+(`5bcf2485`) after a full audit of every `kc`/`vc` touchpoint — the seven kernels' params, the four
+derived `kp`/`vp` locals, and the load/store conversions; that was the only mixed-type site left.
+No rebuild is needed for a `q36.metal`-only fix (the MSL is runtime-compiled from the source tree),
+so the rerun of gate 1 starts directly at the compile test.
+
 ## What success looks like
 
 ```
