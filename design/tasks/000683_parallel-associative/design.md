@@ -143,6 +143,20 @@ Port shape in the q36 chunk path, behind `STRATA_Q36M_DENSE_MMA=1`:
   >12 TFLOPS sustained on the M2 for a 3B-active model (≈24.6 TFLOP per 4K prompt); requirements.md
   open question 1 carries the decision on how to gate that number.
 
+## Measured (slice 1, M2 24 GB, UD-Q2_K_XL, commit 4836ba99, 2026-10-18)
+
+- **GDN kernel, `q36_chunk_parity --bench`** (median of 5 after warm-up): T=512 — `k_gdn_chunk`
+  167.730 ms → prep 0.834 + cprep 2.172 + cstate 6.742 + cout 1.729 = **11.476 ms (14.6x)**; T=2048 —
+  670.919 ms → 3.580 + 8.680 + 26.007 + 6.674 = **44.942 ms (14.9x)**. cstate is the largest WY part
+  (59% at both sizes) — the GC=64/segmented-scan follow-up lever if it ever matters.
+- **Parity**: wy out rel 2.51e-07, wy S rel 1.21e-07; T=40 two-chunk: 2.99e-07 / 1.26e-07 — the 1e-5
+  bound has ~40x margin; prep v/beta bit-exact.
+- **Ladders**: knobs-off byte-identity 10/10; `STRATA_Q36M_GDN_WY=1` 10/10 twice (determinism incl.);
+  `--mtp 2` with the knob 10/10 vs base (12.9 tok/s decode).
+- **End-to-end TTFT** (short chunks, the GDN knob alone): p01 1917→1090 ms, p02 1952→1118 ms,
+  p08 2247→1258 ms (−40-44%).
+- Pipeline max threads: prep/cprep/cout 1024, cstate 640 (dispatch tg 256 fits both).
+
 ## Mid-flight events (2026-10-18/19, while the first M2 round ran)
 
 - The M2 team validated slice 1 as it landed and pushed `4836ba99` directly to the task branch:
