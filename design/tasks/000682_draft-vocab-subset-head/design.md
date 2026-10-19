@@ -204,3 +204,13 @@ python3 tools/qwen35/q36_cmp_gate.py /tmp/q36-mtp.json  /tmp/q36-dv.json   # 10/
   rate), not through the head; the {4096, 16384} rows were deliberately left unmeasured for that
   reason (stated in docs/QWEN36_METAL.md §7). Commits `acd8c8a0`..`0f018bc3` on
   `feature/000682-draft-vocab-subset-head`; pull request #9 (kingdonb/Strata) carries all of it.
+- **Division of labor for the final numbers (learned 2026-10-19):** the M2 runner (Gemini, on the
+  Mac) confirmed the no-flag base compare (10/10 vs `/tmp/q36-base.json` — the last open parity
+  item) and is running the `--draft-vocab 4096` sweep (task-4358, ~5.6–7.5 tok/s early prompts —
+  the same 5.0–8.7 band as 8,192, confirming the head breadth is not the lever). THEY fill the
+  measured table at docs/QWEN36_METAL.md:343-350, push it to the branch, and merge PR #9. To avoid
+  a push race on that file region, I hold all Strata doc edits until their push/merge lands, then
+  reconcile anything stale on my side (chiefly §7's "{4096, 16384} left unmeasured" sentence,
+  which their 4,096 sweep makes half-stale) and close the task. Coordination lesson: when a
+  hardware runner is filling a doc table, the implementation agent should freeze edits to that
+  region and own only the spec-tracking side (helix-specs).
