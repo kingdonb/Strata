@@ -125,6 +125,50 @@ redundancy (`src/qwen35/q36_engine.cu`, a later ticket); FP16 KV (T5); MTP behav
 merged — this task only threads the flag through its helpers, exactly as `sk_force` already is);
 the QSA indexer (not implemented on Metal — attention is dense over all cells there).
 
+## Implementation notes (from the implementation pass)
+
+- **Validation without Metal**: this sandbox has no macOS/Metal, so gates 1-4 cannot run here.
+  What WAS verified: a host-side bit-parity simulation, `gqa_parity_sim.cpp` in this task folder
+  (build: `g++ -O2 -o gqa_parity_sim gqa_parity_sim.cpp && ./gqa_parity_sim`). It transcribes both
+  the reference kernels (k_attn, k_attn_sk_part + the shared merge) and the folded kernels loop
+  for loop, sharing only the reduction primitives, and compares every float bit-for-bit:
+  **ALL BIT-IDENTICAL** at 17 shapes (path A at n_pos 1..8192 including the 127/128/129 and
+  8191/8192 boundaries; path B partials + merged outputs at decode and chunk-row offsets,
+  n_chunk up to 33 / pos 8192). Remaining M2-only risks: the MSL compile itself (gate 1), FMA
+  contraction equivalence (same expression shapes + safe math make this a formality), barrier
+  placement (reviewed against the block_sum/sk_max race history).
+- **The simulation caught a real bug before it could fail gate 2**: the first path-A scratch
+  layout had no KV-head dimension — both kvh threadgroups wrote the same `[head-local][cell]`
+  rows (n_pos=1 masks it: exp(s-s)=1 makes the output score-independent). Fixed to
+  `[head][cell]` indexed by the GLOBAL head (scratch = H x ctx floats); the merge reads
+  `scr + h * n_pos`. Lesson: per-group scratch layouts need the group dimension spelled out even
+  when each dispatch "owns" one group — the dispatch grid holds all groups at once.
+- **Threading deviation from the approved design** (recorded, deliberate): instead of threading a
+  `gqa` parameter alongside `sk_force` (~15 signature edits), `push_qsa_attention` reads
+  `env_flag("STRATA_Q36M_ATTN_GQA")` at the point of use — the established `STRATA_Q36M_TRACE`
+  pattern (env_flag at line 158, precedent at lines 464/916). Every caller (decode, chunk rows,
+  MTP draft rows, verify window) gets the fold with zero threading to miss; run() reads the same
+  env once for the guard and the scratch allocation. Signatures unchanged; the SK knob's threading
+  is untouched.
+- **Merge-kernel max variant taken** (allowed by the design): path A's merge finds each head's max
+  from the score scratch (exact, any tree) instead of the part kernel writing it — one less scratch
+  buffer, and the part kernel stays position-parallel with no per-thread HG arrays.
+- **Path B structure**: per-head sections that are k_attn_sk_part's body with hh-offset indexing;
+  per-head sh slots (`shs + hh*8`) plus an interposed barrier between sk_max and sk_sum (the
+  unfolded kernel's back-to-back pair has the documented latent same-sh race — the folded kernel
+  closes it; the unfolded kernels are untouched). The K row and V cells are re-walked per head but
+  hit L1 (1 KB row / 1 KB column per thread, back-to-back walks) — device/L2 traffic is 1x per
+  (kvh, chunk), which is the fold's point.
+- **Threadgroup budgets (measured by construction)**: path A part = HG*D*4 B (8 KB at HG=8);
+  path A merge = n_pos*4 B — exactly k_attn's score budget (proven at 32,768 B by SK_TG_CAP);
+  path B = HG*(SK_HD+8+SK_CELLS)*4 = 2,080*HG B -> HG <= 15 at the 32 KB ceiling. The startup
+  guard prints both numbers and refuses.
+- **Sim harness gotcha worth remembering**: the sim's deep shapes need q/gate sized for
+  (row0 + H) rows (row = t*H + h grows with pos0) — undersized buffers read OOB heap and both
+  sides "pass" or fail nondeterministically; and the merge's nc = ceil(npos/SK_CELLS) must match
+  the dispatched n_chunk or the merge reads past the partials (the engine keeps these consistent
+  per row by construction).
+
 ## Notes for the implementer
 
 - Tooling: `tools/qwen35/q36_solo_gate.py` (greedy tokens of the 10 parity prompts -> json),
