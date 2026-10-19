@@ -173,6 +173,14 @@ python3 tools/qwen35/q36_cmp_gate.py /tmp/q36-mtp.json  /tmp/q36-dv.json   # 10/
   every loaded tensor gets `row_bytes` (so the stderr line prints real bytes). The reviewer also
   confirmed the kernel side: `k_gemv_lpr8` bounds-checks `o >= p.n_out` (q36.metal:119), and
   N ∈ {4096, 8192, 16384} make exact grids.
-- **M2 gate state:** pending, recorded as such in docs/QWEN36_METAL.md §7 ("M2 numbers: **pending**")
-  and in the roadmap's T4.5 entry — the same honest state the T6 ticket recorded mid-flight
-  (`c5ba697b`). The exact commands are in the doc; the verdict line gets filled by the M2 run.
+- **M2 gate state:** in flight, recorded as such in docs/QWEN36_METAL.md §7 and in the roadmap's
+  T4.5 entry — the same honest state the T6 ticket recorded mid-flight (`c5ba697b`). The exact
+  commands are in the doc; the verdict line gets filled by the M2 run.
+- **Measured correction from the first M2 run (2026-10-19, build `acd8c8a0`):** UD-Q2_K_XL's
+  `output.weight` is **Q4_K, 1,152 B/row** — not the Q8_0 the design's arithmetic used as its
+  example. The stderr line printed `9.4 MB per draft step against the full head's 286 MB` at
+  8,192 rows (30.4×) — the mechanism and the line format work exactly as specified; only the
+  absolute MB shifted (the ratios were always n_vocab/N). Lesson: quote the file's own row bytes
+  (the line does) rather than assuming a head type; docs/QWEN36_METAL.md §7 now leads with the
+  measured Q4_K numbers. The 10-prompt parity ladder is running on the M2 (its 10/10 compares and
+  the measurement table are the remaining gates).
