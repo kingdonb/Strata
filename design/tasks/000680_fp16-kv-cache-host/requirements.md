@@ -85,8 +85,9 @@ All measured on the M2 (macOS 26.6.2), same build, same day, the model file from
    (the documented text difference).
 5. **Memory numbers**: the engine's KV line at `--ctx 8192` and `--ctx 32768` matches the
    arithmetic (20,480 B/token over the QSA layers; 0.17 GB / 0.67 GB; fp32 would-be 0.34 / 1.34 GB;
-   the draft block's cache 67.1 MB fp32 → 33.5 MB f16 at 32K), written into docs/QWEN36_METAL.md §9
-   with hardware and date.
+   the draft block's cache 134.2 MB fp32 → 67.1 MB f16 at 32K — corrected during implementation:
+   the originally written 67.1/33.5 MB pair was half the true values, `2 × HKV × ctx × D × B` with
+   HKV 2), written into docs/QWEN36_METAL.md §9 with hardware and date.
 6. **Cross-checks under the flag** (each 10/10 self-identical twice — these catch a missed pipeline
    threading, the failure class where a half cache meets an fp32 pipeline and reads garbage):
    `STRATA_Q36M_ATTN_SK=1 --kv-f16`, `STRATA_Q36M_ATTN_GQA=1 --kv-f16`, `--mtp 2 --kv-f16`.

@@ -81,8 +81,10 @@ main-KV term, one print line.**
   (`n_qsa * 2 * HKV * ctx * D * 2`, `n_qsa` counted via `is_qsa_layer` — flagged users get honest
   refusals; the refusal message prints the numbers and `STRATA_Q36M_MEM_OK=1` still overrides).
 - One stderr line after the caches are up: the real bytes for the QSA layers + draft cache and the
-  fp32 would-be, e.g. `--kv-f16: KV caches fp16: 10 layers x 2 x 32768 x 256 x 2 B x 2 = 0.67 GB
-  (fp32: 1.34 GB); draft block 0.03 GB (fp32: 0.07 GB)`. This line is gate 5's measurement.
+  fp32 would-be, e.g. `--kv-f16: KV caches fp16: 10 QSA layers x 2 (K,V) x 2 KV heads x 32768 ctx x
+  256 dims x 2 B = 0.67 GB (fp32: 1.34 GB); draft block 0.07 GB (fp32: 0.13 GB)`. This line is
+  gate 5's measurement. (Draft numbers corrected during implementation: the example first written
+  here — 0.03/0.07 GB — was half the true values; 2 × HKV 2 × 32768 × 256 × 2 B = 67.1 MB f16.)
 
 **E. The harness grows an f16 mode and one cross stage.**
 `STRATA_Q36M_KV_F16=1` makes `q36_chunk_parity` compile both libs and route the attention stages'
@@ -152,3 +154,28 @@ $ python3 tools/qwen35/q36_solo_gate.py --exe ./build-metal/strata \
 - The f16 lib compiles the same two source files, so a q36.metal syntax error under the define
   surfaces at engine startup (or the compile test) on the Mac, not in CI — run the compile test
   first on every Mac round.
+
+## Implementation notes (added while implementing)
+
+- The typedef went directly before `k_attn_prep` (the first KV kernel), not next to the SK_ enums —
+  those live at ~L517, after `k_attn_prep`, and the typedef must precede all seven uses. Typedefs
+  have no `enum`-vs-`constexpr` problem; the note applies only to new numeric constants.
+- Both prep kernels built their store target as `device float* dst = isq ? q + ... : kc + ...` —
+  under the define that ternary mixes `float*` and `half*` (a type error), so the store became an
+  `if (isq) q[...] = v; else kc[...] = (KV_T)v;` inside the same loop. Same math, same values.
+- The split-K kernels' local `kp`/`vp` pointers are `KV_T*` now; every read site got the explicit
+  `float(...)` wrap so the fp32 chain is visible in the source.
+- The harness reuses `ref::f32_to_f16` / `ref::f16_to_f32` (ref_quant.h, already an include) for the
+  round-trip seeding — no new converter written. Gotcha: `mtl::Buffer::as<T>()` returns `T*` (so
+  `as<float>()[i]`, not `as<float*>()[i]`); the first draft hit this and the Linux syntax pass caught it.
+- Linux static checking that works: `g++ -fsyntax-only -Imetal/src -Iinclude -Ithird_party/ggml
+  -std=c++17 <file>` — clean on the engine and both tests (mtl_rt.h is plain C++; the ObjC lives in
+  mtl_rt.mm). MSL itself still only checks on the Mac (gate 1).
+- Spec-doc arithmetic correction found while writing §9: the draft-cache example numbers in design D
+  and requirements gate 5 were half the true values (they read 67.1/33.5 MB fp32→f16 at 32K; the true
+  pair is 134.2/67.1 MB — `2 × HKV 2 × ctx × D × B`). Both docs corrected with the note; the main-KV
+  numbers were right all along.
+- The KV stderr line format (implemented): `strata metal q36: --kv-f16: KV caches fp16: 10 QSA
+  layers x 2 (K,V) x 2 KV heads x 32768 ctx x 256 dims x 2 B = 0.67 GB (fp32: 1.34 GB)[; draft
+  block 0.07 GB (fp32: 0.13 GB)]` — HKV is printed explicitly (the design's example sketch omitted
+  it).

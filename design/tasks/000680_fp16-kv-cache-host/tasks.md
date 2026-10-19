@@ -64,13 +64,16 @@ M2 (step 6).
 
 ## Step 5 — The docs
 
-- [ ] `docs/QWEN36_METAL.md`: new §9 (flag, mechanism, kernel table, memory table with the M2
+- [x] `docs/QWEN36_METAL.md`: new §9 (flag, mechanism, kernel table, memory table with the M2
       numbers + date, text difference, interactions, gates as commands, the not-run speed A/B
       command); §3.3 + §4 Priority 4 updates; §6's memory-gate bullet rewritten to what the gate
       computes
-- [ ] `docs/QWEN36_METAL_ROADMAP.md`: T5's state paragraph (KV half green, numbers, date; sampling
-      half deferred with its gates; the hours-class matrix deferred to the showcase)
-- Accept: gates 5 and 7 (the numbers filled from step 6's run)
+- [x] `docs/QWEN36_METAL_ROADMAP.md`: T5's state paragraph (KV half green, numbers, date; sampling
+      half deferred with its gates; the hours-class matrix deferred to the showcase) — written with
+      the code-side facts and explicit **pending** markers; the green marker + measured numbers are
+      step 7's edit after the Mac round
+- Accept: gates 5 and 7 (the numbers filled from step 6's run) — §9's measured slots are marked
+      **pending** and listed as step-7 fills
 
 ## Step 6 — Mac round (user runs; evidence pasted back)
 
