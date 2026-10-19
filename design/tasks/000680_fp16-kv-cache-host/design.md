@@ -192,3 +192,6 @@ $ python3 tools/qwen35/q36_solo_gate.py --exe ./build-metal/strata \
   layers x 2 (K,V) x 2 KV heads x 32768 ctx x 256 dims x 2 B = 0.67 GB (fp32: 1.34 GB)[; draft
   block 0.07 GB (fp32: 0.13 GB)]` — HKV is printed explicitly (the design's example sketch omitted
   it).
+- Handoff note for cloned runs: the user's shell (zsh) chokes on inline `#` comments in pasted
+  command blocks — gate lists for Mac rounds go to the user as bare commands with the explanation
+  in prose between blocks, not as trailing comments.
