@@ -89,6 +89,14 @@ The user is on the M2 and Gemini can execute runs once the implementation branch
 
 Every recorded number carries: what, hardware (Apple M2 24 GB), build, date, and machine state (Chrome open/closed, swap in use). Anything not run ships labeled "pending M2 run".
 
+## Implementation Notes (2026-10-19)
+
+- Delivered on `feature/000684-add-rigor-to-unsloth-vs`: `docs/QWEN36_METAL_REVIEW.md` (the referee report: 18-row claim table, 32k-evidence section, three-question mechanism analysis, T6–T11 framing audit, measurement plan, evidence requests, 11 numbered instructions), `docs/QWEN36_METAL_RESPONSE.md` (public-voice reply with the honest ledger and the tokens-per-joule hypothesis), and the Phase 2 rewrite in `docs/QWEN36_METAL_ROADMAP.md` (T12/T13 added first, T8 demoted, T9/T10 gate-fixed, T11 reframed, explicit execution-order block).
+- Before writing, re-fetched and re-verified the four load-bearing external sources (release body, model card, #264, #194) so every number in the docs traces to a fetch made today, not to planning-phase notes.
+- Reviewer's note folded in: the MTP verdict is recorded as "measured negative at the shipped mechanism, calibration pending" (§7 block 5, the reopen path), not closed — per the maintainer's prior that the card's 1.5–2× holds or is beatable within a calibrated range.
+- The collaboration hand-off: the review's §10 states the iteration plan; the user checks in after this first draft is forwarded to Gemini; M2 runs (§7) and the Gemini evidence captures (§8) fill the "pending" labels in the next round.
+- Gotcha: editing the response article by exact string failed once (em-dash/spacing drift); re-grep the actual text before a targeted edit.
+
 ## Gotchas & Learnings for Future Agents
 
 - The NockNock article's walk-back commit is `b7806f1` (2026-10-19); compare against it before re-flagging fixed claims. `git log` on that file is the fastest way to see what was retracted.
