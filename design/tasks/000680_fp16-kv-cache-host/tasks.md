@@ -96,7 +96,8 @@ M2 (step 6).
       done in `080b4603`
 - [x] PR `feature/000680-fp16-kv-cache-kv-f16-for` → `main`, description: what changes, what it
       leaves alone, the byte-identical proof (gate 3), the measured memory + rounding numbers —
-      proposed through the harness; merge is the reviewer's
+      **PR #10 opened** (https://github.com/kingdonb/Strata/pull/10, approved through the harness);
+      merge is the reviewer's
 - [x] Note for the board: the sampling half needs its own card (the ≥2 ms prefilter gate and the
       fixed-seed parity gate move with it) — stated in the PR description and to the user; the
       card's slug/branch field still shows T7's paste (requirements OQ5), a board-side fix the
