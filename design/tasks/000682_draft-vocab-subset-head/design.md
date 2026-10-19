@@ -184,3 +184,11 @@ python3 tools/qwen35/q36_cmp_gate.py /tmp/q36-mtp.json  /tmp/q36-dv.json   # 10/
   (the line does) rather than assuming a head type; docs/QWEN36_METAL.md §7 now leads with the
   measured Q4_K numbers. The 10-prompt parity ladder is running on the M2 (its 10/10 compares and
   the measurement table are the remaining gates).
+- **M2 parity gate GREEN (2026-10-19, ladder task-4324):** `--mtp 2 --draft-vocab 8192` is
+  token-identical to `--mtp 0` (10 of 10) and to `--mtp 2` full head (10 of 10) — exactly the
+  construction argument's prediction, and the same gate shape T4 used. Recorded in
+  docs/QWEN36_METAL.md §7 and the roadmap's T4.5 state line (commit `9a2ba94f`). Still open: the
+  no-flag base compare vs the pre-change build, `q36_compile_test`'s line, the second pass of each
+  compare, the `{4096, 8192, 16384}` measurement table, and the GQA-composability run
+  (`STRATA_Q36M_ATTN_GQA=1 --mtp 2 --draft-vocab 8192`, task-4338 — first points seen: 5.5-8.0
+  tok/s on the first three prompts).
