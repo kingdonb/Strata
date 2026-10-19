@@ -169,6 +169,39 @@ the QSA indexer (not implemented on Metal — attention is dense over all cells 
   the dispatched n_chunk or the merge reads past the partials (the engine keeps these consistent
   per row by construction).
 
+## Wrap-up state and follow-up ticket caveats (2026-10-19)
+
+M2 gates reported by the user's run (Gemini driving): compile test green; forced-fold ladder 10/10;
+SK+GQA 10/10; `q36_chunk_parity` 38/38. The chunk LADDER with the fold and the depth bench (gate 4)
+were not run — the user's call; the doc's `Measured on the M2: pending` marker stays honest. PR #8
+opened for merge.
+
+The user's post-merge direction: prefill speed is the showcase target; T5 (FP16 KV + sampling
+profile) is deferred; the next levers are the two Gemini scoped. Technical notes for whoever picks
+them up (verified against the kernels):
+
+1. **The diagnosis is right.** `k_gdn_chunk` runs `for (int t = 0; t < T; ++t)` — the delta rule is
+   a serial T-step loop per head with ~3 threadgroup barriers per token (`block_sum` twice + one
+   explicit) — ~16K barrier-separated serial iterations per 512-token chunk across 31 GDN layers.
+   And the chunk projections are GEMV-shaped (`k_gemv_c` walks the tokens inside the threadgroup
+   per weight row — parity-preserving but not MMA-shaped). A parallel associative scan / WY-form
+   chunked GDN (the CUDA engine's docs already name WY as its future work) and a tiled 2D GEMM
+   are the two real remaining prefill ceilings.
+2. **Both levers break the structural bit-parity contract — say so in the ticket, up front.** The
+   scan reassociates the recurrence's fp composition; a simdgroup-MMA GEMM has its own fixed
+   internal K-dim accumulation order. Either changes ULPs vs the shipped sequential chain, and the
+   T2 history shows ULP reordering CAN flip greedy tokens (the row-blocked split-K vs `k_attn`
+   flip at layer 3). The realistic gate story: opt-in knob, EMPIRICAL 10/10 twice on the parity
+   prompts + documented tolerance, and an explicit fallback plan if empirical identity fails
+   (the lever is then dead for this model's parity contract, not tweakable). Do not promise
+   bit-parity these kernels cannot structurally give.
+3. **Do not oversell the fold from the 4K ladder.** The fold's target term only exists at depth;
+   4K is a parity gate (passed). If a deep-prefill showcase number is wanted before/with the scan
+   work, the 16K bench (§8's commands) is the measurement — ~30-60 min.
+4. **FP16 KV (deferred T5) is part of the speed story, not a distraction**: it is ~2x on the same
+   depth KV-read traffic the fold attacks (8x x 2x compounding on that term), plus the memory
+   halving. Worth sequencing after the scan/GEMM rather than dropping.
+
 ## Notes for the implementer
 
 - Tooling: `tools/qwen35/q36_solo_gate.py` (greedy tokens of the 10 parity prompts -> json),
