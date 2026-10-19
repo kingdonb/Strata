@@ -2,9 +2,14 @@
 
 ## Context & resume point
 
-Base: `main` at `d4213b5b` (PR #8 merged T6). T0–T4 and T6 are all on main; T5's sampling half is
-deferred to its own ticket, so this task starts clean on `feature/000680-fp16-kv-cache` with no
-stacking. The engine is `metal/src/engine/q36_metal.cpp`, the kernels `metal/kernels/q36.metal`
+Base: `main` — rebased onto the Draft-Vocab Subset Head merge (PR #9, `0042bda5`) before the Mac
+round, per the user: the branch sat on `d4213b5b` while 000682 landed. One conflict, in `run()`'s
+arg loop (both tickets added a branch at the same `else if` chain — `--draft-vocab` and `--kv-f16`
+kept side by side) and the adjacent declaration line; everything else applied clean, docs included
+(000682's write-up went into §7 as a subsection plus a new roadmap T4.5, so §9's numbering and the
+T5 state paragraph were untouched). Linux syntax passes re-run on the combined tree: engine, harness,
+compile test all clean. The two flags compose on independent axes (the reviewer's note): the head
+GEMV slicing never touches the KV caches `--kv-f16` halves. The engine is `metal/src/engine/q36_metal.cpp`, the kernels `metal/kernels/q36.metal`
 (compiled at run time from the source tree — `STRATA_METAL_KERNELS_DEFAULT`), the parity harness
 `metal/tests/q36_chunk_parity.cpp`, the compile test `metal/tests/q36_compile_test.cpp`, the ladder
 gates `tools/qwen35/q36_solo_gate.py` / `q36_cmp_gate.py`. Measured baselines to beat: KV cache
