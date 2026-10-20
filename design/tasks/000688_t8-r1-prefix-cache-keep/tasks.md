@@ -1,0 +1,51 @@
+# Implementation Tasks: Keep the Common Prefix on Divergence
+
+Dev-first: sandbox work first, the Metal compile and runtime gates are interactive M2 steps (bundled validation
+session, runbook spt_01m5bgj85gewt1qgve81w25r8z). When a step below needs a Metal compile or a Mac runtime run,
+say so plainly in the ticket chat and stop.
+
+## Sandbox (internal)
+
+- [ ] Add `metal/src/engine/q36_prefix_plan.hpp` — std-only, no Metal includes: `match_len`, `PrefixCheckpoint`,
+      `PrefixPlan`/`plan_prefix`, and the chain helpers (`push_checkpoint` with cap-2 + same-pos replace,
+      `drop_deeper_than`, `clear`), per design.md's decision order.
+- [ ] Add `metal/tests/prefix_plan_test.cpp` (std-only `main()`, plain `g++ -std=c++20` buildable here) covering:
+      extension; fresh request; divergence exactly at the checkpoint index; divergence deeper in the generated
+      region (re-evaluates the shared part); divergence before every checkpoint (reset); ids shorter than a
+      checkpoint; exact re-send (empty tail); cap enforcement drops the oldest; same-position replace;
+      post-restore pruning of deeper checkpoints; reset clears the chain; the token-prefix guard rejecting a
+      mismatched checkpoint.
+- [ ] Run the unit test in the sandbox until green; record the command and result in the ticket chat.
+- [ ] Wire the serve loop in `metal/src/engine/q36_metal.cpp`: chain + lazy checkpoint buffers (S/conv per
+      non-QSA layer, logits, hlast when MTP; stderr line with the bytes on first alloc); `plan_prefix` at
+      request start; full-reset branch unchanged; restore branch (after `fill_scratch`: memcpy S/conv/logits/
+      hlast, `s.pos = eval_start`, prune deeper checkpoints, one stderr log line); prompt-eval loops and
+      `pp_line` keyed off `eval_start`; checkpoint push at prompt end after the `hlast` copy;
+      `STRATA_Q36M_PREFIX_RESET=1` env override forcing the old behavior; DONE f[8]/f[14] report
+      `eval_start` / `ids.size() - eval_start`.
+- [ ] Self-review the integration against design.md (extension and ladder paths byte-untouched; no `.metal`
+      changes; no CUDA/sampling changes). Then stop and post in the ticket chat: the next step is the Metal
+      compile — sandbox work is done.
+
+## Interactive M2 (with the user, bundled validation session)
+
+- [ ] Build on the Mac (`cmake -S metal -B build-metal -G Ninja -DCMAKE_BUILD_TYPE=Release -DMETAL_CPP_DIR=...
+      -DSTRATA_GGML_DIR=... && ninja -C build-metal`) and fix any compile fallout from the integration.
+- [ ] Ladder parity twice: `q36_solo_gate.py` × 2 + `q36_cmp_gate.py` → 10/10 token-identical (AC 6); compare
+      against a pre-change reference under `bench/results/` if one exists.
+- [ ] Add `tools/qwen35/q36_prefix_reuse.py` (rides `q36_harness.Eng`, greedy): R1 prompt → R2 strict extension
+      → R3 divergence restore (+ fresh-process re-run of R3's ids for the bit-identical check) → R4 exact
+      re-send (re-roll) → R5 early divergence (reset fallback); whole set repeated with
+      `STRATA_Q36M_PREFIX_RESET=1` for the A/B; JSON + printed table.
+- [ ] Run the measurement on the Mac; check AC 1–5; record the counts (reused/read per request, checkpoint
+      bytes, parity verdicts) in the runbook card spt_01m5bgj85gewt1qgve81w25r8z — behavior measurement only.
+
+## After M2 is green (back to sandbox, then PR)
+
+- [ ] Address anything the M2 run shook out (state/restore bugs go back through the unit tests first).
+- [ ] Update `docs/QWEN36_METAL.md` §2.2: the prompt-end checkpoint chain (depth 2), restore conditions and
+      full-reset fallback, `reused`/`prompt_read` reporting the restore point, the measured counts from the
+      runbook record (no benchmark claim).
+- [ ] Promote to a pull request (`[Engine]` title per CONTRIBUTING.md): problem and result first, then
+      approach, then validation (passed / failed / not run, kept apart), then limits; note the phantom-stop
+      finding (Open Question 1) as unconfirmed static analysis in the PR if it stays unfixed.
