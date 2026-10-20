@@ -6,9 +6,9 @@
 - [x] Host plumbing for the folded variant: SK branch emits the folded part dispatch with grid `(n_chunk, HKV, nb)` when the GQA fold is on
 - [x] Dispatch counter (T13): `STRATA_Q36M_DISPATCH_LOG` read-once tally in `Context::run_graph` (`metal/src/mtl_rt.mm`), bucket classification by pipeline name (attn / gemv / other), `dispatch_tally_reset()/dispatch_tally()` accessors in `metal/src/mtl_rt.h`
 - [x] Per-chunk stderr line: reset at `forward_prompt_chunk` entry, print `q36 dispatches: pos0=... nt=... attn=... gemv=... other=... total=...` at both returns
-- [~] Host sim: `sk_rows_parity_sim.cpp` in this task folder (transcribe both SK part kernels + merge, both blocking forms, shared reduction primitives; dispatch-record equality for the B=1 arm) — run to ALL BIT-IDENTICAL across the design's shape list
-- [ ] Parity harness: extend `metal/tests/q36_chunk_parity.cpp` past stage 13 with the multi-row stage(s) — n_chunk > 1, pos0 > 0, B-token blocks, partial tails, unfolded + folded part kernels, memcmp vs the per-token form
-- [ ] Sandbox validation: full non-Metal build green; sim results recorded in the ticket chat
+- [x] Host sim: `sk_rows_parity_sim.cpp` in this task folder (transcribe both SK part kernels + merge, both blocking forms, shared reduction primitives; dispatch-record equality for the B=1 arm) — run to ALL BIT-IDENTICAL across the design's shape list (128/128 checks: 16 shapes x 2 part kernels, incl. cap-straddle 8190-8193, partial tails, NaN-poisoned scratch)
+- [x] Parity harness: extend `metal/tests/q36_chunk_parity.cpp` past stage 13 with the multi-row stage(s) — n_chunk > 1, pos0 > 0, B-token blocks, partial tails, unfolded + folded part kernels, memcmp vs the per-token form (stage 13b: 6 checks, run on M2)
+- [~] Sandbox validation: full non-Metal build green; sim results recorded in the ticket chat
 - [ ] CHAT STOP — hand to owner: exact M2 commands for the compile test, `q36_chunk_parity`, ladder A (SK forced, rows 16 vs unset), ladder B (SK+GQA composition), the counts run (`STRATA_Q36M_DISPATCH_LOG=1` before/after), and the short before/after timing
 - [ ] Iterate with the owner on any M2 failure (expected: a few round trips; keep the knob off and the default byte-identical until every ladder passes)
 - [ ] Optional deep-context cross-check in production shape (no SK force, read crossing the 8,192 cap), rows off vs on, token-identical
