@@ -1,0 +1,15 @@
+# Implementation Tasks: Validation Session #2 Runbook (T6 Fold A/B + T8 Divergence Checks)
+
+- [ ] Traceability pass: re-check every runbook command against `docs/QWEN36_METAL.md` §5/§6/§8 and ticket
+      000688's interactive-M2 list (no invented engine flags; numeric-arg cuts only where §6 blesses them —
+      "cut --rounds or the size list for a first look"); fix any drift found.
+- [ ] Deliver the runbook as this ticket's PR: the design doc is the runbook (card
+      `spt_01m5bgj85gewt1qgve81w25r8z`, already cited by 000688); if the owner's review answer to Open
+      Question 1 is yes, also add `docs/M2_VALIDATION_SESSION_RUNBOOK.md` to the Strata repo with the same
+      content in the same PR.
+- [ ] Post a pointer to the finished runbook in the T8-r1 (000688) and T9-r1 (000685) ticket chats so their
+      M2 steps resolve to the card they cite.
+- [ ] Final check of the results table's cell names against the review doc's §11 rows before the PR — the
+      table may only name cells that exist there (filled vs fed labeled per row).
+- [ ] Out-of-scope check on the finished text: no step flips a default, runs the ablation matrix or the 32k
+      comparison, or runs anything on the M2; E2 appears only as an explicit exclusion.
