@@ -8,8 +8,9 @@
 - [~] Deliver the runbook as this ticket's PR: the design doc is the runbook (card
       `spt_01m5bgj85gewt1qgve81w25r8z`, already cited by 000688); if the owner's review answer to Open
       Question 1 is yes, also add `docs/M2_VALIDATION_SESSION_RUNBOOK.md` to the Strata repo with the same
-      content in the same PR.
-- [ ] Post a pointer to the finished runbook in the T8-r1 (000688) and T9-r1 (000685) ticket chats so their
+      content in the same PR. (Decision 1 = yes: the mirror is written and pushed to
+      `feature/000690-validation-session-2`.)
+- [~] Post a pointer to the finished runbook in the T8-r1 (000688) and T9-r1 (000685) ticket chats so their
       M2 steps resolve to the card they cite.
 - [ ] Final check of the results table's cell names against the review doc's §11 rows before the PR — the
       table may only name cells that exist there (filled vs fed labeled per row).

@@ -200,10 +200,11 @@ watching — the agreement's "minutes-scale contact".
 | 1 | T6 fold-off (S2) | prompt tok/s on the 4,098-token read @16K; decode tok/s @pos≈4,100; TTFT | "Decode, 16k depth" — ours (updates the `8 @ ~4.1k (pre-fold)` entry; labeled with build + date + fidelity) | |
 | 2 | T6 fold-on (S2) | same fields, fold on | same cell (fold-on arm); annotates "QSA KV bytes" (its A/B-pending note → the fold half measured) and "Bus efficiency class" (the measured bandwidth fraction at ~4.1k) | |
 | 3 | A/B verdict (S2/S2d) | fold-on ÷ fold-off decode ratio; band per review §7 block 2 (≥1.5× schedule the flip behind the soak / 1.2–1.5× keep opt-in, record / <1.2× kill the KV-traffic hypothesis, §12.2) | the recorded decision line **feeding** the headline "Decode, 11.3k depth" cell (that cell stays pending E2 — the A/B is its decision input, not its measurement) | |
-| 4 | T9-r1 (cited — no re-run) | dispatches 11,210 → 1,610; TTFT 80.4 → 79.4 s | "Dispatches per 512-token chunk" — **already filled** (PR #13; `docs/QWEN36_METAL.md` §6's multi-row bullet) | 11,210 → 1,610 |
-| 5 | T8 ladder + reuse (S4/S5) | reused/read per scenario; parity verdicts; checkpoint bytes | not a §11 row — lands in `docs/QWEN36_METAL.md` §2.2's measured record + ticket 000688 (the proceed/stop decision is review §7 block 3's) | |
-| 6 | T10 histogram (S6) | rows per expert, one 512-token chunk | review §13's T10-threshold data (not a §11 cell) | |
-| 7 | E1 (S7) | screenshot: spec-type/n_draft, n_ctx/fit | "MTP in the benchmark session" — the one-capture cell | |
+| 4 | Gate-2 parity (S3) | `identical: 10 of 10` (or the miss) | the fold's §8 gate record on this build/day — the flip decision's required-green line | |
+| 5 | T9-r1 (cited — no re-run) | dispatches 11,210 → 1,610; TTFT 80.4 → 79.4 s | "Dispatches per 512-token chunk" — **already filled** (PR #13; `docs/QWEN36_METAL.md` §6's multi-row bullet) | 11,210 → 1,610 |
+| 6 | T8 ladder + reuse (S4/S5) | reused/read per scenario; parity verdicts; checkpoint bytes | not a §11 row — lands in `docs/QWEN36_METAL.md` §2.2's measured record + ticket 000688 (the proceed/stop decision is review §7 block 3's) | |
+| 7 | T10 histogram (S6) | rows per expert, one 512-token chunk | review §13's T10-threshold data (not a §11 cell) | |
+| 8 | E1 (S7) | screenshot: spec-type/n_draft, n_ctx/fit | "MTP in the benchmark session" — the one-capture cell | |
 
 After the session, each tenant's own PR copies its cells into the recorded docs (T6's numbers → §8's
 "Measured on the M2: pending" paragraph; T8's counts → §2.2; scoreboard edits → §11) — the card is the

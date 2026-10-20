@@ -198,3 +198,11 @@ Interactive M2 step (I stop and hand over here — the sandbox cannot compile Me
   it from the tail's last row (L2521). The draft block's KV beyond the restore point is stale but causal-safe
   (never read before the next window overwrites it) — same argument as the main KV; the AC-2 comparison is the
   runtime check for all of it, including the attention kernels' `[0, pos)` read bound.
+
+## Runbook pointer (2026-10-20)
+
+This ticket's interactive-M2 steps (ladder ×2 + cmp; the `q36_prefix_reuse.py` scenario set incl. `--mtp`
+and the `STRATA_Q36M_PREFIX_RESET=1` A/B) are bundled into the validation session's runbook card
+`spt_01m5bgj85gewt1qgve81w25r8z` — helix-specs `design/tasks/000690_validation-session-1/design.md`
+(steps S4/S5), mirrored in-repo as Strata `docs/M2_VALIDATION_SESSION_RUNBOOK.md` (§3, S4/S5). The card is
+where the session's counts get recorded; this ticket's PR copies them into `docs/QWEN36_METAL.md` §2.2.

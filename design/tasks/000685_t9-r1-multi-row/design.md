@@ -242,3 +242,11 @@ matrices; the `k_attn_sk_merge` V-shared variant (T6's pending follow-up).
   serving but the blocked path was not in the loop end-to-end. The kernel-level proof stands on
   stage 13b; the end-to-end gate is the A'/B' re-run with `--prefill 512` (now meaningful thanks to
   the sk_force threading).
+
+## Runbook pointer (2026-10-20)
+
+This ticket's M2 before/after is measured and merged (PR #13; the numbers live in
+`docs/QWEN36_METAL.md` §6's multi-row bullet). The validation session's runbook card
+(`spt_01m5bgj85gewt1qgve81w25r8z` — helix-specs `design/tasks/000690_validation-session-1/design.md`,
+mirrored in-repo as Strata `docs/M2_VALIDATION_SESSION_RUNBOOK.md`) cites these numbers as the scoreboard's
+already-filled "Dispatches per 512-token chunk" cell — no re-run at the session.
