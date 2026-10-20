@@ -6,23 +6,26 @@ say so plainly in the ticket chat and stop.
 
 ## Sandbox (internal)
 
-- [~] Add `metal/src/engine/q36_prefix_plan.hpp` — std-only, no Metal includes: `match_len`, `PrefixCheckpoint`,
+- [x] Add `metal/src/engine/q36_prefix_plan.hpp` — std-only, no Metal includes: `match_len`, `PrefixCheckpoint`,
       `PrefixPlan`/`plan_prefix`, and the chain helpers (`push_checkpoint` with cap-2 + same-pos replace and the
       caller-opaque `slot` tag, `drop_deeper_than`), per design.md's decision order.
-- [ ] Add `metal/tests/prefix_plan_test.cpp` (std-only `main()`, plain `g++ -std=c++20` buildable here) covering:
+- [x] Add `metal/tests/prefix_plan_test.cpp` (std-only `main()`, plain `g++ -std=c++20` buildable here) covering:
       extension; fresh request; divergence exactly at the checkpoint index; divergence deeper in the generated
       region (re-evaluates the shared part); divergence before every checkpoint (reset); ids shorter than a
       checkpoint; exact re-send (empty tail); cap enforcement drops the oldest (slot recycled); same-position
       replace; post-restore pruning of deeper checkpoints; reset clears the chain; the token-prefix guard
       rejecting a mismatched checkpoint; an unfilled (empty-token) chain entry never selected.
-- [ ] Run the unit test in the sandbox until green; record the command and result in the ticket chat.
-- [ ] Wire the serve loop in `metal/src/engine/q36_metal.cpp`: chain + lazy checkpoint buffers (S/conv per
+- [x] Run the unit test in the sandbox until green; record the command and result in the ticket chat.
+      Command: `cd metal/tests && g++ -std=c++20 -Wall -Wextra prefix_plan_test.cpp -o /tmp/prefix_plan_test &&
+      /tmp/prefix_plan_test` → all green, 23 checks. First run caught a real header bug (the extension
+      early-return left `eval_start` at 0 instead of `reuse`) — fixed, re-run green. (Strata `b70cf58b`.)
+- [~] Wire the serve loop in `metal/src/engine/q36_metal.cpp`: chain + lazy checkpoint buffers (S/conv per
       non-QSA layer, logits, hlast when MTP; stderr line with the bytes on first alloc); `plan_prefix` at
       request start; full-reset branch unchanged; restore branch (after `fill_scratch`: memcpy S/conv/logits/
       hlast, `s.pos = eval_start`, prune deeper checkpoints, one stderr log line); prompt-eval loops and
-      `pp_line` keyed off `eval_start`; checkpoint push at prompt end after the `hlast` copy;
-      `STRATA_Q36M_PREFIX_RESET=1` env override forcing the old behavior; DONE f[8]/f[14] report
-      `eval_start` / `ids.size() - eval_start`.
+      `pp_line` keyed off `eval_start`; checkpoint push at prompt end after the `hlast` copy (skipped when the
+      request read nothing — the empty-tail hlast guard); `STRATA_Q36M_PREFIX_RESET=1` env override forcing the
+      old behavior; DONE f[8]/f[14] report `eval_start` / `ids.size() - eval_start`.
 - [ ] Self-review the integration against design.md (extension and ladder paths byte-untouched; no `.metal`
       changes; no CUDA/sampling changes). Then stop and post in the ticket chat: the next step is the Metal
       compile — sandbox work is done.
