@@ -177,3 +177,34 @@ STRATA_Q36M_DISPATCH_LOG=1` with and without `STRATA_Q36M_ATTN_ROWS=16`; the sho
 The T9 fused 2D FlashAttention (and any `k_attn`-range multi-row form); default flips; the CUDA
 engine's same redundancy; `run_graph_seg` counter coverage; benchmark publication and hours-class
 matrices; the `k_attn_sk_merge` V-shared variant (T6's pending follow-up).
+
+## Implementation notes (from the implementation pass)
+
+- **Commits on `feature/000685-multi-row-split-k`**: `1889b172` (engine: the knob + startup guard,
+  the blocking loop, the MSL grid.z edit, the run_graph tally, the per-chunk line), `a540b4f8`
+  (parity stage 13b). The sim (`sk_rows_parity_sim.cpp`, this folder): `g++ -O2` → **ALL
+  BIT-IDENTICAL**, 116 checks — 16 shapes × 2 part kernels, each with the B=1 dispatch-record
+  equality arm plus B ∈ {2,3,16} (cap shapes: {2,16}) att bit-identity; includes the cap-straddle
+  shapes (pos0 8190/8191/8192/8193), partial-tail blocks (nt 15/17/200), and NaN-poisoned scratch
+  (a stale-slot read or an out-of-place write would surface as NaN cells).
+- **Sandbox reality (recorded for the next Metal-side task)**: this sandbox has no cmake and no pip
+  → the root non-Metal cmake build cannot run here. The substitute that worked: **every changed
+  C++ file type-checks with plain `g++ -fsyntax-only -std=c++20 -I metal/src -I metal/include -I
+  include -I third_party/ggml`** (the whole 2,700-line `q36_metal.cpp` and the 2,000-line
+  `q36_chunk_parity.cpp` parse clean — `mtl_rt.h` is pure C++; only the `.mm` needs macOS). Run the
+  real root build in the next cmake-equipped environment; `metal/` itself is macOS-only regardless.
+- **First 3D grid dispatch in this engine**: the folded part kernel's `grid[2] = nb` is the first
+  `grid[2]` user in the tree. The mechanism is standard (MTLSize is 3D, `encode` passes all three,
+  MSL `uint3 g` provides g.z) but it is new here — the M2 compile test and stage 13b are the watch
+  items.
+- **Deviation from the design's stderr format** (minor, recorded): the line drops the redundant
+  `rows=%d` (nt IS the row count); B is on the startup engagement line. Actual:
+  `q36 dispatches: pos0=%lld nt=%d attn=%llu gemv=%llu other=%llu total=%llu`.
+- **The counter's env is read once in two places** (the `Context` ctor in `mtl_rt.mm` for counting,
+  `q36_metal.cpp`'s `q36_dispatch_log()` for printing) — same process env, same value; each file
+  stays self-contained (the `.mm` cannot include the engine's helpers).
+- **Tail restructure in `forward_prompt_chunk`**: the final `run_graph` (out-norm + head logits)
+  now runs BEFORE the dispatch line so the chunk line counts it; trace mode returns 0.0 after the
+  print, as before.
+- **Reviewer note applied**: the timing A/B is evidence, not a gate — a null timing result is a
+  valid §12.1 finding, not a failed ticket.
