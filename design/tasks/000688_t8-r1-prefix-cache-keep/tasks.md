@@ -19,16 +19,21 @@ say so plainly in the ticket chat and stop.
       Command: `cd metal/tests && g++ -std=c++20 -Wall -Wextra prefix_plan_test.cpp -o /tmp/prefix_plan_test &&
       /tmp/prefix_plan_test` → all green, 23 checks. First run caught a real header bug (the extension
       early-return left `eval_start` at 0 instead of `reuse`) — fixed, re-run green. (Strata `b70cf58b`.)
-- [~] Wire the serve loop in `metal/src/engine/q36_metal.cpp`: chain + lazy checkpoint buffers (S/conv per
+- [x] Wire the serve loop in `metal/src/engine/q36_metal.cpp`: chain + lazy checkpoint buffers (S/conv per
       non-QSA layer, logits, hlast when MTP; stderr line with the bytes on first alloc); `plan_prefix` at
       request start; full-reset branch unchanged; restore branch (after `fill_scratch`: memcpy S/conv/logits/
       hlast, `s.pos = eval_start`, prune deeper checkpoints, one stderr log line); prompt-eval loops and
       `pp_line` keyed off `eval_start`; checkpoint push at prompt end after the `hlast` copy (skipped when the
       request read nothing — the empty-tail hlast guard); `STRATA_Q36M_PREFIX_RESET=1` env override forcing the
-      old behavior; DONE f[8]/f[14] report `eval_start` / `ids.size() - eval_start`.
-- [ ] Self-review the integration against design.md (extension and ladder paths byte-untouched; no `.metal`
+      old behavior; DONE f[8]/f[14] report `eval_start` / `ids.size() - eval_start`. (Strata `1a2ad16e`.)
+- [x] Self-review the integration against design.md (extension and ladder paths byte-untouched; no `.metal`
       changes; no CUDA/sampling changes). Then stop and post in the ticket chat: the next step is the Metal
-      compile — sandbox work is done.
+      compile — sandbox work is done. (2026-10-20: `git diff --stat` = only `metal/src/engine/q36_metal.cpp`,
+      101+/12-; the ladder's requests diverge at token ~3 < every checkpoint position, so they take the
+      untouched reset path; the restore's completeness is anchored on the MTP verify window's own checkpoint
+      set — S/conv/pos/hlast — which is the codebase's own definition of the state needed to evaluate at an
+      arbitrary point; the attention kernels' `[0, pos)` read bound is proven by today's green ladder, where
+      stale-beyond-pos KV is zeroed and any beyond-pos read would have corrupted it.)
 
 ## Interactive M2 (with the user, bundled validation session)
 
