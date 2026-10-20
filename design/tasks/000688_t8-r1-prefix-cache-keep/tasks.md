@@ -37,6 +37,10 @@ say so plainly in the ticket chat and stop.
 
 ## Interactive M2 (with the user, bundled validation session)
 
+Status 2026-10-20: the handoff prompt (build + Gate 1 ladder ×2 + Gate 2 `q36_prefix_reuse.py --mtp` + report
+format) was delivered to Gemini via the owner; awaiting the results back in the ticket chat. Sandbox work is
+done — nothing left to do here until the paste arrives.
+
 - [ ] Build on the Mac (`cmake -S metal -B build-metal -G Ninja -DCMAKE_BUILD_TYPE=Release -DMETAL_CPP_DIR=...
       -DSTRATA_GGML_DIR=... && ninja -C build-metal`) and fix any compile fallout from the integration.
 - [ ] Ladder parity twice: `q36_solo_gate.py` × 2 + `q36_cmp_gate.py` → 10/10 token-identical (AC 6); compare
