@@ -41,10 +41,12 @@ say so plainly in the ticket chat and stop.
       -DSTRATA_GGML_DIR=... && ninja -C build-metal`) and fix any compile fallout from the integration.
 - [ ] Ladder parity twice: `q36_solo_gate.py` × 2 + `q36_cmp_gate.py` → 10/10 token-identical (AC 6); compare
       against a pre-change reference under `bench/results/` if one exists.
-- [ ] Add `tools/qwen35/q36_prefix_reuse.py` (rides `q36_harness.Eng`, greedy): R1 prompt → R2 strict extension
+- [x] Add `tools/qwen35/q36_prefix_reuse.py` (rides `q36_harness.Eng`, greedy): R1 prompt → R2 strict extension
       → R3 divergence restore (+ fresh-process re-run of R3's ids for the bit-identical check) → R4 exact
       re-send (re-roll) → R5 early divergence (reset fallback); whole set repeated with
-      `STRATA_Q36M_PREFIX_RESET=1` for the A/B; JSON + printed table.
+      `STRATA_Q36M_PREFIX_RESET=1` for the A/B; JSON + printed table. (Written and checked in the sandbox:
+      `py_compile` clean, the DONE-field parser and the divergent-tail rotation unit-checked. Strata `feat`
+      commit.)
 - [ ] Run the measurement on the Mac; check AC 1–5; record the counts (reused/read per request, checkpoint
       bytes, parity verdicts) in the runbook card spt_01m5bgj85gewt1qgve81w25r8z — behavior measurement only.
 - [ ] R3m (review addition): run the R3 divergence-restore scenario with `--mtp 2 --draft-vocab 8192` — kept
