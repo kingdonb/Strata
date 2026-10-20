@@ -17,3 +17,10 @@
       verified verbatim in §11; the card's table gained the gate-2 row to match the mirror.)
 - [x] Out-of-scope check on the finished text: no step flips a default, runs the ablation matrix or the 32k
       comparison, or runs anything on the M2; E2 appears only as an explicit exclusion. (Scan clean.)
+
+## Pull request
+
+- PR #14 open: `feature/000690-validation-session-2` → `main` —
+  https://github.com/kingdonb/Strata/pull/14 (proposal `prp_01m5bpry8qcfrktr5m0jrp5h2g` approved
+  2026-10-20). Awaiting the owner's merge; on merge, the optional follow-up is cross-linking the runbook
+  from `docs/QWEN36_METAL.md` §8, asked at that point, not assumed.
