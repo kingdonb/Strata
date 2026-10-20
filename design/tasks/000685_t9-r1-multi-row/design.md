@@ -208,3 +208,37 @@ matrices; the `k_attn_sk_merge` V-shared variant (T6's pending follow-up).
   print, as before.
 - **Reviewer note applied**: the timing A/B is evidence, not a gate — a null timing result is a
   valid §12.1 finding, not a failed ticket.
+
+## M2 session record (2026-10-20, owner + Gemini; branch commit `17f1a887`)
+
+- **Gate 1 compile**: green — all pipelines created, the folded part kernel's grid.z form compiles
+  (the first `grid[2]` user in the tree cleared its watch item at the compile level).
+- **Gate 2 parity**: first run FAILED — **a real fixture bug in my stage 13b** (not the engine):
+  the per-token reference used the q-sliced addressing (q offset + row0 = 0) and passed
+  `pos0 = p0base`, so every token t ≥ 1 evaluated with npos = p0base + 1 instead of p0base + t + 1.
+  Gemini's fix (`17f1a887`: `pos0 = p0base + t`, part and merge) matches stage 13's precedent.
+  Re-run: all 44 checks OK, standard and `STRATA_Q36M_KV_F16=1` modes. Lesson recorded: the
+  released engine has TWO per-token addressing styles (k_attn: q-offset; SK: row0-based) — either
+  may serve as a stage reference, but pos0 must track the token either way. The SIM never had this
+  bug (its reference is the released SK addressing, row0 = i*H, no slicing) — the sim validated the
+  engine; Metal caught the test.
+- **Discovery the session exposed (engine, accepted)**: the production chunk calls in `run()` never
+  passed `sk_force` (the released chunked prefill was SK-auto-engage only, past 8,192). Gemini
+  threaded it at both call sites — `STRATA_Q36M_ATTN_SK=1` now forces the pair on the chunked
+  prefill too, uniform with decode and the MTP paths. Default byte-identity preserved (knob unset →
+  the calls keep the default args exactly); no recorded baseline shifts (T1's forced gate was
+  decode-side; T3/T6 chunk evidence used no force). A docs note in QWEN36_METAL.md's SK section is
+  owed with the numbers.
+- **Gate 5 dispatch counts (the mechanism evidence)**: per 512-token chunk, SK forced — attn
+  10,250 → 650 (16.0x exact: 512 rows x 2 x 10 QSA layers + 10 prep → 32 blocks x 2 x 10 + 10),
+  gemv 749 unchanged, other 211 unchanged, total 11,210 → 1,610 (7.0x). The counts replaced the
+  static ~20,480 estimate.
+- **Gate 6 timing (evidence, not a gate)**: 2048-token prompt, 512 chunks, SK forced — TTFT 80.4 →
+  79.4 s (25.5 → 25.8 tok/s, ~1.2%). Consistent with the calibration: at this depth the chunk cost
+  is KV-bandwidth-bound and dispatch overhead is a minor term; the counts are the mechanism
+  evidence, and the §12.1 falsifiability clause reads this as expected, not as a failure.
+- **The ladder gap (open)**: ladders A/B ran WITHOUT `--prefill` — the prompt read went
+  token-by-token (rows=1 everywhere), so the 10/10s prove the knobs do not disturb token-by-token
+  serving but the blocked path was not in the loop end-to-end. The kernel-level proof stands on
+  stage 13b; the end-to-end gate is the A'/B' re-run with `--prefill 512` (now meaningful thanks to
+  the sk_force threading).

@@ -64,10 +64,12 @@ Gates prefixed **S** are verified in this sandbox; gates prefixed **M** are owne
    multi-token blocks (n_chunk > 1, pos0 > 0, partial tails; unfolded and folded part kernels)
    memcmp-equal to the per-token form.
 6. **[M] Ladder A (the core)**: forced SK with `STRATA_Q36M_ATTN_ROWS=16` vs forced SK without it —
-   10/10 token-identical on the 10 parity prompts at `--ctx 4096`
+   10/10 token-identical on the 10 parity prompts at `--ctx 4096` with **`--prefill 512` in the args**
+   (without it the prompt read is token-by-token, every push is rows=1, and the blocked path is
+   never exercised — the comparison degenerates to a knob-presence check)
    (`tools/qwen35/q36_solo_gate.py` + `q36_cmp_gate.py`), run twice.
 7. **[M] Ladder B (composition)**: `STRATA_Q36M_ATTN_SK=1 STRATA_Q36M_ATTN_GQA=1` with and without
-   the rows knob — 10/10 token-identical.
+   the rows knob — 10/10 token-identical, same `--prefill 512` requirement as ladder A.
 8. **[M] Default byte-identity**: knob unset — the base json matches the pre-change build's 10/10.
 9. **[M] Dispatch counts (the mechanism evidence)**: with `STRATA_Q36M_DISPATCH_LOG=1`,
    `--prefill 512`, SK forced: one chunk's line before (B=1) vs after (B=16) — the attn bucket
