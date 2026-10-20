@@ -6,15 +6,15 @@ say so plainly in the ticket chat and stop.
 
 ## Sandbox (internal)
 
-- [ ] Add `metal/src/engine/q36_prefix_plan.hpp` — std-only, no Metal includes: `match_len`, `PrefixCheckpoint`,
-      `PrefixPlan`/`plan_prefix`, and the chain helpers (`push_checkpoint` with cap-2 + same-pos replace,
-      `drop_deeper_than`, `clear`), per design.md's decision order.
+- [~] Add `metal/src/engine/q36_prefix_plan.hpp` — std-only, no Metal includes: `match_len`, `PrefixCheckpoint`,
+      `PrefixPlan`/`plan_prefix`, and the chain helpers (`push_checkpoint` with cap-2 + same-pos replace and the
+      caller-opaque `slot` tag, `drop_deeper_than`), per design.md's decision order.
 - [ ] Add `metal/tests/prefix_plan_test.cpp` (std-only `main()`, plain `g++ -std=c++20` buildable here) covering:
       extension; fresh request; divergence exactly at the checkpoint index; divergence deeper in the generated
       region (re-evaluates the shared part); divergence before every checkpoint (reset); ids shorter than a
-      checkpoint; exact re-send (empty tail); cap enforcement drops the oldest; same-position replace;
-      post-restore pruning of deeper checkpoints; reset clears the chain; the token-prefix guard rejecting a
-      mismatched checkpoint.
+      checkpoint; exact re-send (empty tail); cap enforcement drops the oldest (slot recycled); same-position
+      replace; post-restore pruning of deeper checkpoints; reset clears the chain; the token-prefix guard
+      rejecting a mismatched checkpoint; an unfilled (empty-token) chain entry never selected.
 - [ ] Run the unit test in the sandbox until green; record the command and result in the ticket chat.
 - [ ] Wire the serve loop in `metal/src/engine/q36_metal.cpp`: chain + lazy checkpoint buffers (S/conv per
       non-QSA layer, logits, hlast when MTP; stderr line with the bytes on first alloc); `plan_prefix` at
@@ -39,6 +39,9 @@ say so plainly in the ticket chat and stop.
       `STRATA_Q36M_PREFIX_RESET=1` for the A/B; JSON + printed table.
 - [ ] Run the measurement on the Mac; check AC 1–5; record the counts (reused/read per request, checkpoint
       bytes, parity verdicts) in the runbook card spt_01m5bgj85gewt1qgve81w25r8z — behavior measurement only.
+- [ ] R3m (review addition): run the R3 divergence-restore scenario with `--mtp 2 --draft-vocab 8192` — kept
+      tokens bit-identical to the fresh full evaluation; record that the stale draft cache did not change the
+      kept text.
 
 ## After M2 is green (back to sandbox, then PR)
 
@@ -47,5 +50,12 @@ say so plainly in the ticket chat and stop.
       full-reset fallback, `reused`/`prompt_read` reporting the restore point, the measured counts from the
       runbook record (no benchmark claim).
 - [ ] Promote to a pull request (`[Engine]` title per CONTRIBUTING.md): problem and result first, then
-      approach, then validation (passed / failed / not run, kept apart), then limits; note the phantom-stop
-      finding (Open Question 1) as unconfirmed static analysis in the PR if it stays unfixed.
+      approach, then validation (passed / failed / not run, kept apart), then limits; the phantom stop token is
+      a separate ticket — the A/B reuse run's extension row documents its count signature as that ticket's
+      evidence.
+
+## Resolved decisions (review, 2026-10-20)
+
+- Phantom stop token: separate ticket; this diff stays on the restore path.
+- Chain depth 2 confirmed. `STRATA_Q36M_PREFIX_RESET=1` confirmed. MTP-on restore scenario (R3m) added to the
+  M2 run list.

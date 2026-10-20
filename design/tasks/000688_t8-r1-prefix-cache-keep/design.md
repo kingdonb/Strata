@@ -141,11 +141,41 @@ Interactive M2 step (I stop and hand over here — the sandbox cannot compile Me
    - R1 prompt `P` → record counts; R2 `P + G1 + suffix` → extension, `reused = |P| + |G1|`;
    - R3 `P + G1[:m] + changed tail` → restore, `reused = |P|`, and R3's tokens compared against R3 run alone
      on a fresh `Eng` (AC 2, the bit-identical gate);
+   - R3m: R3 again with `--mtp 2 --draft-vocab 8192` (kept tokens still bit-identical to the fresh full
+     evaluation; the stale draft cache must not change the kept text — review addition);
    - R4 ids `= P` exactly → re-roll, `prompt_read = 0`, reply identical to R1's (AC 5);
    - R5 `P` with an early token changed → fallback, `reused = 0` (AC 4);
-   - the whole set again with `STRATA_Q36M_PREFIX_RESET=1` → the old-behavior A/B (all `reused = 0`).
+   - the whole set again with `STRATA_Q36M_PREFIX_RESET=1` → the old-behavior A/B (all `reused = 0`; its
+     extension row is also the phantom stop token's count signature — evidence for the follow-up ticket).
    Output: JSON + a printed table; counts recorded in the runbook card. Behavior measurement only.
 4. If green: back to sandbox polish, then the PR (docs paragraph included).
+
+## Implementation notes (updated during implementation)
+
+- **`mtl::Buffer` is Context-owned** (`metal/src/mtl_rt.h`: a POD-ish view — `handle`/`ptr`/`bytes` — the
+  Context releases everything at exit; `cx.allocated()` counts monotonically). So the snapshot buffers are
+  **two fixed slot sets, allocated once at the first checkpoint and reused in place** — a fresh alloc per
+  request would grow the footprint monotonically (a per-request ~60 MB leak). Chain entries carry a caller-
+  opaque `slot` tag (the header never interprets it); the serve loop indexes its buffer sets with it. Chain
+  erasures free nothing.
+- **Ordering in the request path:** decide (`plan_prefix`) → `s.reset()` + `live_tokens.clear()` +
+  `prefix_chain.clear()` on full reset → `fill_scratch` (as today, every request) → the restore memcpys +
+  `s.pos = eval_start` + `drop_deeper_than`. The restore comes after `fill_scratch` because the fill poisons
+  `logits`/`hlast`, which a restore must reinstate.
+- **The empty-tail hlast guard:** the prompt-end `hlast = s.h` copy (L2521) must be skipped when the request
+  read nothing (`ids.size() == eval_start`) — else it clobbers the restored checkpoint seed with stale `s.h`
+  and the MTP re-roll stops reproducing the original reply (AC 5 under MTP). A non-empty tail re-derives the
+  seed from the tail's last row, which is the correct seed there.
+- **MTP + restore, kept text:** after a restore with a non-empty tail, the draft cache beyond the restore
+  point holds the old generation's entries; the first window's draft attention reads them before its commit
+  overwrites them. Harmless for correctness: a draft only proposes — the verify window's main-model pick
+  (over the restored, correct main state) decides the kept tokens, so the kept sequence stays bit-identical
+  to a fresh full evaluation. The acceptance-rate stderr line may differ; not gated. R3m checks this at M2.
+- **Skipping the very-first request's `s.reset()`** (the new extension branch covers it): behavior-identical —
+  every buffer `s.reset()` zeroes is zero from `cx.alloc` + explicit memsets at startup, and `hlast` is
+  rewritten at prompt end before any MTP read.
+- `s.pos` is an `int` (State, L101–102); `cp.pos` is `size_t` — the restore casts (ctx ≤ 32k in practice,
+  the engine's ctx is int-bounded anyway).
 
 ## Codebase notes for the implementer (what discovery cost)
 

@@ -51,6 +51,10 @@ the one behavior measurement the review left in T8's residual scope.
 10. **Docs.** `docs/QWEN36_METAL.md` §2.2 gains a short paragraph: the prompt-end checkpoint chain (depth 2),
     the restore conditions, the full-reset fallback, and that `reused`/`prompt_read` report the restore point.
     Measured counts land in the M2 runbook record, not in a benchmark claim.
+11. **MTP-on restore (review addition).** The R3 divergence-restore scenario also runs with `--mtp 2
+    --draft-vocab 8192`: the kept tokens stay bit-identical to the fresh full evaluation (the verify window's
+    main-model pick decides the text), and the run records that the draft cache's stale entries beyond the
+    restore point did not change the kept text.
 
 ## Explicitly out of scope
 
@@ -60,21 +64,14 @@ the one behavior measurement the review left in T8's residual scope.
 - Benchmark publication; measurement-scale work stays on Benchmark Day.
 - The batched (BGEN) serve path — the Metal q36 serve loop has none.
 
-## Open Questions
+## Resolved decisions (review, 2026-10-20 — approved on the owner's delegation)
 
-1. **The phantom stop token (pre-existing, static analysis, unconfirmed at runtime).** In the serve loop's
-   generation, the final sampled token is pushed to `live_tokens` before the stop checks and is never consumed
-   (`q36_metal.cpp` L2532–2550): after every request, `live_tokens` is one token ahead of the state. A
-   following extension request then consumes the next turn's first token at the phantom's sequence position —
-   the stop token never enters the model stream and the continued turn's positions sit one lower than the
-   transcript's. The CUDA engine does not have this (it pushes to `live` only after consuming,
-   `q36_engine.cu` L3658–3662). Fix here (small, but it touches the shipped extension path's bookkeeping and
-   shifts multi-turn `reused` counts by one) or as a separate ticket? The restore path in this ticket is
-   unaffected either way (the prompt-end checkpoint is taken before generation, where state and tokens agree).
-2. **Checkpoint chain depth.** I specced depth 2 (the last two prompt-end checkpoints, ~60 MB each by
-   geometry estimate — to be confirmed by the stderr size line at first allocation). Depth 2 additionally
-   covers the "user edits their last message" case; depth 1 (latest only) covers the ticket's named scenario
-   (reply-region divergence) with half the memory. Preference?
-3. **The A/B diagnostic flag.** I specced `STRATA_Q36M_PREFIX_RESET=1` to force today's full-reset behavior in
-   the new build, so the M2 session can A/B the same requests in the same process. Keep, or is a
-   fresh-process comparison enough?
+1. **The phantom stop token → separate ticket.** This diff stays on the restore path; the A/B reuse run
+   documents the phantom's count signature (the extension run's `reused` sits one token past the state's real
+   end) as that ticket's evidence. Not fixed here.
+2. **Checkpoint chain depth 2** — confirmed.
+3. **`STRATA_Q36M_PREFIX_RESET=1`** — confirmed.
+4. **MTP-on restore scenario added to the M2 run list** — R3 with `--mtp 2 --draft-vocab 8192`, so the
+   draft-KV staleness argument (the restored run's draft cache holds the old generation's entries; they are
+   read before the first window overwrites them, but a draft only proposes — the verify window's main-model
+   pick decides the kept text) gets its runtime check, per the repo's cross-check culture (T4/T4.5 precedent).
