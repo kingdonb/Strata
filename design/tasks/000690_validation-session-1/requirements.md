@@ -63,17 +63,18 @@ claim is made — the runbook makes the session's own measurements turnkey.
 - Any default flip (the fold stays opt-in; the A/B only decides whether a flip is scheduled).
 - Fixing the phantom stop token (ticket 000688's separate follow-up) or any engine change.
 
+## Resolved decisions (review, 2026-10-20 — approved on the owner's delegation)
+
+1. **Mirror the runbook into Strata** — yes: `docs/M2_VALIDATION_SESSION_RUNBOOK.md` in the same PR.
+2. **S3 (gate-2 fold parity) unconditional** — the record exists even on a "no flip"; it moves up to right
+   after the A/B; under a true overrun it is the last step dropped, and a dropped gate-2 is recorded as
+   deferred, never silent.
+3. **90-min hard stop kept** — the owner's hands-on (~15 min) is the agreement's budgeted cost; the short
+   form is S0 → S2 → S3 → S8 (~55–65 min).
+4. **S4/S5 not blocked on the T8 merge** — the paste is pre-filled from the landed tool's CLI
+   (`q36_prefix_reuse.py` landed 2026-10-20, `ac5e0169`) and confirmed against `--help` at session time;
+   the existence precondition still gates the steps.
+
 ## Open Questions
 
-1. **Home for the runbook:** the design doc (this spec — the request allows "a doc in the repo or a Helix
-   spec doc") is the primary deliverable. Should the implementation PR also mirror it into the Strata repo
-   (e.g. `docs/M2_VALIDATION_SESSION_RUNBOOK.md`, next to the doc it quotes) so future sessions keep it
-   in-repo?
-2. **Gate-2 parity step (S5) is conditional** on the A/B landing in flip territory (≥1.5×) — make it
-   unconditional (~+10 min) so the M2 gate record is complete even when the verdict is "no flip"?
-3. **Hard stop = start + 90 min** (hands-on ≈15 min total, the rest is watching): does that match what the
-   agreement promised the owner, or should the sitting be capped shorter (a ~45-min short form is in the
-   runbook)?
-4. **T8-r1's tool CLI is not written yet** (`q36_prefix_reuse.py` is 000688 AC 8): if T8-r1 lands after the
-   runbook PR but before the session, S4's one paste gets filled from the tool's `--help` at session time —
-   acceptable, or should S4 stay blocked until the tool is merged and its flags recorded?
+None — the four planning questions were answered by the review approval (recorded above).

@@ -14,11 +14,12 @@ mirror it into Strata's `docs/` is requirements' Open Question 1.
 |---|---|---|
 | T9-r1 (multi-row split-K + dispatch counter) | **Merged** — cite only | PR #13, `main` = `bcef4f16`; numbers in `docs/QWEN36_METAL.md` §6 |
 | T6 GQA fold | **Code on `main`**, opt-in knob; M2 A/B numbers pending | `STRATA_Q36M_ATTN_GQA` in `metal/src/engine/q36_metal.cpp`; §8 "Measured on the M2: pending" |
-| T8-r1 (keep common prefix) | **Unmerged** branch `feature/000688-keep-the-common-prefix` (`1a2ad16e`); its measurement tool `q36_prefix_reuse.py` **not yet written** | branch tree has `q36_prefix_plan.hpp` + `prefix_plan_test.cpp`, no tool |
+| T8-r1 (keep common prefix) | **Unmerged** branch `feature/000688-keep-the-common-prefix`; its measurement tool `q36_prefix_reuse.py` **landed 2026-10-20** (tool commit `ac5e0169`; the merge is the remaining gate) | branch tree has `q36_prefix_plan.hpp`, `prefix_plan_test.cpp`, `q36_prefix_reuse.py` |
 | T10-r0 (rows-per-expert histogram) | **Not landed** (no ticket/branch) | — |
 
 Conditional tenants are gated on a precondition check, not on hope: T8 runs only if `main` contains the
-T8-r1 merge **and** `tools/qwen35/q36_prefix_reuse.py` exists; T10-r0 runs only per its delivery note.
+T8-r1 merge **and** `tools/qwen35/q36_prefix_reuse.py` exists (the tool landed on the branch 2026-10-20 —
+the merge is the remaining gate); T10-r0 runs only per its delivery note.
 
 ---
 
@@ -107,7 +108,22 @@ The §8 gate-4 commands verbatim, both arms (`--sizes 2048,4098 --chunks 0,512 -
 deepen scheduled" — the conservative default (the knob stays opt-in; §8: the default stays byte-identical
 until a measurement says otherwise).
 
-## S3 — T8-r1 ladder parity ×2 (conditional: only if T8-r1 landed + the tool exists; 000688 AC 6) — budget ~10 min
+## S3 — Gate-2 fold parity (always — review decision 2: the record exists even on a "no flip"; §8 gate 2 verbatim) — budget ~10 min
+
+```bash
+python3 tools/qwen35/q36_solo_gate.py --exe ./build-metal/strata \
+  --args "--native $Q36_MODEL --ctx 4096" --out /tmp/q36-base.json
+STRATA_Q36M_ATTN_GQA=1 python3 tools/qwen35/q36_solo_gate.py --exe ./build-metal/strata \
+  --args "--native $Q36_MODEL --ctx 4096" --out /tmp/q36-gqa.json
+python3 tools/qwen35/q36_cmp_gate.py /tmp/q36-base.json /tmp/q36-gqa.json
+```
+
+- **Expected:** `identical: 10 of 10` (the fold forced at 4K token-identical to the default path), on this
+  session's build and day (§8's same-Mac/same-day/same-build rule).
+- **Abort:** a miss → record and stop: the flip defers (the knob stays opt-in — §7 block 2's rule requires
+  all gates green to schedule one), and the miss itself is a finding for the fold's ticket.
+
+## S4 — T8-r1 ladder parity ×2 (conditional: only if T8-r1 is merged; 000688 AC 6) — budget ~10 min
 
 ```bash
 python3 tools/qwen35/q36_solo_gate.py --exe ./build-metal/strata \
@@ -123,36 +139,29 @@ python3 tools/qwen35/q36_cmp_gate.py /tmp/q36-t8-a.json /tmp/q36-t8-b.json
 - **Abort:** not 10/10 → the divergence-prefix change **does not proceed** (review §7 block 3's gate: it
   proceeds "if the 10-prompt parity holds twice") — record and stop the T8 tenant.
 
-## S4 — T8-r1 reuse measurement (same precondition; 000688 AC 8) — budget ~10 min
+## S5 — T8-r1 reuse measurement (same precondition; 000688 AC 8) — budget ~10 min
 
-One paste per the tool's own `--help` (the tool is delivered with T8-r1; its CLI is not invented here):
+The tool landed on the T8-r1 branch 2026-10-20 (`q36_prefix_reuse.py`, CLI `--exe --args --out [--n 48]
+[--mtp]`). Confirm with `--help` at session time (review decision 4 — the paste below is pre-filled from the
+landed CLI, not invented), then one paste:
 
 ```bash
-python3 tools/qwen35/q36_prefix_reuse.py --help   # read, then run per its flags
+mkdir -p bench/results/<date>-m2-q36-prefix
+python3 tools/qwen35/q36_prefix_reuse.py --exe ./build-metal/strata \
+  --args "--native $Q36_MODEL --ctx 4096" --out bench/results/<date>-m2-q36-prefix/reuse.json --mtp
 ```
 
-- **Expected:** the scenario set R1 → R2 (extension) → R3 (divergence restore, + a fresh-process R3 for the
-  bit-identical check) → R3m (`--mtp 2 --draft-vocab 8192`) → R4 (exact re-send, `prompt_read = 0`) → R5
-  (early divergence, `reused = 0`), then the whole set under `STRATA_Q36M_PREFIX_RESET=1` (all `reused = 0`
-  — the old-behavior A/B whose extension row also documents the phantom stop token's count signature);
-  printed table + JSON (000688's design §"Validation design"). Expected counts: R2 `reused = |P|+|G1|`; R3
-  `reused = |P|`; R4 `prompt_read = 0` and the reply identical to R1's.
+- **Expected:** the tool drives three engine processes itself and prints per-scenario counts + JSON.
+  Base set — R1 `reused 0`; R2 (strict extension) `reused = |P|+|G1|`, the T0 delta-only path; R3
+  (divergence restore) `reused = |P|`; R4 (exact re-send) `reused = |P|`, read 0, tokens == R1's; R5 (early
+  divergence) `reused 0`; a fresh-process R3 byte-matches the in-session R3 (the restore rebuilds exact
+  state). `--mtp` set — the kept tokens still match the fresh full evaluation, and R4 still reproduces R1.
+  RESET A/B (`STRATA_Q36M_PREFIX_RESET=1`, the tool's third process) — R3/R4/R5 read fully again
+  (`reused 0`; R2 keeps the T0 extension) and its R3 matches the fresh R3 (reset and restore agree on the
+  tokens). R2's `reused` count carries the phantom stop token's signature — recorded as the follow-up
+  ticket's evidence, not fixed here.
 - **Abort:** tool missing → skip the T8 tenant, record "not landed"; a count pattern that contradicts the
   above → stop — it is a bug finding, not a measurement to record as pass.
-
-## S5 — conditional gate-2 fold parity (only if S2's ratio ≥1.5×, i.e. flip territory; §8 gate 2 verbatim) — budget ~10 min
-
-```bash
-python3 tools/qwen35/q36_solo_gate.py --exe ./build-metal/strata \
-  --args "--native $Q36_MODEL --ctx 4096" --out /tmp/q36-base.json
-STRATA_Q36M_ATTN_GQA=1 python3 tools/qwen35/q36_solo_gate.py --exe ./build-metal/strata \
-  --args "--native $Q36_MODEL --ctx 4096" --out /tmp/q36-gqa.json
-python3 tools/qwen35/q36_cmp_gate.py /tmp/q36-base.json /tmp/q36-gqa.json
-```
-
-- **Expected:** `identical: 10 of 10` (fold forced at 4K token-identical to the default path).
-- **Abort:** a miss → the flip defers (knob stays opt-in), recorded — the §7 block-2 rule requires all gates
-  green to schedule a flip.
 
 ## S6 — T10-r0 rows-per-expert histogram ride-along (conditional) — budget ~5 min
 
@@ -172,12 +181,15 @@ the sitting itself. **E2 is not this session** — the clean 32k rerun is Benchm
 
 One paste (same commands as S0's capture minus the export): date/time, swap after, temperature (hot
 reading), Chrome state. Then fill the results table below in this card. Hard-stop check: if the projected
-end passes start + 90 min, drop the remaining steps in the order S2d → S5 → S6 → S4 → S3 (S2 and the card
-are never dropped; the A/B is the headline and the card is the record).
+end passes start + 90 min, drop the remaining steps in the order S2d → S6 → S5 → S4 → S3 (the A/B and the
+card are never dropped; gate-2 S3 survives longest — if even it must drop, record "gate-2 parity deferred"
+explicitly, never silently).
 
 **Clock summary:** S0 5 + S1 10 + S2 ~30 + S3 10 + S4 10 + S5 10 + S6 5 + S7 2 + S8 10 ≈ **75–90 min wall
-clock** with all conditionals; ~45–55 min with them skipped (short form: S0 → S2 → S8). Hands-on owner time
-≈15 min (the pastes and one screenshot); the rest is watching — the agreement's "minutes-scale contact".
+clock** with the conditional tenants (S4–S6) run and S2d skipped; ~55–65 min with them skipped (the short
+form: S0 → S2 → S3 → S8 — gate-2 stays in every form, review decision 2); the S2d deepen adds ~110 min and
+only runs when ≥2 h remain. Hands-on owner time ≈15 min (the pastes and one screenshot); the rest is
+watching — the agreement's "minutes-scale contact".
 
 ---
 
@@ -189,7 +201,7 @@ clock** with all conditionals; ~45–55 min with them skipped (short form: S0 �
 | 2 | T6 fold-on (S2) | same fields, fold on | same cell (fold-on arm); annotates "QSA KV bytes" (its A/B-pending note → the fold half measured) and "Bus efficiency class" (the measured bandwidth fraction at ~4.1k) | |
 | 3 | A/B verdict (S2/S2d) | fold-on ÷ fold-off decode ratio; band per review §7 block 2 (≥1.5× schedule the flip behind the soak / 1.2–1.5× keep opt-in, record / <1.2× kill the KV-traffic hypothesis, §12.2) | the recorded decision line **feeding** the headline "Decode, 11.3k depth" cell (that cell stays pending E2 — the A/B is its decision input, not its measurement) | |
 | 4 | T9-r1 (cited — no re-run) | dispatches 11,210 → 1,610; TTFT 80.4 → 79.4 s | "Dispatches per 512-token chunk" — **already filled** (PR #13; `docs/QWEN36_METAL.md` §6's multi-row bullet) | 11,210 → 1,610 |
-| 5 | T8 ladder + reuse (S3/S4) | reused/read per scenario; parity verdicts; checkpoint bytes | not a §11 row — lands in `docs/QWEN36_METAL.md` §2.2's measured record + ticket 000688 (the proceed/stop decision is review §7 block 3's) | |
+| 5 | T8 ladder + reuse (S4/S5) | reused/read per scenario; parity verdicts; checkpoint bytes | not a §11 row — lands in `docs/QWEN36_METAL.md` §2.2's measured record + ticket 000688 (the proceed/stop decision is review §7 block 3's) | |
 | 6 | T10 histogram (S6) | rows per expert, one 512-token chunk | review §13's T10-threshold data (not a §11 cell) | |
 | 7 | E1 (S7) | screenshot: spec-type/n_draft, n_ctx/fit | "MTP in the benchmark session" — the one-capture cell | |
 
@@ -217,3 +229,25 @@ session's record, the tenants' PRs are the citation copies. The copy step must n
   hard abort; the one real ordering bias (fold-on runs hotter) is recorded in S2's note.
 - **Session #1's lesson is already merged** (§6's multi-row bullet carries the 000685 numbers) — the runbook
   cites it rather than re-measuring, per the request.
+
+## Implementation notes (2026-10-20, applied on the review's approval)
+
+- **Reviewer decisions (approved on the owner's delegation):** (1) mirror the runbook into the Strata repo
+  as `docs/M2_VALIDATION_SESSION_RUNBOOK.md` in the same PR — in-repo beats spec-doc-only for future
+  sessions; (2) S3 (gate-2 fold parity) is **unconditional** — the record must exist even when the verdict
+  is "no flip", so it moved up to right after the A/B and the drop order now keeps it longest
+  (S2d → S6 → S5 → S4 → S3); (3) keep the 90-min hard stop; the short form is S0 → S2 → S3 → S8
+  (~55–65 min — 10 min over the draft's 45–55 because gate-2 is now always in); (4) S5's paste stays
+  `--help`-first — but the CLI is now recorded (below), so the paste is pre-filled and only confirmed at
+  session time.
+- **`q36_prefix_reuse.py` landed** on `feature/000688-keep-the-common-prefix` 2026-10-20 (tool commit
+  `ac5e0169`; the review comment's `2dd38f9` is the same event's helix-specs progress push — the Strata
+  sha is the one the runbook cites). CLI: `--exe --args --out [--n 48] [--mtp]`; it drives three engine
+  processes itself (base set, `--mtp 2 --draft-vocab 8192` set, the `STRATA_Q36M_PREFIX_RESET=1` A/B) and
+  its docstring records the per-scenario expected counts the S5 step quotes.
+- **No drift found** in the traceability pass: `main` is still the PR #13 merge (`bcef4f16`), so §5/§6/§8
+  are unchanged since planning; every command in the card re-checked against them and against 000688's
+  interactive-M2 list.
+- **In-repo mirror:** the owner-facing copy is `docs/M2_VALIDATION_SESSION_RUNBOOK.md` (Strata) — same
+  content as this card's runbook with the decisions applied; this card stays the source of record and the
+  card's results table is what the session fills first.

@@ -1,9 +1,11 @@
 # Implementation Tasks: Validation Session #2 Runbook (T6 Fold A/B + T8 Divergence Checks)
 
-- [ ] Traceability pass: re-check every runbook command against `docs/QWEN36_METAL.md` §5/§6/§8 and ticket
+- [x] Traceability pass: re-check every runbook command against `docs/QWEN36_METAL.md` §5/§6/§8 and ticket
       000688's interactive-M2 list (no invented engine flags; numeric-arg cuts only where §6 blesses them —
-      "cut --rounds or the size list for a first look"); fix any drift found.
-- [ ] Deliver the runbook as this ticket's PR: the design doc is the runbook (card
+      "cut --rounds or the size list for a first look"); fix any drift found. (No drift: `main` still at the
+      PR #13 merge; the T8-r1 tool landed on its branch — `q36_prefix_reuse.py`, `ac5e0169` — and S5's paste
+      is pre-filled from its recorded CLI.)
+- [~] Deliver the runbook as this ticket's PR: the design doc is the runbook (card
       `spt_01m5bgj85gewt1qgve81w25r8z`, already cited by 000688); if the owner's review answer to Open
       Question 1 is yes, also add `docs/M2_VALIDATION_SESSION_RUNBOOK.md` to the Strata repo with the same
       content in the same PR.
