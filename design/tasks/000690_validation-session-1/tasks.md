@@ -20,7 +20,8 @@
 
 ## Pull request
 
-- PR #14 open: `feature/000690-validation-session-2` → `main` —
-  https://github.com/kingdonb/Strata/pull/14 (proposal `prp_01m5bpry8qcfrktr5m0jrp5h2g` approved
-  2026-10-20). Awaiting the owner's merge; on merge, the optional follow-up is cross-linking the runbook
-  from `docs/QWEN36_METAL.md` §8, asked at that point, not assumed.
+- PR #14 **merged** (2026-10-20): `feature/000690-validation-session-2` → `main` —
+  https://github.com/kingdonb/Strata/pull/14 (proposal `prp_01m5bpry8qcfrktr5m0jrp5h2g`, approved on the
+  owner's delegation). The runbook is in-repo at `docs/M2_VALIDATION_SESSION_RUNBOOK.md`.
+- Optional follow-up, not assumed: cross-link the runbook from `docs/QWEN36_METAL.md` §8 (the card cites
+  §8; the reverse pointer would help the next session find it) — offered to the owner, not done unasked.
