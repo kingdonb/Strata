@@ -78,8 +78,12 @@ Gates prefixed **S** are verified in this sandbox; gates prefixed **M** are owne
     ticket chat. This is the working agreement's "short before/after validation of its own
     hypothesis" — not a benchmark matrix, and its result does not gate the ticket either way
     (the falsifiability clause, review §12.1, is exactly what this rung runs).
-11. **[M, time permitting]** One deep-context cross-check in production shape (no SK force: a read
-    crossing the 8,192 cap at `--ctx 16384`, `--prefill 512`), rows off vs on, token-identical.
+11. **[M] Cap-straddle cross-check in production shape** — preferred: one ~8.3k-token prompt at
+    `--ctx 16384`, `--prefill 512`, no SK force, rows off vs on, token-identical (also captures the
+    dispatch counter in production shape, where SK auto-engages). Acceptable fallback when a long
+    prompt is awkward with the existing fixture: the same check under forced SK on a shorter
+    prompt — with the noted limitation that the straddle's runtime branch (k_attn rows interleaved
+    with SK blocks inside one real chunk) is then covered by the host sim only.
 
 ## Non-Goals
 
@@ -96,16 +100,24 @@ Gates prefixed **S** are verified in this sandbox; gates prefixed **M** are owne
 
 ## Open Questions
 
-1. **Fold composition**: the design composes the rows knob with the GQA fold via a small indexing
-   edit to `k_attn_sk_part_gqa` (grid.z = token-in-block). The alternative is refusing the
-   combination at startup until the fused follow-up. Compose is the proposal; flag if you would
-   rather refuse.
-2. **The stderr line's gating**: the design gates the per-chunk dispatch line behind
-   `STRATA_Q36M_DISPATCH_LOG=1` (read once, like `STRATA_Q36M_SYNC_EVERY`) so production stderr
-   stays clean. T13's text ("one stderr line per chunk") could also be read as always-on. Gated is
-   the proposal; confirm.
-3. **Knob name**: `STRATA_Q36M_ATTN_ROWS` (value = token rows per split-K dispatch). Cheap to
-   rename now, annoying after merge.
-4. **Ladder 11's prompt**: the deep cross-check needs a >8,192-token prompt through the solo-gate
-   path; if that is awkward with the existing 10-prompt tooling, a shorter forced-SK variant of the
-   same check is acceptable (the engagement logic is shared).
+None — all four resolved in review (Gemini-3.8-Flash, 2026-10-20; owner concurs):
+
+1. **Fold composition: COMPOSE.** The `k_attn_sk_part_gqa` edit is 3 lines of index arithmetic;
+   `Dispatch::grid[3]` defaults `{1,1,1}` so `grid[2] = 1` is fully backward compatible; AC 2 (sim)
+   and AC 7 (ladder B) enforce bit-identity on the composition before anything touches a production
+   path.
+2. **Stderr line: GATED** behind `STRATA_Q36M_DISPATCH_LOG=1` (the read-once `STRATA_Q36M_SYNC_EVERY`
+   pattern). Production stderr stays clean (JSON-RPC stdio framing, runner logs); test scripts
+   export the flag when collecting evidence.
+3. **Knob name: `STRATA_Q36M_ATTN_ROWS`** — fits the `STRATA_Q36M_ATTN_*` family; the startup guard
+   prints both numbers (B and the `SK_ROWS_MAX / H` max) so token rows and query rows are never
+   confused.
+4. **Ladder 11: forced-SK fallback approved**, with the coverage caveat recorded in AC 11: under
+   the fallback, the straddle's runtime branch is sim-tested only; the long-prompt run stays
+   preferred because it costs minutes and closes that residual.
+
+Two calibrations recorded from the same review (no decision changes): the GQA fold alone cuts KV
+*traffic* ~8x (H/HKV = 8) — the 16x figure is fold **+ `--kv-f16`** on KV bytes (review §11); and
+the dispatch/barrier collapse is the *hypothesized* term, not a promised speedup — the review's
+falsifiability clause (§12.1) is exactly what this rung's short before/after tests, and its result
+does not gate the ticket.

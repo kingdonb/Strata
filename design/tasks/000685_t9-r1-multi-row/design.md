@@ -162,6 +162,11 @@ STRATA_Q36M_DISPATCH_LOG=1` with and without `STRATA_Q36M_ATTN_ROWS=16`; the sho
 - **`require_fit` / arg binding**: threadgroup sizes are unchanged (256); the folded kernel's
   dynamic tg_mem is per-threadgroup and unchanged; the arg lists keep their positions (a dropped
   binding reads as zeros — the #2323 class).
+- **The cap-straddle's runtime branch is sim-only if the AC-11 fallback is taken**: with SK forced,
+  every row is SK-eligible and the `k_attn`-inside-a-SK-chunk branch never executes on Metal. The
+  per-row math is independent of the branch (bit-identity is structural); the residual risk is a
+  shared misreading in the blocking loop's branch logic, which only the long-prompt run (preferred)
+  or careful source review covers.
 - **Scratch slots between a row's `nc` and the dispatch's `n_chunk` stay stale** — as today; the
   merge never reads them. The sim should verify the *read* set, not the whole scratch.
 - The MTP verify window (`rows = mtp_d + 1`) and the draft rows run through the same helper; the
