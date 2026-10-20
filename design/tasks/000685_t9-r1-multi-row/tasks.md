@@ -1,6 +1,6 @@
 # Implementation Tasks: Multi-Row Split-K Attention Blocks for Chunk Prefill
 
-- [ ] Host knob: `q36_attn_rows()` (read once per process) beside `q36_gdn_wy` in `metal/src/engine/q36_metal.cpp`, with the startup guard (refuse `B*H > SK_ROWS_MAX` with the numbers) and the one-line engagement print in `run()`
+- [~] Host knob: `q36_attn_rows()` (read once per process) beside `q36_gdn_wy` in `metal/src/engine/q36_metal.cpp`, with the startup guard (refuse `B*H > SK_ROWS_MAX` with the numbers) and the one-line engagement print in `run()`
 - [ ] Host blocking loop: rewrite `push_qsa_attention`'s SK branch to form B-token-row blocks (cap-straddle aware), emitting part (grid `(n_chunk, nb*H)` unfolded) + merge (grid `(nb*H)`) per block; `k_attn` range and all `rows == 1` callers unchanged
 - [ ] MSL edit: `k_attn_sk_part_gqa` multi-token indexing (`tl = g.z`, `row_base = row0 + tl*H + kvh*HG`, scratch `o = (tl*H + kvh*HG + hh)*n_chunk + c`) + comment update in `metal/kernels/q36.metal`
 - [ ] Host plumbing for the folded variant: SK branch emits the folded part dispatch with grid `(n_chunk, HKV, nb)` when the GQA fold is on
