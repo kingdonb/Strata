@@ -10,4 +10,4 @@
 - [x] Add the rows-per-expert histogram report: chunk sizes {128, 512, 1024, 2048} × {uniform, skewed, peaked} × ≥3 seeds — tail counts, threshold shares, implied GEMV/GEMM dispatch split
 - [x] Run the sandbox gates: g++ build + run green — all stages OK (55 checks), exit 0, 40 s; full output recorded (`moe_sim_run_2026-10-21.txt` in this folder)
 - [x] Docs: short note in `docs/QWEN36_METAL.md` (new section 11: the sim, its build line, the measured envelopes, the histogram dry-run summary, the block-alignment constraint) and the roadmap's T10 Context line cites the dry-run
-- [ ] Open the PR (the queue is empty — T9-r1's #13 and T8-r1's #15 are already merged, so this opens directly)
+- [~] Open the PR (proposed `prp_01m5fd6m2cpnx98panb0p6kn1f`, awaiting approval — the queue was empty, so it opens directly)
