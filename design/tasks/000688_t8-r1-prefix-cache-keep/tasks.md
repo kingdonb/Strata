@@ -74,10 +74,8 @@ from §5, `--ctx 4096`; build `ac5e0169`, `strata 0.1.45.3-metal`). Results:
 - [x] Promote to a pull request (`[Engine]` title per CONTRIBUTING.md): problem and result first, then
       approach, then validation (passed / failed / not run, kept apart), then limits; the phantom stop token is
       a separate ticket — the A/B reuse run's extension row documents its count signature as that ticket's
-      evidence. Proposed 2026-10-20 (`prp_01m5faksse1ykeecspkbqsmyjv`); **PR #15 opened** —
-      https://github.com/kingdonb/Strata/pull/15 (`[Engine] keep the conversation prefix on divergence in the
-      Metal q36 serve loop`, `feature/000688-keep-the-common-prefix` → `main`, origin/main merged at
-      `1e0bf97c`, branch mergeable). Waiting on the owner's merge; the task stays open until it merges.
+      evidence. **Merged 2026-10-20 — PR #15** (https://github.com/kingdonb/Strata/pull/15), merge commit
+      `3f9900c1` on `main`; the branch tip `3018da9f` is its parent, nothing left behind. Ticket complete.
 
 ## Resolved decisions (review, 2026-10-20)
 
