@@ -1,0 +1,215 @@
+moe_sim: host-side parity simulation of the chunk MoE expert path (pure C++, no Metal)
+route
+  route ids      OK
+  route wts      OK
+  route ties     OK
+  route tie wts  OK
+tables
+  tables cnt/off OK
+  tables place   OK
+  tables order-inv OK
+gather
+  gather         OK
+gemv chunk
+  gemv chunk Q4_K OK
+  gemv chunk Q4_K OK (rel 1.01e-07)
+  gemv chunk Q8_0 OK
+  gemv chunk Q8_0 OK (rel 1.18e-07)
+gemv 2048
+  gemv2048 Q4_K vs plain OK (rel 9.07e-08)
+  gemv2048 Q6_K vs plain OK (rel 9.96e-08)
+  branch table   (STRATA_Q36M_DENSE_MMA off; lpr8 types Q4_K/Q5_K/Q6_K/IQ2_XS):
+    ffn_gate_inp (router)       2048->  256 Q4_K   -> k_gemv_lpr8 (dense form, grid[1]=nt)
+    ffn_gate_inp (router)       2048->  256 Q8_0   -> k_gemv_c
+    attn/ssm dense 2048-ins     2048->10240 Q4_K   -> k_gemv_lpr8 (dense form, grid[1]=nt)
+    attn/ssm dense 2048-ins     2048->10240 Q8_0   -> k_gemv_c
+    ffn_gate/up_shexp           2048->  640 Q4_K   -> k_gemv_lpr8 (dense form, grid[1]=nt)
+    ffn_gate/up_shexp           2048->  640 Q8_0   -> k_gemv_c
+    ffn_gate_inp_shexp          2048->    1 Q4_K   -> k_gemv_lpr8 (dense form, grid[1]=nt)
+    ffn_gate_inp_shexp          2048->    1 Q8_0   -> k_gemv_c
+    experts gate/up (gu_lpr8)   2048->  640 Q4_K   -> k_gemv_lpr8 (dense form, grid[1]=nt)
+    experts gate/up (gu_lpr8)   2048->  640 Q8_0   -> k_gemv_c
+    experts down (n_in 640)      640-> 2048 Q4_K   -> k_gemv_c
+    experts down (n_in 640)      640-> 2048 Q8_0   -> k_gemv_c
+experts
+  experts Q4_K eh lpr8/expc OK (rel 1.35e-07)
+  experts Q5_K eh lpr8/expc OK (rel 1.35e-07)
+  experts Q6_K eh lpr8/expc OK (rel 1.53e-07)
+donor
+  donor gu 2048->640 Q4_K M=1 OK (rel 9.19e-07)
+    vs exact 3.05e-04 | vs gemv 3.05e-04
+  donor gu 2048->640 Q4_K M=2 OK (rel 7.94e-07)
+    vs exact 2.34e-04 | vs gemv 2.34e-04
+  donor gu 2048->640 Q4_K M=4 OK (rel 8.10e-07)
+    vs exact 2.67e-04 | vs gemv 2.68e-04
+  donor gu 2048->640 Q4_K M=8 OK (rel 7.94e-07)
+    vs exact 2.70e-04 | vs gemv 2.70e-04
+  donor gu 2048->640 Q4_K M=16 OK (rel 7.72e-07)
+    vs exact 2.72e-04 | vs gemv 2.72e-04
+  donor gu 2048->640 Q4_K M=32 OK (rel 7.56e-07)
+    vs exact 2.68e-04 | vs gemv 2.68e-04
+  donor gu 2048->640 Q4_K M=64 OK (rel 7.70e-07)
+    vs exact 2.66e-04 | vs gemv 2.66e-04
+  donor gu 2048->640 IQ2_XS M=1 OK (rel 8.23e-07)
+    vs exact 2.31e-04 (no gemv arm for this type)
+  donor gu 2048->640 IQ2_XS M=2 OK (rel 7.85e-07)
+    vs exact 2.44e-04 (no gemv arm for this type)
+  donor gu 2048->640 IQ2_XS M=4 OK (rel 7.82e-07)
+    vs exact 2.54e-04 (no gemv arm for this type)
+  donor gu 2048->640 IQ2_XS M=8 OK (rel 8.02e-07)
+    vs exact 2.88e-04 (no gemv arm for this type)
+  donor gu 2048->640 IQ2_XS M=16 OK (rel 7.86e-07)
+    vs exact 2.84e-04 (no gemv arm for this type)
+  donor gu 2048->640 IQ2_XS M=32 OK (rel 7.92e-07)
+    vs exact 2.78e-04 (no gemv arm for this type)
+  donor gu 2048->640 IQ2_XS M=64 OK (rel 8.01e-07)
+    vs exact 2.81e-04 (no gemv arm for this type)
+  donor dn 512->2048 Q4_K M=1 OK (rel 3.54e-07)
+    vs exact 3.59e-04 | vs gemv 3.59e-04
+  donor dn 512->2048 Q4_K M=2 OK (rel 3.81e-07)
+    vs exact 4.08e-04 | vs gemv 4.08e-04
+  donor dn 512->2048 Q4_K M=4 OK (rel 3.79e-07)
+    vs exact 3.97e-04 | vs gemv 3.97e-04
+  donor dn 512->2048 Q4_K M=8 OK (rel 3.82e-07)
+    vs exact 3.19e-04 | vs gemv 3.19e-04
+  donor dn 512->2048 Q4_K M=16 OK (rel 3.77e-07)
+    vs exact 3.09e-04 | vs gemv 3.09e-04
+  donor dn 512->2048 Q4_K M=32 OK (rel 3.91e-07)
+    vs exact 2.88e-04 | vs gemv 2.88e-04
+  donor dn 512->2048 Q4_K M=64 OK (rel 3.80e-07)
+    vs exact 2.79e-04 | vs gemv 2.79e-04
+  donor dn 640->2048 Q8_0 M=1 OK (rel 4.78e-07)
+    vs exact 2.90e-04 | vs gemv 2.90e-04
+  donor dn 640->2048 Q8_0 M=2 OK (rel 4.65e-07)
+    vs exact 2.93e-04 | vs gemv 2.93e-04
+  donor dn 640->2048 Q8_0 M=4 OK (rel 4.42e-07)
+    vs exact 2.75e-04 | vs gemv 2.75e-04
+  donor dn 640->2048 Q8_0 M=8 OK (rel 4.19e-07)
+    vs exact 2.54e-04 | vs gemv 2.54e-04
+  donor dn 640->2048 Q8_0 M=16 OK (rel 4.18e-07)
+    vs exact 2.48e-04 | vs gemv 2.48e-04
+  donor dn 640->2048 Q8_0 M=32 OK (rel 4.20e-07)
+    vs exact 2.56e-04 | vs gemv 2.56e-04
+  donor dn 640->2048 Q8_0 M=64 OK (rel 4.16e-07)
+    vs exact 2.48e-04 | vs gemv 2.48e-04
+chain
+  chain small x  OK (rel 1.18e-09)
+  chain small eh ref OK (rel 1.15e-07)
+  chain small ey ref OK (rel 9.26e-08)
+  chain2048 x gemv OK (rel 6.75e-09)
+  chain2048 eh ref OK (rel 1.44e-07)
+  chain2048 ey ref OK (rel 6.42e-08)
+  chain2048 eh swap OK (rel 3.26e-04)
+  chain2048 ey swap OK (rel 1.35e-04)
+  chain2048 x swap OK (rel 1.38e-06)
+  chain2048 x donor-ref OK (rel 1.38e-06)
+histogram (dry-run; the authoritative on-Metal histogram is T13's counter lineage)
+  T= 128 uniform seed1: ent  1024 hit 251/256 rows min   0 p50   4 p90   7 max  14 | 0-row   5 <=2-row  57 | >=16   0.0%
+  T= 128 uniform seed2: ent  1024 hit 251/256 rows min   0 p50   4 p90   7 max   9 | 0-row   5 <=2-row  50 | >=16   0.0%
+  T= 128 uniform seed3: ent  1024 hit 248/256 rows min   0 p50   4 p90   7 max  11 | 0-row   8 <=2-row  52 | >=16   0.0%
+  T= 128 uniform range : max-rows 9..14; threshold view (theta: GEMM experts G / entries above; per-product dispatches hybrid 3G+rem vs today 1):
+    theta  4: G 145/256, entries above  76.6% -> hybrid  436 vs today 1 dispatches/product
+    theta  8: G   6/256, entries above  10.2% -> hybrid   19 vs today 1 dispatches/product
+    theta 16: G   0/256, entries above   0.0% -> hybrid    1 vs today 1 dispatches/product
+    theta 32: G   0/256, entries above   0.0% -> hybrid    1 vs today 1 dispatches/product
+    theta 64: G   0/256, entries above   0.0% -> hybrid    1 vs today 1 dispatches/product
+  T= 128 skewed  seed1: ent  1024 hit  30/256 rows min   0 p50   0 p90   4 max 128 | 0-row 226 <=2-row   4 | >=16  92.1%
+  T= 128 skewed  seed2: ent  1024 hit  32/256 rows min   0 p50   0 p90   3 max 128 | 0-row 224 <=2-row   5 | >=16  92.5%
+  T= 128 skewed  seed3: ent  1024 hit  30/256 rows min   0 p50   0 p90   3 max 128 | 0-row 226 <=2-row   3 | >=16  93.9%
+  T= 128 skewed  range : max-rows 128..128; threshold view (theta: GEMM experts G / entries above; per-product dispatches hybrid 3G+rem vs today 1):
+    theta  4: G  25/256, entries above  99.2% -> hybrid   76 vs today 1 dispatches/product
+    theta  8: G  20/256, entries above  97.2% -> hybrid   61 vs today 1 dispatches/product
+    theta 16: G  16/256, entries above  92.8% -> hybrid   49 vs today 1 dispatches/product
+    theta 32: G  12/256, entries above  80.3% -> hybrid   37 vs today 1 dispatches/product
+    theta 64: G   6/256, entries above  51.5% -> hybrid   19 vs today 1 dispatches/product
+  T= 128 peaked  seed1: ent  1024 hit   8/256 rows min   0 p50   0 p90   0 max 128 | 0-row 248 <=2-row   0 | >=16 100.0%
+  T= 128 peaked  seed2: ent  1024 hit   8/256 rows min   0 p50   0 p90   0 max 128 | 0-row 248 <=2-row   0 | >=16 100.0%
+  T= 128 peaked  seed3: ent  1024 hit   8/256 rows min   0 p50   0 p90   0 max 128 | 0-row 248 <=2-row   0 | >=16 100.0%
+  T= 128 peaked  range : max-rows 128..128; threshold view (theta: GEMM experts G / entries above; per-product dispatches hybrid 3G+rem vs today 1):
+    theta  4: G   8/256, entries above 100.0% -> hybrid   24 vs today 1 dispatches/product
+    theta  8: G   8/256, entries above 100.0% -> hybrid   24 vs today 1 dispatches/product
+    theta 16: G   8/256, entries above 100.0% -> hybrid   24 vs today 1 dispatches/product
+    theta 32: G   8/256, entries above 100.0% -> hybrid   24 vs today 1 dispatches/product
+    theta 64: G   8/256, entries above 100.0% -> hybrid   24 vs today 1 dispatches/product
+  T= 512 uniform seed1: ent  4096 hit 256/256 rows min   5 p50  16 p90  21 max  29 | 0-row   0 <=2-row   0 | >=16  65.3%
+  T= 512 uniform seed2: ent  4096 hit 256/256 rows min   7 p50  16 p90  21 max  33 | 0-row   0 <=2-row   0 | >=16  60.3%
+  T= 512 uniform seed3: ent  4096 hit 256/256 rows min   6 p50  16 p90  22 max  28 | 0-row   0 <=2-row   0 | >=16  64.2%
+  T= 512 uniform range : max-rows 28..33; threshold view (theta: GEMM experts G / entries above; per-product dispatches hybrid 3G+rem vs today 1):
+    theta  4: G 256/256, entries above 100.0% -> hybrid  768 vs today 1 dispatches/product
+    theta  8: G 255/256, entries above  99.5% -> hybrid  766 vs today 1 dispatches/product
+    theta 16: G 130/256, entries above  63.3% -> hybrid  391 vs today 1 dispatches/product
+    theta 32: G   1/256, entries above   0.3% -> hybrid    4 vs today 1 dispatches/product
+    theta 64: G   0/256, entries above   0.0% -> hybrid    1 vs today 1 dispatches/product
+  T= 512 skewed  seed1: ent  4096 hit  34/256 rows min   0 p50   0 p90  14 max 512 | 0-row 222 <=2-row   2 | >=16  98.7%
+  T= 512 skewed  seed2: ent  4096 hit  34/256 rows min   0 p50   0 p90  10 max 512 | 0-row 222 <=2-row   3 | >=16  98.7%
+  T= 512 skewed  seed3: ent  4096 hit  39/256 rows min   0 p50   0 p90  10 max 511 | 0-row 217 <=2-row   8 | >=16  98.5%
+  T= 512 skewed  range : max-rows 511..512; threshold view (theta: GEMM experts G / entries above; per-product dispatches hybrid 3G+rem vs today 1):
+    theta  4: G  29/256, entries above  99.7% -> hybrid   88 vs today 1 dispatches/product
+    theta  8: G  27/256, entries above  99.5% -> hybrid   82 vs today 1 dispatches/product
+    theta 16: G  24/256, entries above  98.6% -> hybrid   73 vs today 1 dispatches/product
+    theta 32: G  20/256, entries above  96.5% -> hybrid   61 vs today 1 dispatches/product
+    theta 64: G  17/256, entries above  92.6% -> hybrid   52 vs today 1 dispatches/product
+  T= 512 peaked  seed1: ent  4096 hit   8/256 rows min   0 p50   0 p90   0 max 512 | 0-row 248 <=2-row   0 | >=16 100.0%
+  T= 512 peaked  seed2: ent  4096 hit   8/256 rows min   0 p50   0 p90   0 max 512 | 0-row 248 <=2-row   0 | >=16 100.0%
+  T= 512 peaked  seed3: ent  4096 hit   8/256 rows min   0 p50   0 p90   0 max 512 | 0-row 248 <=2-row   0 | >=16 100.0%
+  T= 512 peaked  range : max-rows 512..512; threshold view (theta: GEMM experts G / entries above; per-product dispatches hybrid 3G+rem vs today 1):
+    theta  4: G   8/256, entries above 100.0% -> hybrid   24 vs today 1 dispatches/product
+    theta  8: G   8/256, entries above 100.0% -> hybrid   24 vs today 1 dispatches/product
+    theta 16: G   8/256, entries above 100.0% -> hybrid   24 vs today 1 dispatches/product
+    theta 32: G   8/256, entries above 100.0% -> hybrid   24 vs today 1 dispatches/product
+    theta 64: G   8/256, entries above 100.0% -> hybrid   24 vs today 1 dispatches/product
+  T=1024 uniform seed1: ent  8192 hit 256/256 rows min  16 p50  32 p90  39 max  45 | 0-row   0 <=2-row   0 | >=16 100.0%
+  T=1024 uniform seed2: ent  8192 hit 256/256 rows min  16 p50  32 p90  39 max  48 | 0-row   0 <=2-row   0 | >=16 100.0%
+  T=1024 uniform seed3: ent  8192 hit 256/256 rows min  17 p50  32 p90  40 max  47 | 0-row   0 <=2-row   0 | >=16 100.0%
+  T=1024 uniform range : max-rows 45..48; threshold view (theta: GEMM experts G / entries above; per-product dispatches hybrid 3G+rem vs today 1):
+    theta  4: G 256/256, entries above 100.0% -> hybrid  768 vs today 1 dispatches/product
+    theta  8: G 256/256, entries above 100.0% -> hybrid  768 vs today 1 dispatches/product
+    theta 16: G 256/256, entries above 100.0% -> hybrid  768 vs today 1 dispatches/product
+    theta 32: G 136/256, entries above  59.7% -> hybrid  409 vs today 1 dispatches/product
+    theta 64: G   0/256, entries above   0.0% -> hybrid    1 vs today 1 dispatches/product
+  T=1024 skewed  seed1: ent  8192 hit  35/256 rows min   0 p50   0 p90  21 max 1024 | 0-row 221 <=2-row   3 | >=16  99.5%
+  T=1024 skewed  seed2: ent  8192 hit  38/256 rows min   0 p50   0 p90  29 max 1024 | 0-row 218 <=2-row   4 | >=16  99.3%
+  T=1024 skewed  seed3: ent  8192 hit  36/256 rows min   0 p50   0 p90  22 max 1023 | 0-row 220 <=2-row   2 | >=16  99.3%
+  T=1024 skewed  range : max-rows 1023..1024; threshold view (theta: GEMM experts G / entries above; per-product dispatches hybrid 3G+rem vs today 1):
+    theta  4: G  31/256, entries above  99.9% -> hybrid   94 vs today 1 dispatches/product
+    theta  8: G  29/256, entries above  99.8% -> hybrid   88 vs today 1 dispatches/product
+    theta 16: G  27/256, entries above  99.4% -> hybrid   82 vs today 1 dispatches/product
+    theta 32: G  25/256, entries above  98.5% -> hybrid   76 vs today 1 dispatches/product
+    theta 64: G  22/256, entries above  96.8% -> hybrid   67 vs today 1 dispatches/product
+  T=1024 peaked  seed1: ent  8192 hit   8/256 rows min   0 p50   0 p90   0 max 1024 | 0-row 248 <=2-row   0 | >=16 100.0%
+  T=1024 peaked  seed2: ent  8192 hit   8/256 rows min   0 p50   0 p90   0 max 1024 | 0-row 248 <=2-row   0 | >=16 100.0%
+  T=1024 peaked  seed3: ent  8192 hit   8/256 rows min   0 p50   0 p90   0 max 1024 | 0-row 248 <=2-row   0 | >=16 100.0%
+  T=1024 peaked  range : max-rows 1024..1024; threshold view (theta: GEMM experts G / entries above; per-product dispatches hybrid 3G+rem vs today 1):
+    theta  4: G   8/256, entries above 100.0% -> hybrid   24 vs today 1 dispatches/product
+    theta  8: G   8/256, entries above 100.0% -> hybrid   24 vs today 1 dispatches/product
+    theta 16: G   8/256, entries above 100.0% -> hybrid   24 vs today 1 dispatches/product
+    theta 32: G   8/256, entries above 100.0% -> hybrid   24 vs today 1 dispatches/product
+    theta 64: G   8/256, entries above 100.0% -> hybrid   24 vs today 1 dispatches/product
+  T=2048 uniform seed1: ent 16384 hit 256/256 rows min  40 p50  63 p90  75 max  88 | 0-row   0 <=2-row   0 | >=16 100.0%
+  T=2048 uniform seed2: ent 16384 hit 256/256 rows min  44 p50  64 p90  74 max  80 | 0-row   0 <=2-row   0 | >=16 100.0%
+  T=2048 uniform seed3: ent 16384 hit 256/256 rows min  44 p50  64 p90  74 max  88 | 0-row   0 <=2-row   0 | >=16 100.0%
+  T=2048 uniform range : max-rows 80..88; threshold view (theta: GEMM experts G / entries above; per-product dispatches hybrid 3G+rem vs today 1):
+    theta  4: G 256/256, entries above 100.0% -> hybrid  768 vs today 1 dispatches/product
+    theta  8: G 256/256, entries above 100.0% -> hybrid  768 vs today 1 dispatches/product
+    theta 16: G 256/256, entries above 100.0% -> hybrid  768 vs today 1 dispatches/product
+    theta 32: G 256/256, entries above 100.0% -> hybrid  768 vs today 1 dispatches/product
+    theta 64: G 134/256, entries above  55.9% -> hybrid  403 vs today 1 dispatches/product
+  T=2048 skewed  seed1: ent 16384 hit  38/256 rows min   0 p50   0 p90  51 max 2046 | 0-row 218 <=2-row   3 | >=16  99.8%
+  T=2048 skewed  seed2: ent 16384 hit  40/256 rows min   0 p50   0 p90  41 max 2045 | 0-row 216 <=2-row   5 | >=16  99.7%
+  T=2048 skewed  seed3: ent 16384 hit  39/256 rows min   0 p50   0 p90  42 max 2048 | 0-row 217 <=2-row   4 | >=16  99.8%
+  T=2048 skewed  range : max-rows 2045..2048; threshold view (theta: GEMM experts G / entries above; per-product dispatches hybrid 3G+rem vs today 1):
+    theta  4: G  33/256, entries above 100.0% -> hybrid  100 vs today 1 dispatches/product
+    theta  8: G  32/256, entries above  99.9% -> hybrid   97 vs today 1 dispatches/product
+    theta 16: G  29/256, entries above  99.8% -> hybrid   88 vs today 1 dispatches/product
+    theta 32: G  26/256, entries above  99.3% -> hybrid   79 vs today 1 dispatches/product
+    theta 64: G  24/256, entries above  98.8% -> hybrid   73 vs today 1 dispatches/product
+  T=2048 peaked  seed1: ent 16384 hit   8/256 rows min   0 p50   0 p90   0 max 2048 | 0-row 248 <=2-row   0 | >=16 100.0%
+  T=2048 peaked  seed2: ent 16384 hit   8/256 rows min   0 p50   0 p90   0 max 2048 | 0-row 248 <=2-row   0 | >=16 100.0%
+  T=2048 peaked  seed3: ent 16384 hit   8/256 rows min   0 p50   0 p90   0 max 2048 | 0-row 248 <=2-row   0 | >=16 100.0%
+  T=2048 peaked  range : max-rows 2048..2048; threshold view (theta: GEMM experts G / entries above; per-product dispatches hybrid 3G+rem vs today 1):
+    theta  4: G   8/256, entries above 100.0% -> hybrid   24 vs today 1 dispatches/product
+    theta  8: G   8/256, entries above 100.0% -> hybrid   24 vs today 1 dispatches/product
+    theta 16: G   8/256, entries above 100.0% -> hybrid   24 vs today 1 dispatches/product
+    theta 32: G   8/256, entries above 100.0% -> hybrid   24 vs today 1 dispatches/product
+    theta 64: G   8/256, entries above 100.0% -> hybrid   24 vs today 1 dispatches/product
+moe_sim: all stages OK (55 checks)

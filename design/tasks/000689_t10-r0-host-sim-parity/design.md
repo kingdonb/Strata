@@ -202,3 +202,42 @@ sessions and benchmark publication; the CUDA/HIP engine; CI wiring; the real-log
   exact-float comparison is the separate envelope arm.
 - T9-r1's recorded sandbox reality applies unchanged: no cmake/pip here; the sims are standalone
   g++ programs; repo-side C++ type-checks with the `-fsyntax-only` include set above.
+
+## Implementation notes (from the implementation pass, 2026-10-21)
+
+- **Result**: `metal/tests/moe_sim.cpp` (1,375 lines, commit `8f330ece` on
+  `feature/000689-host-sim-parity-for-the`); `g++ -O2 -Wall -Wextra` clean; run: **all stages OK
+  (55 checks)**, exit 0, 40 s in the sandbox. Full output: `moe_sim_run_2026-10-21.txt` here.
+- **Measured envelopes (the records T10's Metal stages re-measure)**: routing/tables/gather/
+  gemv-chunk bit-identical; the plain order vs the double reference 1.0-1.2e-7; lpr8-vs-plain at
+  n_in 2048: 9.1e-8 (dense, T=16) / 1.35-1.53e-7 (routed, T=32, all three K-quants) - the
+  documented ~1 ulp class, quantified. Donor vs the fp16-operand reference: 3.5-9.2e-7 (bound
+  1e-5); vs exact: 2.3-4.1e-4, flat across M in {1..64} (fp16 rounding is per-product,
+  M-independent). The end-to-end donor swap on the production chain (T=32, N=2048, FF=640):
+  eh 3.26e-4, ey 1.35e-4, x 1.38e-6 (the routed part is a small share of x). Chain vs the double
+  reference: 1.2e-9 / 6.8e-9.
+- **Discovery - the block-alignment constraint**: 256-block formats (Q4_K/Q5_K/Q6_K/IQ2_XS) need
+  n_in % 256 == 0 (dense_mm_parity's `if (n_in % 256 && block_elems == 256) continue` guard is the
+  same fact). At the docs' FF = 640 the DOWN product can only be a 32-block type (Q8_0 tested:
+  20 blocks, green); the sim brackets a Q4_K down at n_in 512. Gate/up (n_in 2048) take every type.
+  The real GGUF's FF and per-tensor types are T10's model-level fact; the sim's shapes bracket it.
+- **IQ2_XS**: layout-only in fmt_of (QK 256 / BB 74); the donor arm + the double refs read its
+  values through ref::dequant (which supports it), so the donor-vs-exact envelope exists for the
+  real model's likely expert format; the lpr8/expc dot arms are NOT transcribed for it (the table
+  constant is big and Metal's moe2048 stages already prove that path bit-identically on the M2).
+- **The sim caught three of my own transcription bugs before any Metal run** - the proof the
+  approach works: (1) the donor up-product computed with the gate weights (a copied ctx's W never
+  switched); (2) the shared-down arm reading sh before the shared swiglu filled it (production
+  order: gate, up, swiglu, down); (3) placed-vs-entry layout confusions in three comparisons
+  (every expc/donor product is placed-ordered, every lpr8 product entry-ordered - map via pos).
+  Exactly the class of structural error the M2's parity stage would have caught one round trip
+  later.
+- **Histogram dry-run reading** (uniform/skewed/peaked, T in {128, 512, 1024, 2048}, K=8, 256
+  experts): uniform T=128 has 57 experts at <=2 rows and none >=16 (the GEMV regime); by T=2048
+  the uniform case concentrates (the threshold table in the output); the peaked case (8 dominant
+  experts) is GEMM-shaped at every size; the hybrid dispatch model (3 per expert per product above
+  theta) explodes with G - the dispatch count is not T10's lever, the dequant/weight-read
+  amortization is (the rows distribution shows the amortization potential). Numbers in the output
+  file; the summary goes to docs/QWEN36_METAL.md.
+- **Runtime**: 40 s for the full suite in the sandbox (the M-ladder dominates). The M list
+  {1,2,4,8,16,32,64} and T=32 for the 2048 chain keep it there; the histogram replay is trivial.
