@@ -71,10 +71,12 @@ from §5, `--ctx 4096`; build `ac5e0169`, `strata 0.1.45.3-metal`). Results:
 - [x] Update `docs/QWEN36_METAL.md` §2.2: the prompt-end checkpoint chain (depth 2), restore conditions and
       full-reset fallback, `reused`/`prompt_read` reporting the restore point, the measured counts from the
       M2 record (no benchmark claim). (`5a2ca2c3`.)
-- [~] Promote to a pull request (`[Engine]` title per CONTRIBUTING.md): problem and result first, then
+- [x] Promote to a pull request (`[Engine]` title per CONTRIBUTING.md): problem and result first, then
       approach, then validation (passed / failed / not run, kept apart), then limits; the phantom stop token is
       a separate ticket — the A/B reuse run's extension row documents its count signature as that ticket's
-      evidence.
+      evidence. Proposed 2026-10-20 (`prp_01m5faksse1ykeecspkbqsmyjv`): `[Engine] keep the conversation prefix
+      on divergence in the Metal q36 serve loop`, from `feature/000688-keep-the-common-prefix` (origin/main
+      merged at `1e0bf97c`, branch mergeable) into `main` — awaiting the owner's approval to open.
 
 ## Resolved decisions (review, 2026-10-20)
 
