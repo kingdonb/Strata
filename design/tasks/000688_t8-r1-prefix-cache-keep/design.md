@@ -150,6 +150,20 @@ Interactive M2 step (I stop and hand over here — the sandbox cannot compile Me
    Output: JSON + a printed table; counts recorded in the runbook card. Behavior measurement only.
 4. If green: back to sandbox polish, then the PR (docs paragraph included).
 
+## M2 results (2026-10-20, run by Gemini-3.8-Flash on the M2 — all gates green)
+
+Build `ac5e0169` clean, `strata 0.1.45.3-metal`; ladder `identical: 10 of 10` twice; **checkpoint slot = 66.9 MB**
+(S+conv+logits, +hlast under MTP — same rounded). The measurement (`tools/qwen35/q36_prefix_reuse.py`, plain +
+`--mtp 2 --draft-vocab 8192` + `STRATA_Q36M_PREFIX_RESET=1` A/B): extension R2 reused 111 of 123 (delta-only,
+read 12); restore R3 reused 63 = |P|, read 36 of 99, `R3_bit_identical_to_fresh` ok in plain AND MTP (the log
+line: `divergence at 87 of 124 live tokens: resume from the checkpoint at 63`); re-roll R4 reused 63 / read 0 /
+reproduces R1; fallback R5 reused 0; the A/B reads fully again and its R3 equals the fresh R3. The phantom
+signature confirmed in the R2 row (reused = |P|+|G1| = 111, the state's real end 110) — follow-up ticket's
+evidence. M2 harness findings folded back into the tool: the fresh-process check runs sequentially (two 35B
+processes in unified memory swap-thrash; matches the fork's `b33eb9d5`), and the restore-behavior checks are
+gated to the restore configs (`R4_reproduces_R1` runs everywhere). Artifacts preserved on the M2 at
+`/tmp/q36-t8r1-*`.
+
 ## Implementation notes (updated during implementation)
 
 - **`mtl::Buffer` is Context-owned** (`metal/src/mtl_rt.h`: a POD-ish view — `handle`/`ptr`/`bytes` — the

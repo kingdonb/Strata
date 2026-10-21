@@ -37,33 +37,41 @@ say so plainly in the ticket chat and stop.
 
 ## Interactive M2 (with the user, bundled validation session)
 
-Status 2026-10-20: the handoff prompt (build + Gate 1 ladder ×2 + Gate 2 `q36_prefix_reuse.py --mtp` + report
-format) was delivered to Gemini via the owner; awaiting the results back in the ticket chat. Sandbox work is
-done — nothing left to do here until the paste arrives.
+Status 2026-10-20: **M2 complete, all gates green** (run by Gemini-3.8-Flash on the M2, host 24 GB, the model
+from §5, `--ctx 4096`; build `ac5e0169`, `strata 0.1.45.3-metal`). Results:
 
-- [ ] Build on the Mac (`cmake -S metal -B build-metal -G Ninja -DCMAKE_BUILD_TYPE=Release -DMETAL_CPP_DIR=...
-      -DSTRATA_GGML_DIR=... && ninja -C build-metal`) and fix any compile fallout from the integration.
-- [ ] Ladder parity twice: `q36_solo_gate.py` × 2 + `q36_cmp_gate.py` → 10/10 token-identical (AC 6); compare
-      against a pre-change reference under `bench/results/` if one exists.
-- [x] Add `tools/qwen35/q36_prefix_reuse.py` (rides `q36_harness.Eng`, greedy): R1 prompt → R2 strict extension
-      → R3 divergence restore (+ fresh-process re-run of R3's ids for the bit-identical check) → R4 exact
-      re-send (re-roll) → R5 early divergence (reset fallback); whole set repeated with
-      `STRATA_Q36M_PREFIX_RESET=1` for the A/B; JSON + printed table. (Written and checked in the sandbox:
-      `py_compile` clean, the DONE-field parser and the divergent-tail rotation unit-checked. Strata `feat`
-      commit.)
-- [ ] Run the measurement on the Mac; check AC 1–5; record the counts (reused/read per request, checkpoint
-      bytes, parity verdicts) in the runbook card spt_01m5bgj85gewt1qgve81w25r8z — behavior measurement only.
-- [ ] R3m (review addition): run the R3 divergence-restore scenario with `--mtp 2 --draft-vocab 8192` — kept
-      tokens bit-identical to the fresh full evaluation; record that the stale draft cache did not change the
-      kept text.
+- [x] Build on the Mac — clean; binary at `ac5e0169`.
+- [x] Ladder parity twice: `identical: 10 of 10` (`q36_cmp_gate.py`, both runs 128-token greedy). The ladder
+      exercises only the untouched reset path, as designed. **Checkpoint footprint measured: 66.9 MB per slot**
+      (S+conv+logits; +hlast under MTP — the same 66.9 rounded).
+- [x] Run the measurement on the Mac; AC 1–5 all pass:
+      - extension delta-only: R2 reused **111 of 123**, read 12 (plain and MTP and A/B alike);
+      - restore: R3 reused **63 (= |P|)**, read **36 of 99**, tokens **bit-identical to a fresh full read**
+        (the log line: `divergence at 87 of 124 live tokens: resume from the checkpoint at 63`);
+      - re-roll: R4 reused 63, read **0**, tokens reproduce R1's;
+      - fallback: R5 reused 0 (full reset, unchanged);
+      - the A/B (`STRATA_Q36M_PREFIX_RESET=1`): R3/R4/R5 read fully again, and the A/B's R3 tokens equal the
+        fresh R3 — reset and restore agree on the outputs. (The A/B config's `R3_restored_at_prompt_end` /
+        `R4_reroll_free` FAIL lines in the M2 printout were a tool artifact — those checks assert the restore
+        behavior the flag disables; fixed in the tool same day: they now run only on the restore configs, and
+        `R4_reproduces_R1` runs everywhere.)
+      - **The phantom stop token's count signature is confirmed**: R2's `reused` = |P|+|G1| = 111 counts the
+        unconsumed final token (the state's real end is 110) — the follow-up ticket's evidence, recorded.
+- [x] R3m (review addition): the MTP config (`--mtp 2 --draft-vocab 8192`) — kept tokens bit-identical to the
+      fresh full evaluation; the stale draft cache beyond the restore point did not change the kept text.
+      Harness finding folded back: the fresh-process check must run sequentially (two 35B processes in unified
+      memory swap-thrash) — `eng.close()` before `eng2` + a `.fresh` log suffix, matching the fork's `b33eb9d5`.
+      Artifacts preserved at `/tmp/q36-t8r1-*` on the M2.
 
 ## After M2 is green (back to sandbox, then PR)
 
-- [ ] Address anything the M2 run shook out (state/restore bugs go back through the unit tests first).
-- [ ] Update `docs/QWEN36_METAL.md` §2.2: the prompt-end checkpoint chain (depth 2), restore conditions and
+- [x] Address anything the M2 run shook out (state/restore bugs go back through the unit tests first).
+      Nothing shook out of the engine — the only M2 findings were harness-side (sequential fresh process,
+      A/B check gating), both folded into `q36_prefix_reuse.py` (`5a2ca2c3`), unit tests re-run green.
+- [x] Update `docs/QWEN36_METAL.md` §2.2: the prompt-end checkpoint chain (depth 2), restore conditions and
       full-reset fallback, `reused`/`prompt_read` reporting the restore point, the measured counts from the
-      runbook record (no benchmark claim).
-- [ ] Promote to a pull request (`[Engine]` title per CONTRIBUTING.md): problem and result first, then
+      M2 record (no benchmark claim). (`5a2ca2c3`.)
+- [~] Promote to a pull request (`[Engine]` title per CONTRIBUTING.md): problem and result first, then
       approach, then validation (passed / failed / not run, kept apart), then limits; the phantom stop token is
       a separate ticket — the A/B reuse run's extension row documents its count signature as that ticket's
       evidence.
