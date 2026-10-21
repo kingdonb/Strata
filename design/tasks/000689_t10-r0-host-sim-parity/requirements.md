@@ -109,12 +109,16 @@ Metal compile and no M2 session.
 
 ## Open Questions
 
-1. **Sim placement**: in-repo `metal/tests/moe_sim.cpp` (recommended: T10's PR edits the same file;
-   the macOS tests glob builds it automatically next to the parity harness it mirrors) vs the
-   T6/T9-r1 task-folder convention (sims live outside the repo as per-ticket artifacts and can
-   drift from the kernels they transcribe). This changes the PR's contents — confirm before
-   implementation.
-2. **Histogram inputs**: synthetic router logits only for this ticket (uniform / skewed / peaked,
-   fixed seeds)? Or also reserve the dump-and-replay hook (a file of router logits) for when an M2
-   trace dump exists? Recommendation: synthetic-only (no M2 contact by design); the hook would
-   strengthen T10's threshold evidence later.
+Both resolved at design approval (owner's delegation, 2026-10-21):
+
+1. **Sim placement: in-repo `metal/tests/moe_sim.cpp`.** The drift argument is decisive — sims
+   living outside the repo drift from the kernels they transcribe; the macOS tests glob builds it
+   next to the parity harness it mirrors, and T10's PR edits the same file so the candidate arm
+   lands where the reference lives.
+2. **Histogram inputs: synthetic-only** (uniform / skewed / peaked, fixed seeds); the
+   dump-and-replay hook is skipped — speculative infrastructure until an M2 trace dump exists (the
+   T11-reframe lesson). The authoritative histogram remains T13's on-Metal counter lineage; the
+   sim's version is the labeled dry-run.
+
+Reviewer correction carried into tasks: T9-r1's PR (#13) and T8-r1's (#15) are already merged —
+this ticket's PR opens directly, no queueing.
