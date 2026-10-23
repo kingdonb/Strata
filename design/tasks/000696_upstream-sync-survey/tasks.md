@@ -78,6 +78,58 @@ upstream range, the path scope, and the skip-list applied. PR titles carry the a
 - [ ] After the slices land: re-run the survey method against the next upstream tag and update the provenance
       doc's skip-list (the next sync starts from verdicts, not from a raw diff)
 
+## Sync-forward wrap-up slice (BLOCKED until PRs #18/#19/#20 merge — owner instruction, 2026-10-23)
+
+Upstream shipped v0.2.3 + v0.2.3.1 (range `v0.2.2..v0.2.3.1` = `011c9e60..7ddc17a3`: 131 commits, 294 files,
++14,913/−661; note: upstream/main itself still sits at the v0.2.2 commit — the range target is the
+v0.2.3.1 tag). Sequencing per the owner: the three v0.2.2-range PRs merge first; then ONE wrap-up slice from
+merged main:
+
+- [~] Survey done (read-only, 2026-10-23 — design.md §Survey 0.2.3): per-area verdicts recorded; nothing
+      built
+- [ ] Rebase/wrap-up branch from MERGED main (after #18/#19/#20); port the host/Terminal parts that apply:
+      agent-chat context handling (f-023-agent: measured-token context pressure, summaries in pieces that
+      fit, recovery from the context-window 400, oversized-message preflight, quote-aware read-only shell
+      detection, visible compaction) and Terminal steadiness (f-023-tui1/tui2/fix3: second-launch
+      reuse-or-ask with `--restart`, context change on the same port, status/logs find the launch, key kept,
+      retune stops its own model, folder checks, Ctrl+C, `--model-path` wins, failed-start cleanup). Also
+      the `--drafting` UI/config wiring — safe because the app gates DFlash2 until the engine serves it (ours
+      does not), so the ported app shows Auto/MTP/Off
+- [ ] Strix Halo / Arc packaging stays N/A (owner instruction); skip-list philosophy unchanged (engine trees,
+      setup.py, docker/release machinery, bench stay out)
+- [ ] Update `docs/FORK.md`'s ledger (v0.2.3.1 row) and record the two deferred engine-adjacent items in the
+      PR body: (a) the Mac expert-cache-loan prompt fix upstream shipped ("a prompt of 4K+ no longer aborts
+      the Metal engine"; metal diff in range is only stubs_023.cpp +15 / CMakeLists 2 / serve_probe test —
+      the fix itself rides shared code), (b) the DFlash2 candidate card (below)
+- [ ] DFlash2: surveyed-but-NOT-adopted — the candidate interactive card goes in the wrap-up PR body, not
+      built (design.md §DFlash2 candidate card)
+- [ ] Validate + PR (one PR; upstream range + skips in the body)
+
+## DFlash2 candidate card (DRAFT for the wrap-up PR body — not built)
+
+- What it is: incoai/Qwen3.8-Flash-Next-DFlash2 (Apache-2.0), a block drafter — 5 transformer layers, hidden
+  2560, reading the TARGET's hidden-state taps (mean of the 4 hyper-connection streams after layers
+  5, 15, 25, 35, 45); an 8-row block (anchor + 7 masks) proposes 7 drafts per forward; top-16 selector walks
+  left to right; Q8_0 pack ~0.76 GB from a 1.2 GB safetensors; ~0.8 GB GPU buffers; ring holds committed rows
+  only (a rejected draft leaves nothing to roll back).
+- How upstream ships it: run-config `"drafting": auto|mtp|dflash2|off` → engine flags `--draft dflash2
+  --draft-model <pack>`; `strata drafting fetch` does the pinned download (never at start); Auto = MTP on
+  every measured card class (strix_halo faster on chat/code/json but slower on tool_call −6%; blackwell
+  faster on code only; rdna4/ampere slower everywhere).
+- What our Metal path would need (study): our fork's Metal engine is `0.1.45.3-metal` (upstream's Mac
+  engine) + the q36 line. DFlash2 targets **Qwen3.8-Flash-Next** — on the fork's Mac that is the MAIN Metal
+  engine, not the q36 line (the q36 engine drafts through the model's own MTP block: `mtp_draft`,
+  `push_mtp_block_row`, draft KV `mtp_kc/mtp_vc`, chained seeds, draft-vocab subset head — a different
+  mechanism; no DFlash2 drafter exists for Qwen3.6). A Metal port would need: (1) the tap — hidden states of
+  5 layers out of the main engine's verify window (upstream: `Verifier::record_window`; Metal/SYCL keep a
+  per-row dump path — no fused tap kernel); (2) the drafter forward in Metal — conv, norm+rope, K/V ring
+  write, windowed non-causal attention, tiled Q8 GEMM (upstream rides the engine's multi-column MMVQ),
+  top-16 selector + walk; (3) the per-context-row-count graph captures replaced by pre-encoded Metal dispatch
+  lists; (4) ~0.8 GB of buffers + the head/bind wiring (`load/bind/bind_raw/reset/context/draft`).
+- Gate set if ever adopted (interactive, per the working agreement): Mac build + ladder parity ×2 (10/10) +
+  the drafter's own parity harness (`dflash2_parity.cpp` equivalent) + an acceptance measurement on the M2 —
+  which is a behavior measurement, gated like all M2 sessions; Benchmark Day rules for anything published.
+
 ## Status at the 2026-10-23 transport outage (resume notes)
 
 The main session's terminal tool died mid-Slice-3 (every call returns "tool input was not fully received",

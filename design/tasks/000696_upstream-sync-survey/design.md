@@ -163,6 +163,32 @@ sources.
   directory carries test fixtures ported tests need (`gpu_roles_vectors.json`) — sync it with the tests,
   not with the skipped areas.
 
+## Survey 0.2.3 (v0.2.2..v0.2.3.1, read-only, 2026-10-23 — for the post-merge wrap-up slice)
+
+Range `011c9e60..7ddc17a3` (note: upstream/main still sits at v0.2.2; the target is the v0.2.3.1 tag).
+131 commits, 294 files, +14,913/−661. Per-area files: apps/host 100, tests 30, tools 26, src 22, strata_cli
+17, strata_control 15, serve 14, packaging 14, docs 11, include 10, docker 8, sycl 5, metal 3,
+apps/desktop 3, .github 3, misc ~6. Engine-adjacent filter (include/metal/src/sycl/packaging/docker/.github/
+cmake/CMakeLists/setup.py): 67 files.
+
+| Area | Verdict for the wrap-up slice |
+| --- | --- |
+| apps/host (100) — agent-chat context handling, drafting UI, Terminal-steadiness app parts, web-page fixes, Markdown images from data: URLs | **PORT** (the drafting UI gates DFlash2 until the engine serves it — ours does not — so it shows Auto/MTP/Off) |
+| serve (14) + strata_control (15) + strata_cli (17) — `--drafting`, agent context plumbing, drafting_fetch (pinned download), tool aliases (PR #3556), max_tokens −1/0, work-profile CPU/VRAM defaults | **PORT** (drafting stays inert without a DFlash2-capable engine; `strata drafting fetch` is explicit-command-only) |
+| tests (30) + tools (26) | **PORT with their slices**; skip the setup_* installer suite as before; `tools/dflash2/*` are upstream research tooling — port the packer only if the drafting wiring's tests need it, else skip with reason |
+| metal (3: CMakeLists 2-line, stubs_023.cpp +15, tests/serve_probe.py +66) + src (22) + include (10) + sycl (5) | **SKIP in the wrap-up slice**; record two deferred engine-adjacent items: (a) the Mac expert-cache-loan prompt fix (real Metal bugfix upstream shipped — rides shared code; needs the interactive M2 gate), (b) the DFlash2 candidate card (tasks.md §DFlash2) |
+| packaging (14), docker (8), .github (3), setup.py, root CMake | **SKIP with reason** (unchanged philosophy; Strix Halo/Arc packaging N/A per the owner) |
+| docs (11) | **PORT the release notes as reference records** + FORK.md ledger row; skip topical docs of skipped features |
+| bench/** | **SKIP** (reference only) |
+
+DFlash2 facts (from the v0.2.3.1 tree): 63 files match `dflash`; **none under metal/** — CUDA kernels
+(`src/kernels/cuda/dflash2.cu`), core (`include/strata/core/dflash2.hpp`, `src/core/dflash2.cpp`),
+control/Terminal/serve wiring, research tooling (`tools/dflash2/`), stubs for Metal (`stubs_023.cpp`).
+The header says "CUDA and HIP"; the merge commit says "builds on CUDA, HIP and Metal"; the tap kernel exists
+"only where the DFlash2 sources are built (Metal and SYCL keep the per-row dump path)". Auto never picks
+DFlash2 on any measured card class. The candidate card (what our Metal path would need) is drafted in
+tasks.md §DFlash2 — surveyed, not adopted, per the owner.
+
 ## Codebase notes for the implementer (what discovery cost)
 
 - Tags upstream now: `v0.2.1` = `90767252`, `v0.2.2` = `011c9e60` (also `upstream/main` HEAD). Merge-base
