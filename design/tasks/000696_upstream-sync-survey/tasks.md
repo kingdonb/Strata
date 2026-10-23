@@ -59,8 +59,7 @@ upstream range, the path scope, and the skip-list applied. PR titles carry the a
 - [x] Write the provenance doc (README section or `docs/FORK.md`): synced-through `011c9e60`, merge-base
       `3d1fb480`, the skip-list with one-line reasons, next-sync notes (the four-command survey method)
 - [x] Confirm the fork's own `QWEN36*.md` / M2 docs are untouched
-- [~] Open the PR — proposed `prp_01m5k8b1bwz1aepz18mqfkzpx1` (pending approval; commit `0c152a36` sits local
-      on `feature/000696-upstream-docs-provenance` and pushes right after approval)
+- [x] Open the PR — **PR #20** (proposal approved, branch pushed, PR opened)
 
 ## Slice 4 — Engine-adjacent sync (DEFERRED, INTERACTIVE, opt-in — only on owner approval, Open Question 4)
 
@@ -83,7 +82,8 @@ upstream range, the path scope, and the skip-list applied. PR titles carry the a
 
 The main session's terminal tool died mid-Slice-3 (every call returns "tool input was not fully received",
 even `echo`; file/fetch/desktop tools keep working — harness-side, session-specific: a spawned sub-agent's
-terminal works). Resolution: a sub-agent ran the blocked git steps (host-sync branch pushed → PR #19 opened;
-helix-specs progress pushed). Remaining mechanical step when the Slice 3 proposal is approved: push
-`feature/000696-upstream-docs-provenance` (commit `0c152a36` is ready on it) — the main session's terminal or
-a sub-agent, whichever works at that moment.
+terminal works). Resolution: a sub-agent ran the blocked git steps. All three slices are done and their PRs
+are open: **PR #18** (Slice 1, Terminal/Control/serve), **PR #19** (Slice 2, host app), **PR #20** (Slice 3,
+docs + provenance). No exec steps remain in this task; the remaining actions are the user's merges on GitHub.
+If another push is ever needed while the main session's terminal is out, the sub-agent channel
+(session `60cd328b-5024-4392-b26d-f3bf0625e062`) is the proven fallback.
