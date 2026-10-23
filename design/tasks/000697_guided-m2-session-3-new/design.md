@@ -278,6 +278,14 @@ click-paths; the agent carries the interpretation.
    app assigns its own port/key at load (`native-control.mjs` L220), so the config needs no port. This
    resolves planning Open Question 1 by design (no re-download, no catalog dependency); the fallback fork
    (catalog download or terminal-only) stays in the runbook for if the adopted config misbehaves.
+   **Verified end-to-end in code**: `tools/strata_mcp.py` `installed()` maps every repo-root
+   `strata-*.json` through `describe_config()` with no catalog filter (model id = the filename's tag;
+   `ready` = the config's exe + named .gguf files exist); `engineRefusal` only blocks catalog sizes that
+   need a newer engine, so the off-catalog `q2_0` id loads. The app overrides the config's port/key at
+   load (`native-control.mjs` L220). One nuance recorded: the Mac source build writes
+   `build-metal/BUILD.json`, so the MCP's `engine_info()` reads version null — cosmetic (the app may show
+   an engine-notice), and the catalog's Q4/Q6/Q8 cards may refuse for engine-version reasons; the adopted
+   config is unaffected.
 2. **Evidence routing correction (changes S7/S8's evidence paths).** The engine's stderr (the
    `q36 dispatches: …` lines, the `--kv-f16` memory line, the `STRATA_Q36M_ATTN_ROWS=16: …` notice) goes
    to the engine's log **file** — the run config's `"log"` path (`StrataEngine` spawns with
@@ -296,5 +304,9 @@ click-paths; the agent carries the interpretation.
    (`timeskip-real.test.mjs:119`), 88 skipped, 0 cancelled. Recorded in the runbook's S2 and carried into
    the results template's row 1.
 5. The runbook lives at `docs/M2_UI_SESSION_3_RUNBOOK.md` (Strata, branch
-   `feature/000697-guided-m2-session-3-new`, 288 lines) — the design draft above remains the planning
-   record; where the two differ, the runbook is the corrected text and notes 1–3 here say why.
+   `feature/000697-guided-m2-session-3-new`) — the design draft above remains the planning record; where
+   the two differ, the runbook is the corrected text and notes 1–3 here say why.
+6. **Out-of-scope scan (runbook, 2026-10-23)**: clean — every benchmark/scoreboard/ablation mention is an
+   explicit exclusion; no default flips; no code fixes; the JSON config example parses and its args match
+   the recorded session #2 invocation. The final scan (incl. the results record) stays task 7, after the
+   sitting.
