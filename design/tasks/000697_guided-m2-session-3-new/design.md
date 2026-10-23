@@ -264,3 +264,37 @@ click-paths; the agent carries the interpretation.
   timing); do not fix it in this ticket and do not let it block S2.
 - The session is chat-mediated: every owner paste lands in the task chat; the results doc is written
   incrementally during the sitting, not after.
+
+## Implementation notes (2026-10-23, runbook written and pushed)
+
+1. **Catalog-vs-model discovery (changes S5).** The app's Qwen3.6 catalog carries only UD-Q4_K_XL /
+   UD-Q6_K_XL / Q8_0 (`setup.py` `OWN_PATH_FAMILIES`) — the M2's existing `UD-Q2_K_XL.gguf` is not a
+   version card, and Q4 (22.9 GB) would stream experts from the SSD on 24 GB and bury every glance. The
+   runbook's S5 instead adopts the Q2 the way the app itself models installations: a run config is the
+   interface — any `strata-<tag>.json` in the repo root is an installed model (`tools/strata_mcp.py`
+   `configs()`/`describe_config()`; `engineRefusal` only blocks catalog sizes that need a newer engine, so
+   an off-catalog config loads). The runbook spells the config verbatim (the recorded session #2
+   invocation: `--native <model> --ctx 8192 --prefill auto`, exe = the fresh `build-metal/strata`). The
+   app assigns its own port/key at load (`native-control.mjs` L220), so the config needs no port. This
+   resolves planning Open Question 1 by design (no re-download, no catalog dependency); the fallback fork
+   (catalog download or terminal-only) stays in the runbook for if the adopted config misbehaves.
+2. **Evidence routing correction (changes S7/S8's evidence paths).** The engine's stderr (the
+   `q36 dispatches: …` lines, the `--kv-f16` memory line, the `STRATA_Q36M_ATTN_ROWS=16: …` notice) goes
+   to the engine's log **file** — the run config's `"log"` path (`StrataEngine` spawns with
+   `stderr=self.log`, `serve/server.py` ~L87), NOT the app's Engine-logs dialog, which captures
+   `serve/server.py`'s own stdout/stderr only. The per-request numbers (reused, tok/s) reach the UI
+   through `/metrics` → Monitor's Recent requests + Conversation cache. The design draft's S7 line
+   `prompt N tokens = R reused + …` is the generic engine's log format; the Metal engine reports reuse
+   via the DONE line's `eval_start` field, which the UI surfaces in the Conversation cache section. The
+   runbook routes each piece of evidence accordingly (a `grep` one-liner for the engine file; the Monitor
+   for request numbers).
+3. **SK engagement semantics (S9.1's extra knob).** The multi-row row-block only engages where split-K
+   runs — forced by `STRATA_Q36M_ATTN_SK=1` or past pos 8,192 (`q36_metal.cpp` L522/L533,
+   `SK_TG_CAP = 8192`). At the session's `--ctx 8192` the ATTN_ROWS effect needs the SK knob set too; the
+   runbook sets both and says why (SK forced at short context is the §6 parity-blessed configuration).
+4. **Exact app test counts** (the reviewer nit): 824 tests — 735 pass, 1 fail
+   (`timeskip-real.test.mjs:119`), 88 skipped, 0 cancelled. Recorded in the runbook's S2 and carried into
+   the results template's row 1.
+5. The runbook lives at `docs/M2_UI_SESSION_3_RUNBOOK.md` (Strata, branch
+   `feature/000697-guided-m2-session-3-new`, 288 lines) — the design draft above remains the planning
+   record; where the two differ, the runbook is the corrected text and notes 1–3 here say why.
