@@ -7,7 +7,7 @@ upstream range, the path scope, and the skip-list applied. PR titles carry the a
 
 ## Slice 1 — Terminal / Control / serve sync (PR, area `[TUI]` or `[Other]`)
 
-- [ ] Sync `serve/`, `strata_cli/`, `strata.py`, `tests/terminal/`, `data/gguf_fingerprints.json` (if tests
+- [~] Sync `serve/`, `strata_cli/`, `strata.py`, `tests/terminal/`, `data/gguf_fingerprints.json` (if tests
       reference it) and the selective `strata_control/` set (models_move, posix_owner, presets/user_args,
       gguf_preflight, doctor, longpath, readiness, mac_fit, winproc + their tests)
 - [ ] Apply the skip-list inside `strata_control/`: `hipblaslt_tuning.py`, `calibration*`, `autotune`,
