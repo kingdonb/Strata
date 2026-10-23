@@ -1,6 +1,6 @@
 # Implementation Tasks: Guided M2 Session #3 — New UI Walkthrough + End-User Engine Checks
 
-- [ ] Verify the runbook draft against the current `main` checkout (knob names, UI paths, the S5 adoption
+- [~] Verify the runbook draft against the current `main` checkout (knob names, UI paths, the S5 adoption
       fork) and write `docs/M2_UI_SESSION_3_RUNBOOK.md` into the Strata repo on a docs branch
       (`feature/000697-guided-m2-session-3`), PR titled `[Docs] …`.
 - [ ] Sandbox rehearsal, host side: `npm ci`, `npm run build`, `npm run check`, `npm test` in `apps/host`
