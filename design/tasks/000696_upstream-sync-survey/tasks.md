@@ -35,7 +35,7 @@ upstream range, the path scope, and the skip-list applied. PR titles carry the a
 
 ## Slice 2 — Host app sync (PR, area `[GUI]`)
 
-- [ ] Sync `apps/host/**` (server, src, tests, scripts, `package.json` + lockfile with the katex dep) and the
+- [~] Sync `apps/host/**` (server, src, tests, scripts, `package.json` + lockfile with the katex dep) and the
       `apps/desktop` `desktoplog.rs` minor
 - [ ] Carve-outs (keep at the 0.2.0 state): `server/updates.mjs`, `src/lib/update-cache.ts`,
       `src/lib/update-check.ts`, `server/update-messages.mjs`, `src/components/SettingsUpdates.tsx` — take no
