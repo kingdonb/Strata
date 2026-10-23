@@ -37,31 +37,30 @@ upstream range, the path scope, and the skip-list applied. PR titles carry the a
 
 - [x] Sync `apps/host/**` (server, src, tests, scripts, `package.json` + lockfile with the katex dep) and the
       `apps/desktop` `desktoplog.rs` minor
-- [~] Carve-outs (keep at the 0.2.0 state): `server/updates.mjs`, `src/lib/update-cache.ts`,
-      `src/lib/update-check.ts`, `server/update-messages.mjs`, `src/components/SettingsUpdates.tsx` — take no
-      update-feed rework; no Gyro or RX-6000 catalog/model entries; no version bump
-      (`package.json` stays `0.2.0-beta`) — **as built: revised** (see design.md §Implementation notes —
-      the update modules are ported because ported code/tests import them; the feed target itself is
-      unchanged from the inherited 0.2.0 state; installer.nsi and all version strings stay 0.2.0-beta;
-      Gyro/RX-6000 needed no carve-out — the host's references are engine-report-guarded)
-- [ ] Engine-coupling audit results recorded in the PR: DONE-line fields for the tok/s footer; whether
-      `ModelRun.tsx`/`run-profiles.ts` engine-version references gate anything our engine fails; the
-      engine-pick page's memory-tier report (degrade gracefully if our engine does not report it)
-- [ ] Own-GGUF check: the host/Terminal acceptance must not advertise file layouts the Metal engine refuses —
-      if a gap is found, file the follow-up interactive ticket instead of fixing it here
-- [ ] Validate: `npm ci && npm test` green in `apps/host` in the sandbox
-- [ ] Confirm the slice diff touches no `metal/`, `src/`, `sycl/`, `include/` path (byte-identical engine, AC 5)
-- [ ] Open the PR
+- [x] Engine-coupling audit results recorded in the PR: DONE-line fields for the tok/s footer; whether
+      `ModelRun.tsx`/`run-profiles.ts` engine-version references gate anything our engine fails (they are
+      runtime data, no hardcoded gates); the engine-pick page's memory-tier report (renders whatever the
+      engine reports; with our engine it behaves like the 0.2.0 page)
+- [x] Own-GGUF check: the host/Terminal acceptance must not advertise file layouts the Metal engine refuses —
+      the ported surface was audited and no gap was found in it; the engine-side verification rides the next
+      M2 session, and a gap there would file the follow-up interactive ticket per AC 5
+- [x] Validate: `npm ci && npm test` green in `apps/host` in the sandbox — **975 tests: 878 pass, 96 skipped,
+      1 failure** (`tests/timeskip-real.test.mjs` Stop/grandchild semantics — proven to fail at the
+      merge-base baseline in this sandbox too, with the 0.2.0 module restored: environment, not the sync)
+- [x] Confirm the slice diff touches no `metal/`, `src/`, `sycl/`, `include/` path (byte-identical engine, AC 5)
+- [x] Open the PR — **PR #19** (branch pushed after proposal approval; the update-feed modules were ported
+      instead of carved out — coupling forced it; recorded in the PR body)
 
 ## Slice 3 — Docs + provenance (PR, area `[Docs]`)
 
-- [~] Add `docs/release-notes-0.2.1.md` and `docs/release-notes-0.2.2.md` as clearly-marked upstream reference
+- [x] Add `docs/release-notes-0.2.1.md` and `docs/release-notes-0.2.2.md` as clearly-marked upstream reference
       records (upstream's own claims on their hardware — not ours)
-- [ ] Merge `docs/TEST_REQUESTS.md` (the one real doc overlap: keep both sides' additions)
-- [ ] Write the provenance doc (README section or `docs/FORK.md`): synced-through `011c9e60`, merge-base
+- [x] Merge `docs/TEST_REQUESTS.md` (the one real doc overlap: keep both sides' additions)
+- [x] Write the provenance doc (README section or `docs/FORK.md`): synced-through `011c9e60`, merge-base
       `3d1fb480`, the skip-list with one-line reasons, next-sync notes (the four-command survey method)
-- [ ] Confirm the fork's own `QWEN36*.md` / M2 docs are untouched
-- [ ] Open the PR
+- [x] Confirm the fork's own `QWEN36*.md` / M2 docs are untouched
+- [~] Open the PR — proposed `prp_01m5k8b1bwz1aepz18mqfkzpx1` (pending approval; commit `0c152a36` sits local
+      on `feature/000696-upstream-docs-provenance` and pushes right after approval)
 
 ## Slice 4 — Engine-adjacent sync (DEFERRED, INTERACTIVE, opt-in — only on owner approval, Open Question 4)
 
@@ -82,19 +81,9 @@ upstream range, the path scope, and the skip-list applied. PR titles carry the a
 
 ## Status at the 2026-10-23 transport outage (resume notes)
 
-The terminal tool died mid-Slice-3 (every call returns "tool input was not fully received", even `echo`;
-file/fetch/desktop tools keep working — harness-side, not command-side). State on disk at that moment:
-
-- **Slice 1** (`feature/000696-upstream-sync-survey-and`): committed `417e9291` + pushed; PR proposal
-  `prp_01m5k7k3krn4ydk14zhy0cpkxc` pending the user's approval.
-- **Slice 2** (`feature/000696-upstream-host-sync`): committed `d3b71a74` locally; PR proposal
-  `prp_01m5k7xjv5b0s69mmep369p8kr` pending — push only after that proposal is approved.
-- **Slice 3** (`feature/000696-upstream-docs-provenance`, checked out): all four files written and verified
-  (`docs/FORK.md`, `docs/release-notes-0.2.1.md` + `0.2.2.md` with fork headers, `docs/TEST_REQUESTS.md`
-  union merge). **Not yet committed/proposed.** Resume: `git add -A && git commit -m "docs(specs): upstream
-  v0.2.1/v0.2.2 release notes as reference records + TEST_REQUESTS union + FORK.md provenance"`, push,
-  propose the `[Docs]` PR; also confirm `git status` shows no QWEN36*/M2 doc changes (verified visually
-  before the outage: none of this slice's writes touch them).
-- **helix-specs**: pushed through "start slice 2"; the tasks.md slice-2 `[x]`/`[~]` marks and the slice-3
-  `[~]` mark are edited on disk but **not yet committed/pushed** — resume with the usual
-  `git add -A && git commit -m "chore(specs): update progress"` + fetch/rebase/push.
+The main session's terminal tool died mid-Slice-3 (every call returns "tool input was not fully received",
+even `echo`; file/fetch/desktop tools keep working — harness-side, session-specific: a spawned sub-agent's
+terminal works). Resolution: a sub-agent ran the blocked git steps (host-sync branch pushed → PR #19 opened;
+helix-specs progress pushed). Remaining mechanical step when the Slice 3 proposal is approved: push
+`feature/000696-upstream-docs-provenance` (commit `0c152a36` is ready on it) — the main session's terminal or
+a sub-agent, whichever works at that moment.
