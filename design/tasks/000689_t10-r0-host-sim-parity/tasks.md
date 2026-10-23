@@ -10,4 +10,4 @@
 - [x] Add the rows-per-expert histogram report: chunk sizes {128, 512, 1024, 2048} × {uniform, skewed, peaked} × ≥3 seeds — tail counts, threshold shares, implied GEMV/GEMM dispatch split
 - [x] Run the sandbox gates: g++ build + run green — all stages OK (55 checks), exit 0, 40 s; full output recorded (`moe_sim_run_2026-10-21.txt` in this folder)
 - [x] Docs: short note in `docs/QWEN36_METAL.md` (new section 11: the sim, its build line, the measured envelopes, the histogram dry-run summary, the block-alignment constraint) and the roadmap's T10 Context line cites the dry-run
-- [x] Open the PR — **PR #16 open**: `feature/000689-host-sim-parity-for-the` into `main` (https://github.com/kingdonb/Strata/pull/16); waiting on the owner's merge
+- [x] Open the PR — **PR #16 MERGED to main** (`7b1c360b`): `feature/000689-host-sim-parity-for-the` (https://github.com/kingdonb/Strata/pull/16). Local main synced to the merge; the sim (`metal/tests/moe_sim.cpp`) and the docs note (QWEN36_METAL.md §11) are on main.
