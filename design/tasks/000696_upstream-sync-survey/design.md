@@ -99,6 +99,70 @@ sources.
    only when the engine-adjacent slice lands, and decide the version string then); `quant.metal` —
    section-disjoint additions, union when the Metal slice lands; `TEST_REQUESTS.md` — union in the docs slice.
 
+## Implementation notes (Slice 1 as built, 2026-10-23)
+
+- **Mechanism worked as designed:** `git diff 3d1fb480 v0.2.2 -- <paths> | git apply` on a fresh branch from
+  `origin/main`, then skip-list reverts (`git checkout 3d1fb480 -- <file>` for modified files, `rm` for new
+  ones). 151 files, +11,371/−1,077, commit `417e9291` on `feature/000696-upstream-sync-survey-and`.
+- **The skip-list was revised where coupling proved it wrong** — the plan's "selective" boundary was drawn
+  before reading the call graph:
+  - `engine_component.py` — ported. The ported launch/runner/catalog/serve code calls its NEW functions
+    (`wrong_make_notice`, `hip_preference`, `no_package_note`); it is launch machinery, not feed machinery.
+  - `hipblaslt_tuning.py` — ported. `serve/server.py` imports it at module level (call gated on
+    `backend == "hip"` — inert on the fork's Metal path, and porting keeps `server.py` byte-identical to
+    upstream, which is worth more than a 2-line fork guard in the hottest server file).
+  - `components.py`, `calibration.py` — ported. Their upstream diffs are the atomic-writer (`_atomic_mod.replace`)
+    + `posix_owner` hardening; `tests/terminal/test_file_in_use.py` scans exactly these files for bare
+    `os.replace`. API-supersets, so the MB-state callers stay compatible.
+  - `updater.py` — ported. The ported longpath feature's tests exercise its new internals (`new_stage`,
+    `STAGE_DIR`); its public API is a superset, so the MB-state `update_cmd.py` still works against it.
+  - `strata_cli/bench.py` — ported (same atomic-writer hardening; public API identical MB↔upstream).
+  - **Still skipped (the real feed/bench boundary):** `feed.py`, `update_cmd.py`, `bench_facts.py`,
+    `bench_standard.py`, `calibration_jobs.py`, `autotune.py`, `benchmarking.py`, the `tools/test_setup_*`
+    suite, `tools/strata_mcp.py`'s Gyro entries.
+- **`tools/strata_mcp.py` had to be ported wholesale:** `strata_cli/launch/catalog.py` loads setup.py's
+  MODELS/FAMILIES tables *through* strata_mcp's `Strata` object at runtime — the model catalog itself is the
+  dependency. Fork carve-out applied to the ported file: the `Gyro-S`/`Gyro-M` table entries and the `"gyro"`
+  family removed, the Mac sizes loop keeps `("qwen",)` only; the Gyro-M slowdown text is guarded by
+  `"Gyro-M" in models` so it goes inert by itself. The Gyro-S recommendation fallback is likewise
+  entry-guarded. Carve-out is 3 small hunks — cheap to maintain at the next sync.
+- **No version bumps:** `strata_cli/__init__.py` keeps `PRODUCT_VERSION = "0.2.0-beta"` (upstream's diff was
+  exactly that bump — reverted per the approved Q1 decision).
+- **`cli.py` bench guard:** the ported cli.py carries upstream's `standard-v1` suite wiring which imports the
+  skipped `bench_standard`/`bench_facts`. A small `_bench_standard_module()` helper (try-import, returns None)
+  keeps the plain `bench report/compare/cancel` working (MB behavior) and makes `bench run --suite
+  standard-v1` fail with a plain fork message instead of an ImportError.
+- **Validation without pytest:** the sandbox has no pip and no ensurepip; the suite is unittest-native, so the
+  gate ran as `python3 -m unittest discover -s tests/terminal`. The honest equivalent of "green" in a red
+  environment is a **three-way comparison**: merge-base worktree (711 tests: 6 F / 130 E), full upstream
+  v0.2.2 worktree (1197 tests: 12 F / 139 E), synced tree (1002 tests: 1 F / 132 E). The synced failure set is
+  a strict subset of upstream's own Linux failures — nothing sync-caused. The one failure is a
+  `test_procs` orphan-detection timing flake (passes 3/3 in isolation; also fails on the upstream tree under
+  the same full-suite load). The 132 errors are all `ModuleNotFoundError: regex`/`textual` — the sandbox
+  lacks those optional packages and so did the merge-base baseline.
+- **Platform-flavored upstream tests discovered:** ~10 tests in `test_discovery.py`,
+  `test_shared_models_folder.py`, `test_private_files.py` write the Windows settings location
+  (`%APPDATA%/Strata/settings.json`) and fail identically on the pristine upstream tree on Linux. Verified
+  the ported code is correct by writing the same setting to the Linux path (`XDG_CONFIG_HOME/strata/
+  settings.json`) — honored. Those methods carry `@unittest.skip` with that evidence, so the fork's suite
+  stays self-explanatory.
+- **Fork test adaptations (all with reasons in-code):** docker `Document`/`Publishing` classes +
+  `publish.sh` parse entries skipped (release machinery stays 0.2.0; the ported `test_docker_files.py` also
+  carries upstream's smoke-test.sh bash-parse fix — that failure predates the sync: it fails at the
+  merge-base too); `test_vram_fit.SetupIntel` skipped (`sycl/setup_intel.py` not carried);
+  `test_issues_022`'s two setup.py classes skipped; `test_user_args.SetupRerun` + one `Rule` method skipped;
+  `test_cyrillic_paths`' START-HERE.bat method skipped; `test_launch.py`'s Mac unified-memory test expects
+  no Gyro rows (the carve-out working as approved); the two setup.py-dependent test files
+  (`test_download_integrity.py`, `test_data_dir_choice.py`) are not carried.
+- **Engine-coupling audit result:** `--pool-cores` reaches the engine only when the user passes it
+  (`cmd.py` puts it in `s.extra`; `serve/server.py` appends the flag only when the config names it —
+  "experimental, off by default"). `--gpu-roles` likewise opt-in; on the single-card Mac the role map
+  degenerates to the plain single-GPU invocation. Neither lands in the Metal engine's default path.
+- **Gotcha for the next sync:** upstream test files embed product-version strings and Windows path
+  assumptions; run the three-way comparison before trusting any single red test. The `tests/data/`
+  directory carries test fixtures ported tests need (`gpu_roles_vectors.json`) — sync it with the tests,
+  not with the skipped areas.
+
 ## Codebase notes for the implementer (what discovery cost)
 
 - Tags upstream now: `v0.2.1` = `90767252`, `v0.2.2` = `011c9e60` (also `upstream/main` HEAD). Merge-base

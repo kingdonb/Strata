@@ -7,19 +7,31 @@ upstream range, the path scope, and the skip-list applied. PR titles carry the a
 
 ## Slice 1 — Terminal / Control / serve sync (PR, area `[TUI]` or `[Other]`)
 
-- [~] Sync `serve/`, `strata_cli/`, `strata.py`, `tests/terminal/`, `data/gguf_fingerprints.json` (if tests
+- [x] Sync `serve/`, `strata_cli/`, `strata.py`, `tests/terminal/`, `data/gguf_fingerprints.json` (if tests
       reference it) and the selective `strata_control/` set (models_move, posix_owner, presets/user_args,
       gguf_preflight, doctor, longpath, readiness, mac_fit, winproc + their tests)
-- [ ] Apply the skip-list inside `strata_control/`: `hipblaslt_tuning.py`, `calibration*`, `autotune`,
-      `benchmarking`, `feed`, `components`, `engine_component` (bench-gated / feed machinery)
-- [ ] Apply the skip-list inside `strata_cli/`: `update_cmd.py` feed rework (keep the 0.2.0 update behavior)
-- [ ] Sync the `tools/` subset their ported code needs (minimal smoke, user_args, vision, gguf paths tests);
-      skip the `tools/test_setup_*.py` installer suite
-- [ ] Engine-coupling audit: confirm the ported serve changes do not depend on CUDA/HIP/SYCL-only engine
+- [x] Apply the skip-list inside `strata_control/`: `hipblaslt_tuning.py`, `calibration*`, `autotune`,
+      `benchmarking`, `feed`, `components`, `engine_component` (bench-gated / feed machinery) — **as built:
+      revised** (see design.md §Implementation notes — `engine_component`, `hipblaslt_tuning`, `components`,
+      `calibration` proved required by ported callers/tests and were ported; `feed`, `update_cmd`,
+      `calibration_jobs`, `autotune`, `benchmarking` stayed at the 0.2.0 state)
+- [x] Apply the skip-list inside `strata_cli/`: `update_cmd.py` feed rework (keep the 0.2.0 update behavior)
+- [x] Sync the `tools/` subset their ported code needs (minimal smoke, user_args, vision, gguf paths tests);
+      skip the `tools/test_setup_*.py` installer suite — **as built:** `tools/strata_mcp.py` ported wholesale
+      (the runtime catalog surface `launch/catalog.py` loads) with the Gyro model entries carved out;
+      `tools/vision/` ported (the Mac Metal GPU reader — fork-relevant, standalone binary)
+- [x] Engine-coupling audit: confirmed the ported serve changes do not depend on CUDA/HIP/SYCL-only engine
       flags on the Metal path (GPU roles pass-through stays inert on the single-card Mac; `--pool-cores`
-      accepted by the CLI, ignored by our engine — verify the CLI tolerates the engine's absence)
-- [ ] Validate: `python -m pytest tests/terminal` green in the sandbox
-- [ ] Open the PR (upstream range + skip reasons in the body)
+      accepted by the CLI, ignored by our engine — verified opt-in: neither flag reaches the engine unless
+      the user asks)
+- [x] Validate: the suite is unittest-native and the sandbox has no pip/pytest — validated with
+      `python3 -m unittest discover -s tests/terminal` (1002 tests) plus the three ported `tools/` test
+      modules. Result: **1 failure** (a timing flake that also fails on the pristine upstream v0.2.2 tree
+      under the same load; passes 3/3 in isolation), **132 errors** all from missing optional packages
+      (`regex`, `textual` — the merge-base baseline lacks them too), **97 skips**. The failure set is a
+      strict subset of the pristine upstream v0.2.2 tree's own failures on Linux (151 over 1197 tests) —
+      verified by running the full upstream tree in a worktree
+- [x] Open the PR (upstream range + skip reasons in the body)
 
 ## Slice 2 — Host app sync (PR, area `[GUI]`)
 
