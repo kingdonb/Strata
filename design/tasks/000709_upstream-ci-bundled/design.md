@@ -141,6 +141,38 @@ push run failed on a suite timing flake while its pull_request run passed with t
 3. **CI:** the PR must show both workflows green on push and pull_request events (10 check
    entries); CI on the PR fully green.
 
+## Implementation Notes (2026-10-25, re-scope during implementation)
+
+Main moved twice while this task ran: PR #21 (`cdd007d9`), then PR #23 — the v0.2.3.1
+sync-forward (`3389f2b2`, the branch base). The sync resolved most of the ticket itself, and
+resolved the `-S` question the OPPOSITE way from this design's route 1:
+
+- **Upstream rewrote the CLI smoke's serve case** to EXPECT the preflight: under `-S` with the
+  server packages absent, `strata.py serve` must stop in the preflight (exit 5, plain message on
+  stderr, no stdout) before reading the config. A `no_site` guard in `_preflight` would now BREAK
+  that smoke — route 1 is dead; do not add it. `strata.py` stays untouched in this fix.
+- **The server smoke's skip-aware regex is back on main** (restored by the sync) → "Minimal
+  serving runtime" is green on main (CI run 16, including its first-ever step 6 run).
+- **The remaining red** is step 7 "Smoke test packaged interactive Overview" in the two py3.11
+  "Portable monitor client" jobs (both OSes; steps 4-6 green). Reproduced locally:
+  the schema-5 bundle lacks `strata_cli/consoleinfo.py` (imported by `MonitorApp.__init__` —
+  pre-existing gap) and `strata_cli/overview.py` (added by the sync at `monitor.py` L199/L317) →
+  `ImportError: cannot import name 'consoleinfo' from 'strata_cli'`.
+- **Upstream already fixed exactly this as bundle schema 6**: `SOURCES/MEMBERS` gain
+  `consoleinfo.py` + `overview.py`, manifest schema 6, `verify` accepts 6, and
+  `tests/terminal/test_monitor_bundle.py` gains an AST import-closure guard over the bundle's
+  entry point (minus the launch package) plus a no-launch-package fallback guard, with the size
+  bound raised 64KB → 96KB. The fork's copies of both files were exactly upstream minus that
+  delta (verified by diff, 61 lines fully accounted) → **adopted upstream's two files verbatim**.
+
+Measured locally (Linux, CPython 3.11.17, textual 8.2.8 = both CI pins): interactive bundle
+smoke passed (was the ImportError); stdlib bundle smoke and minimal CLI smoke passed on a bare,
+package-less interpreter; `-S` serve = preflight exit 5 + message + no stdout;
+`unittest tests.terminal.test_monitor_bundle` = 11 OK; `minimal_server_smoke` in a
+requirements-only venv = 47 ran, 4 Windows-only skips, 43 executed ≥ 32. Diff = the two files
+only. Scratch env built with `uv` (standalone CPython 3.11) + `uv pip install -r
+requirements-monitor.txt`; everything deleted after validation.
+
 ## Learnings (for future agents on this repo)
 
 - `python -S` (and `-I`) makes installed site-packages invisible to `find_spec`: never gate

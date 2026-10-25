@@ -80,6 +80,19 @@ matrix checks" in the ticket. On `main` after merge, only the push event runs �
 
 ## Open Questions
 
+> **All resolved during implementation (2026-10-25)** — see the Implementation Notes section in
+> design.md:
+>
+> 1. Resolved by upstream's v0.2.3.1 sync (PR #23): upstream chose the opposite route — the CLI
+>    smoke now expects the preflight's exit-5 message under `-S`, so **no `_preflight` change**;
+>    the minimal-server smoke's skip-aware regex was restored by the sync, so **no smoke regex
+>    change**. The actual remaining fix was adopting upstream's schema-6 monitor bundle.
+> 2. Resolved: the regression guard came from upstream with schema 6 (entry-point import-closure
+>    test in `tests/terminal/test_monitor_bundle.py`), adopted verbatim.
+> 3. Resolved: measured on CPython 3.11.17 locally and green in CI run 16 (Python 3.11) — 47 ran,
+>    4 Windows-only skips, 43 executed ≥ 32.
+> 4. Resolved: step 6 ran green in CI on main (`3389f2b2`, run 16) — no split needed.
+
 1. The ticket allows implementer's choice between "_preflight learns to run under python -S" and
    "the matrix gains the minimal environment adjustments". The verified root causes point to a
    **combination**: the `-S` skip in `_preflight` (route 1, fixes the monitor suite) plus

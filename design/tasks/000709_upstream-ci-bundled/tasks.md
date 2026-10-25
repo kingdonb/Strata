@@ -1,14 +1,21 @@
 # Implementation Tasks: Fix Minimal-Runtime CI Matrix Broken by Bundled-Python Sync
 
-- [ ] Reproduce both red suites locally and record outputs (bare `python -S strata.py serve --profile <missing> --offline --output jsonl`; runtime-only venv `tools/minimal_server_smoke.py` → exit 6, summary `OK (skipped=3)`)
-- [ ] `strata.py`: make `_preflight` return 0 when `sys.flags.no_site` is set, with the skip-reason comment; no other change to the file
-- [ ] `tools/minimal_server_smoke.py`: restore the upstream skip-aware summary block (regex `…OK(?: \(skipped=(\d+)\))?\s*$`, `executed = ran − skipped`, `passed` uses executed ≥ MIN_TESTS, report `tests_run: executed`) — file ends up byte-identical to upstream Niko1221/Strata main
-- [ ] Add a `-S` regression test under `tests/terminal/` asserting the serve early-failure contract (exit 5, empty stderr, one JSONL record naming "cannot read run config")
-- [ ] Verify `python -S strata.py serve --profile <missing> --offline --output jsonl` → one JSONL record, empty stderr, exit 5
-- [ ] Verify `tools/minimal_cli_smoke.py --report <abs new path>` fully green on a bare interpreter (probe, --help, status, monitor, serve, code)
-- [ ] Verify `tools/minimal_server_smoke.py --report <abs new path>` in a requirements.txt-only venv → exit 0, `tests_run` ≥ 32
-- [ ] Verify site-full preflight unchanged: with site enabled and a package missing, same stderr message and exit 5 (and exit 0 when all `SERVER_PACKAGES` resolve)
-- [ ] Run `python -m unittest discover -s serve -p 'test_*.py'` in the runtime venv (CI step 6, first time it executes; if it fails for unrelated reasons, stop and split per constraints)
-- [ ] Run terminal tests (`pytest tests/terminal/test_runtime.py tests/terminal/test_packaging_pins.py` + the new test, then the broader `tests/terminal` suite) — no new failures vs merge-base baseline
-- [ ] Confirm the diff touches only `strata.py`, `tools/minimal_server_smoke.py`, and the new test file — nothing under `metal/`, `src/`, `sycl/`, `include/`, `serve/` (stop and split otherwise)
-- [ ] Push the fix branch; PR shows both matrix suites green on push and pull_request events (10 check entries) and CI fully green before review
+> **Re-scope (2026-10-25, during implementation):** main moved twice while this task ran —
+> PR #21 (`cdd007d9`) and PR #23 (v0.2.3.1 sync-forward, `3389f2b2`, now the branch base). The
+> sync changed the contract upstream chose: the CLI smoke now EXPECTS the preflight's exit-5
+> message under `-S` (the design's route 1 was dropped — a no_site guard would break the new
+> smoke), the server smoke's skip-aware regex is back (server suite green on main), and the
+> remaining red is the py3.11-only "Smoke test packaged interactive Overview" step: the bundle
+> lacked the two modules the interactive Monitor imports at run time. Upstream fixed that as
+> bundle schema 6; this task adopts it.
+
+- [x] Reproduce the red suites locally and record outputs (pre-sync: `-S` preflight stderr + no JSONL; smoke regex miss on `OK (skipped=3)`; post-sync on `3389f2b2`: interactive bundle crash `ImportError: cannot import name 'consoleinfo' from 'strata_cli'` at `MonitorApp.__init__`, reproduced with CPython 3.11.17 + textual 8.2.8)
+- [x] Confirm from CI which checks stay red on the new main: "Minimal serving runtime" green (run 16); "Portable monitor client" red only in the two py3.11 jobs at step 7 (steps 4-6 green — the old preflight failure is gone)
+- [x] Adopt upstream's schema-6 `packaging/monitor_bundle.py` verbatim (pack `strata_cli/consoleinfo.py` + `strata_cli/overview.py`, manifest schema 6, verify accepts 6, members map V5/V6)
+- [x] Adopt upstream's `tests/terminal/test_monitor_bundle.py` verbatim (schema-6 assertions, entry-point import-closure guard, no-launch-package fallback guard, 96KB size bound)
+- [x] Verify the interactive bundle smoke green locally (py3.11 + textual 8.2.8)
+- [x] Verify the stdlib bundle smoke and minimal CLI smoke green on a bare, package-less interpreter; `-S` serve gives preflight exit 5 + plain stderr + no stdout (the v0.2.3.1 smoke's contract)
+- [x] Verify `unittest tests.terminal.test_monitor_bundle` (11 tests OK, including the two new guards)
+- [x] Verify `tools/minimal_server_smoke.py` green in a requirements.txt-only venv (47 ran, 4 Windows-only skips, 43 executed >= 32) — matches CI run 16 green on main, which included the first-ever step 6 run
+- [x] Confirm diff scope: only `packaging/monitor_bundle.py` + `tests/terminal/test_monitor_bundle.py`; no `metal/`/`src/`/`sycl/`/`include/`/`serve/`; `strata.py` untouched
+- [~] Push the branch and open the PR; both matrix suites green on the PR
