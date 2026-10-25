@@ -148,6 +148,16 @@ per-chat preference picks the path. `'auto'` keeps today's request byte-for-byte
   retired; the host derives the posture from `mode` (an absent mode reads as `manual`, upstream's default).
   Rationale: one permission vocabulary shared with the agent path, no modal, no forced mode switch at enable
   time — upstream's bypass-forcing is replaced by the user's own Mode choice, live-switchable per turn.
+  **Conflict resolution (2026-10-25):** a competing fix (`4f185711`, pushed in parallel from the M2 seat)
+  kept the three-choice dialog and the `toolPolicy` preference, syncing mode→toolPolicy at the composer's
+  input sites and double-guarding bypass server-side. Superseded by this design per Kingdon's own guidance
+  (the dialog is the flagged UX defect): the rebase took this commit's versions for the three conflicted
+  files (`index.mjs`, `ComposerControls.tsx`, `store.ts`); the parallel docs commit (`5896ccb6`, playtest
+  receipts + the Liskov post) is preserved. What the superseded fix contributed is inherent here: ask exists
+  only in Manual (Bypass always auto-runs — structurally, not by a guard), and this design additionally makes
+  Plan inert, which the competing fix left ask-able. Any session that stored a `toolPolicy` value under the
+  interim build simply has it ignored (the field no longer exists). Rebased state `40d77517`: typecheck
+  clean, feature tests 9/9.
 
 ### Tool-call streaming detail (Ask mode, R1)
 
