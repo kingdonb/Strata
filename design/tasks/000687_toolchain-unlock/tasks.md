@@ -6,7 +6,7 @@ no launch-path changes.
 
 ## Workstream 1 — docs/ENVIRONMENT.md
 
-- [ ] Write `docs/ENVIRONMENT.md`: one section per environment fact (the US1 list), each entry with what / how to check / status (`verified` + date, or `reported`) / source
+- [~] Write `docs/ENVIRONMENT.md`: one section per environment fact (the US1 list), each entry with what / how to check / status (`verified` + date, or `reported`) / source
 - [ ] Run the checks it documents in the sandbox first (pip bootstrap, node version, GitHub reachability, the `moe_sim.cpp` build line) so the `verified` statuses are earned, not claimed
 - [ ] Chase Open Question 1 (the `SQLX_OFFLINE` / `wit-bindgen` owning repo); confirm and flip those two entries to `verified`, or keep them `reported` with the pointer to the ticket record
 - [ ] Add the one-line pointer to `docs/ENVIRONMENT.md` in `AGENTS.md`'s "Working on the code" list
