@@ -18,4 +18,6 @@
 - [x] Verify `unittest tests.terminal.test_monitor_bundle` (11 tests OK, including the two new guards)
 - [x] Verify `tools/minimal_server_smoke.py` green in a requirements.txt-only venv (47 ran, 4 Windows-only skips, 43 executed >= 32) — matches CI run 16 green on main, which included the first-ever step 6 run
 - [x] Confirm diff scope: only `packaging/monitor_bundle.py` + `tests/terminal/test_monitor_bundle.py`; no `metal/`/`src/`/`sycl/`/`include/`/`serve/`; `strata.py` untouched
-- [~] Push the branch and open the PR; both matrix suites green on the PR
+- [x] Push the branch and open the PR (#24); both matrix suites green — CI passed on the PR (all 4 "Portable monitor client" jobs on push and pull_request events, including the two previously-red py3.11 interactive-Overview jobs; title check green; "Minimal serving runtime" already green on main run 16 and not triggered by this PR's paths)
+
+**PR:** https://github.com/kingdonb/Strata/pull/24 — awaiting merge; task completes when the user confirms it is merged.
