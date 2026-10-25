@@ -27,7 +27,7 @@ Validation and playtest:
 
 - [ ] Run the suites: `python -m pytest serve/test_mcp.py` (serve) and `npm test` in `apps/host` (host); `python -m pytest tests/terminal` to confirm no fallout
 - [x] End-to-end playtest (M2, Kingdon's role): **PASSED 2026-10-25** — with tools on, Qwen3.6-35B-A3B recognizes them, emits `tool_calls`, runs `fake__add`, correct answer via proposal approval AND auto-bypass. Recipe kept below for repeats.
-- [x] UX composition fix (Kingdon's guidance, AC11): Tools button becomes a plain toggle (no dialog); the Mode selector governs the policy — Manual → ask, Bypass → auto, Plan → inert; `toolPolicy` preference retired; ContextPanel copy keyed off mode; tests updated — landed as `40d77517` after resolving the shared-branch conflict with the parallel seat's `4f185711` (superseded per Kingdon's guidance; see design.md D8's resolution note)
+- [x] UX composition fix (Kingdon's guidance, AC11): Tools button = symmetric instant toggle (no dialog); the Mode selector governs the policy — Bypass → auto, Manual and Plan → ask (CoS amendment `f49d3797`: Plan maps to ask, not inert); `toolPolicy` preference retired; panel copy names the mode; tests updated; the shared-branch conflict with the parallel seat's `4f185711` resolved in favor of the guidance (see design.md D8)
 
 ## Implementation notes (as built)
 

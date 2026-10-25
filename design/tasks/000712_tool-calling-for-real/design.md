@@ -153,11 +153,14 @@ per-chat preference picks the path. `'auto'` keeps today's request byte-for-byte
   input sites and double-guarding bypass server-side. Superseded by this design per Kingdon's own guidance
   (the dialog is the flagged UX defect): the rebase took this commit's versions for the three conflicted
   files (`index.mjs`, `ComposerControls.tsx`, `store.ts`); the parallel docs commit (`5896ccb6`, playtest
-  receipts + the Liskov post) is preserved. What the superseded fix contributed is inherent here: ask exists
-  only in Manual (Bypass always auto-runs — structurally, not by a guard), and this design additionally makes
-  Plan inert, which the competing fix left ask-able. Any session that stored a `toolPolicy` value under the
-  interim build simply has it ignored (the field no longer exists). Rebased state `40d77517`: typecheck
-  clean, feature tests 9/9.
+  receipts + the Liskov post) is preserved. Any session that stored a `toolPolicy` value under the interim
+  build simply has it ignored (the field no longer exists).
+  **CoS amendment (2026-10-25, `f49d3797`):** Plan maps to **ask** — not inert — so the derivation is one
+  rule: **Bypass is the only auto-run** (`strata_mcp:true`, byte-identical to what tools-on always produced);
+  **Manual and Plan ask** (tools array → proposal card → approval → result → continuation; in Plan nothing
+  runs until the person approves — the cards render during a plan). The panel copy names the mode ('Calls
+  ask first — Manual. …' / 'Calls run automatically — Bypass.'). AC10's receipts stay valid: the request
+  shapes per posture are unchanged; only the mode→posture mapping moved.
 
 ### Tool-call streaming detail (Ask mode, R1)
 

@@ -59,9 +59,11 @@ Phase 2 — the execution loop:
   M2 end-to-end playtest: truthful inventory answer + a scripted echo or add call through the host UI.
   **PASSED (Kingdon, M2, 2026-10-25):** with tools on, Qwen3.6-35B-A3B recognizes them, emits `tool_calls`,
   runs `fake__add`, and finishes with the correct answer — via proposal approval AND via auto-bypass.
-- **AC11** — UX composition (Kingdon's guidance, before landing): the Tools button is a plain toggle
-  (on/off, no modal); the permission policy is governed by the existing upstream Mode selector — Manual →
-  ask, Bypass → auto, Plan → tools inert for the turn; the three-choice dialog is gone.
+- **AC11** — UX composition (Kingdon's guidance + CoS amendment, before landing): the Tools button is a
+  symmetric instant toggle (on/off, no modal in either direction); the permission policy is not a stored
+  preference — it derives at request time from the existing upstream Mode selector: **Bypass → auto**
+  (byte-identical to the pre-task enable), **Manual and Plan → ask** (proposals render as cards; in Plan
+  nothing runs until the person approves); the three-choice dialog is retired; the panel copy names the mode.
 
 ## Constraints
 
