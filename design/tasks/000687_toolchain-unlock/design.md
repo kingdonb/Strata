@@ -266,7 +266,11 @@ rewritten — the document is the deliverable (charter: "the owner decides; this
   design). **Completed after the merges:** with PR #25 (`73f652a2`) and this PR (`b0eb8d21`) on
   main, the script ran full-green on main — server suite 930 tests `OK (skipped=14)`, both legs
   green, exit 0. The catch-then-green arc is the tool's proof: it found the bug class, and it
-  certifies the fix.
+  certifies the fix. **Closing run (the birth-purpose demonstration, requested at close):** on
+  main `af38e089` (PRs #25 + #26 + #27 merged) — exit 0; leg A smoke 47 ran `OK (skipped=4)`
+  (43 executed); the full server suite **930 tests `OK (skipped=14)` — full green on main for the
+  first time**; leg B bare-interpreter legs green; interpreter python 3.13.7 (CI: 3.11 leg A,
+  3.10/3.11 leg B — skew recorded, never hidden).
 - **Gotcha:** `tools/minimal_cli_smoke.py` and `tools/portable_monitor_smoke.py` require an
   **absolute** `--report` path (`--report must be an absolute new file`) — CI passes absolute
   `RUNNER_TEMP` paths; the parity script does the same via the absolute `$SCRATCH`.
