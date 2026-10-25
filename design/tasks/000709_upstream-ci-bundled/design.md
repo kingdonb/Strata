@@ -173,6 +173,32 @@ requirements-only venv = 47 ran, 4 Windows-only skips, 43 executed ≥ 32. Diff 
 only. Scratch env built with `uv` (standalone CPython 3.11) + `uv pip install -r
 requirements-monitor.txt`; everything deleted after validation.
 
+## Implementation Notes (2026-10-25, addendum: the thermal-sensor ride-along)
+
+The owner directed another agent (Gemini) to add an unrelated feature directly onto this branch,
+and made it policy: small bugfixes/features ride along inline with the touching story — no
+separate patch release per fix (recorded in docs/FORK.md). The branch now carries three concerns
+(bundle schema-6 fix, the thermal feature `1710a845`, the test stabilization `68d293ba`), and
+this agent reviewed the additions:
+
+- **Verified on Linux:** compile; off-darwin early return keeps Linux/Windows behavior unchanged;
+  `unittest serve.test_server.MacTelemetry serve.test_responses.NoLeakedSampler` = 6 OK twice —
+  and the PRE-fix thread test failed here (`2 != 3` count race), confirming `68d293ba` fixes a
+  real flake (it filters `is_alive()`, tightening leak detection, not weakening it). The temp
+  plumbing is consistent: NVML/amdgpu also write `out["temp"]`; `Telemetry.sample()` maxes into
+  `gpu_temp`; both UIs read it. Served `test_server.py:5086` pins `assertIn("powermetrics",
+  gpu_note)` — kept true.
+- **Marked unverified (needs the owner's Mac):** the real-sensor reading and long-run stability of
+  the per-poll `IOHIDEventSystemClientCopyServices` call.
+- **Found and fixed:** (1) `CFDictionaryCreate(..., None, None)` with NULL callbacks retains
+  nothing but the constructor released the four match keys/values → dangling pointers read on
+  every poll (static analysis, unconfirmed on hardware); fixed by keeping `self._matching_refs`.
+  (2) The user-facing `note` still claimed no rootless temperature exists; reworded truthfully.
+- **Review + punch list recorded in the branch:** `docs/PR24_REVIEW.md` (commit `830cfa7c`) —
+  includes the pre-release checklist (Mac verification of the thermal reader, GPU-temp label
+  semantics, dynamic gpu_note, an AST stdlib-only guard for `strata_cli/handover.py`, bundle-test
+  parity on schema bumps, local smoke runs before every sync-forward PR, one-concern-per-commit).
+
 ## Learnings (for future agents on this repo)
 
 - `python -S` (and `-I`) makes installed site-packages invisible to `find_spec`: never gate
