@@ -4,7 +4,8 @@
       fork) and write `docs/M2_UI_SESSION_3_RUNBOOK.md` into the Strata repo on a docs branch
       (`feature/000697-guided-m2-session-3-new`), PR titled `[Docs] …`. (Done: 288 lines pushed;
       verification found two corrections now recorded in design.md — the Q2 is not a catalog card, so S5
-      adopts it via a run config, and engine stderr routes to the log file, not the app's log dialog.)
+      adopts it via a run config, and engine stderr routes to the log file, not the app's log dialog.
+      **PR #17 merged.**)
 - [x] Sandbox rehearsal, host side: `npm ci`, `npm run build`, `npm run check`, `npm test` in `apps/host`
       (exact counts: 824 tests — 735 pass, 1 fail `timeskip-real`, 88 skipped), plus a `preview:ui`
       walkthrough of the S4 tour path with screenshots saved to this task's `screenshots/`; drift found
