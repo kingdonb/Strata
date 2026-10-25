@@ -204,9 +204,12 @@ GITHUB_TOKEN log-fetch in ENVIRONMENT.md" — `docs/ENVIRONMENT.md` only, +6/−
 fields since the v0.2.2 host port while `src/lib/native.ts` never declared them — that is why typecheck was
 red before it, and it is not merge impact.
 
-CI note: PR #31's GitHub checks passed (2026-10-25) — the baselines above are the local suite's; the four
-reds are recorded as main-baseline facts with the worktree method, whatever a given environment selects to
-run.
+CI note (what PR #31's passing checks cover, from `.github/workflows/`): (1) `terminal-minimal-server.yml`
+— "Run full server suite without terminal packages": `python -m unittest discover -s serve -p 'test_*.py'` —
+the **serve suite passed in CI**, so the two new endpoints ran there too; (2) `terminal-portable-monitor.yml`
+— the portable monitor client smoke; (3) `title-area.yml` — the `[GUI] …` title check. The host `npm test`
+JS suite is **not** part of these workflows — it is validated locally, where the baselines above apply (the
+four reds are main-baseline facts with the worktree method).
 
 **Follow-up ticket (recommended, separate from this PR):** the four main reds — (1)+(2) look like
 v0.2.2→v0.2.3 host-sync drift (route + wiring present in the tests, absent in the fork's host); (3) needs a
