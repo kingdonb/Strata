@@ -14,8 +14,8 @@ Phase 1 — truthful inventory:
 
 Phase 2 — the execution loop:
 
-- [ ] Add the two additive serve endpoints in `serve/server.py` (D2): `GET /v1/mcp/tools` → `svc.mcp.openai_tools()`; `POST /v1/mcp/call` `{name, arguments}` → `svc.mcp.call(...)`; guard with the same API-key/origin rules as the other MCP-only endpoints
-- [ ] Add serve tests to `serve/test_mcp.py` for both endpoints (fake server echo/add round-trip, unknown-name error, guard refusals) and run `python -m pytest serve/test_mcp.py`
+- [x] Add the two additive serve endpoints in `serve/server.py` (D2): `GET /v1/mcp/tools` → `svc.mcp.openai_tools()`; `POST /v1/mcp/call` `{name, arguments}` → `svc.mcp.call(...)`; guard with the same API-key/origin rules as the other MCP-only endpoints
+- [x] Add serve tests to `serve/test_mcp.py` for both endpoints (fake server echo/add round-trip, unknown-name error, guard refusals) and run `python -m pytest serve/test_mcp.py` — green: 32/32 (`Ran 32 tests ... OK`)
 - [ ] Record the fork-only endpoints in `docs/FORK.md` "Notes for the next sync" as a fork delta + candidate upstream PR (per the upstream survey verdict)
 - [ ] Extend `proxyCompletion()` (`apps/host/server/inference.mjs`): pass through `assistant.tool_calls` and `role:"tool"` history messages in the engine's shape (D4); assemble streamed `delta.tool_calls` fragments into one call and emit a `tool` proposal frame `{id, name, args, scope:'connected', state:'proposed'}` when a turn ends with `finish_reason: tool_calls`
 - [ ] Add `toolPolicy: 'ask' | 'auto'` to chat preferences (`types.ts`, store, composer): Auto keeps `extra:{strata_mcp:true}` byte-identical; Ask sends the `tools` array (schemas fetched from the engine's `GET /v1/mcp/tools`) and no `strata_mcp`; the ComposerControls enable dialog offers the choice instead of forcing `bypass`
@@ -27,3 +27,9 @@ Validation and playtest:
 
 - [ ] Run the suites: `python -m pytest serve/test_mcp.py` (serve) and `npm test` in `apps/host` (host); `python -m pytest tests/terminal` to confirm no fallout
 - [ ] End-to-end playtest recipe (M2, Kingdon's role): configure `serve/mcp_fake_server.py` in the model's `mcp_servers`, load, ask "What tools do you have?" (AC1/AC2), then echo/add under Auto (AC9) and Ask (AC7/AC8) — record results in the task notes
+
+## Implementation notes (as built)
+
+- Serve tests need the repo venv: system python3 has no pip and lacks `regex`/`jinja2` (docs/ENVIRONMENT.md). Bootstrapped `.venv` with the pinned `requirements.txt`; run serve suites as `.venv/bin/python -m unittest serve.test_mcp -v`. Never recreate an existing `.venv`.
+- `MockEngine(tok, scripts)` requires at least one script (`self.scripts[0]` at construction) even when no generation happens — the endpoint tests pass a dummy `["\n\nhi"]`.
+- Endpoint placement as built: GET `/v1/mcp/tools` next to `GET /mcp` in `do_GET` (`_authorized()` only, like `/mcp`); POST `/v1/mcp/call` in `_post` after body parse, before the `/v1` dispatch (`_own_page("MCP tools can be run")`; `svc.mcp is None` → 404; `_watch_client(cancel)`; `McpCancelled` → 499). Unknown tool names are answered by `hub.call` as an error result (`ok:false`), not a 404 — the name never reaches a server.

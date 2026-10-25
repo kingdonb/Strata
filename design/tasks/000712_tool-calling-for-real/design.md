@@ -35,7 +35,7 @@ separate **by design**:
   L618) is the light path: it opts into the **engine's** MCP loop with `extra:{strata_mcp:useTools===true}`
   (L623). Two tool stories, deliberately: Harness plugins (shell/files/web/goals/…) for agent chats; the
   engine's MCP hub (`mcp_servers` config → `/mcp` → `strata_mcp`) for plain chats.
-- **(b) No fork-specific edit unwired it.** FORK.md's divergence list (27 files) contains nothing under
+- **(b) No fork-specific edit unwired it — proven by git archaeology (2026-10-25).** The only fork-local commit touching the three wiring files (`20a55633`, the v0.2.2 host sync) changes none of the wiring: the `strata_mcp:useTools===true` opt-in and `native-tool` forwarding appear only as unchanged context; it appends an `inferenceLine` helper, plainifies one error message, adds a `tps` field, and its only `strata_mcp` hits are comment/string mentions of the unrelated `tools/strata_mcp.py` installer tool (why it fires `git log -S`). `ComposerControls.tsx` has no kingdonb-authored commit at all. Introduction hashes: `0b3299a0` (apps/host wiring), `4c623f1d` (serve MCP, "Tools from MCP servers in the web app's chat"). FORK.md's divergence list (27 files) contains nothing under
   `apps/host/` (14 `metal/`, 7 docs, 4 `tools/qwen35`, gguf_reader, a bench result, `.gitignore`); the host
   app was ported from upstream v0.2.2 (2026-10-23 sync). The M2 finding's "no tools array" is the plain
   route's designed behavior — it forwards only the opt-in; the schemas come from the engine's own hub
