@@ -12,18 +12,19 @@ Repo: `Strata` (`apps/host`). Baseline: main @ e6f8eb6b, `npm ci` in `apps/host`
       replies `{ message }`, 400 `{ error: message }` on failure; keep the pinned calls within the test's 900-char
       window; match the file's compact one-line style)
 - [x] Red 1 — verify `tests/oversize.test.mjs` passes fully (all 6 tests, not just the route one) — 6/6 pass
-- [~] Red 2 — wire `engineProgress: instanceId => engineProgressMark(native.readyInstances().find(i => i.id === instanceId))`
+- [x] Red 2 — wire `engineProgress: instanceId => engineProgressMark(native.readyInstances().find(i => i.id === instanceId))`
       into the `createAgentBridge` call in `index.mjs` (import `engineProgressMark` from `./agent/engine-progress.mjs`)
-- [ ] Red 2 — verify `tests/engine-progress.test.mjs` passes (both tests)
-- [ ] Red 3 — restore the fork's version assertion in `tests/qa1-storage.test.mjs` (`0.2.0-beta` + comment) and
+- [x] Red 2 — verify `tests/engine-progress.test.mjs` passes (both tests) — 2/2 pass
+- [x] Red 3 — restore the fork's version assertion in `tests/qa1-storage.test.mjs` (`0.2.0-beta` + comment) and
       extend it: cargo === desktop pkg === host pkg (`../package.json`), and `tauri.conf.json` has no overriding
       `version` key (or equals cargo)
-- [ ] Red 3 — verify `tests/qa1-storage.test.mjs` passes fully (all 6 tests)
-- [ ] Red 4 — fix `killTree` in `apps/host/server/timeskip.mjs` for POSIX (negative-pid group SIGTERM, ESRCH-safe),
+- [x] Red 3 — verify `tests/qa1-storage.test.mjs` passes fully (all 6 tests) — 6/6 pass
+- [x] Red 4 — fix `killTree` in `apps/host/server/timeskip.mjs` for POSIX (negative-pid group SIGTERM, ESRCH-safe),
       spawn both CLI invocations (`runCli`, `startDetached`) with `detached: true`, and route the runCli
       timeout/abort and startup-timeout kills through `killTree`; leave the Windows `taskkill /T` branch untouched
-- [ ] Red 4 — verify `tests/timeskip-real.test.mjs` passes fully on Linux (7 tests, including the Stop test)
-- [ ] Full-suite validation: `npm test` → 0 fails; run it twice more to shake the two known contention flakes
+- [x] Red 4 — verify `tests/timeskip-real.test.mjs` passes fully on Linux (7 tests, including the Stop test) —
+      7/7 pass; the Stop test now ends in ~105ms (was ~6s: the alive-poll loop waited out the surviving grandchild)
+- [~] Full-suite validation: `npm test` → 0 fails; run it twice more to shake the two known contention flakes
       (model-folder:101 NaN race, host-lifecycle:67 parent-kill timing) — if a flake fires, confirm it passes in
       isolation and record the run in the PR, do not chase it here
 - [ ] Regression sanity: `npm run typecheck` in `apps/host` (server `.mjs` changes shouldn't touch TS, but the
