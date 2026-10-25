@@ -20,7 +20,9 @@
       saved diagnostics + screenshots).
 - [ ] Write and push `docs/M2_UI_SESSION_3_RESULTS.md` (gates' outcomes, per-lever verdicts with glance
       numbers, UI notes, findings, the parked wishes) in the second `[Docs]` PR, naming the saved
-      diagnostics/screenshots as evidence.
+      diagnostics/screenshots as evidence. (Branch `feature/000697-guided-m2-session-3-results`
+      **approved** 2026-10-23 and staged locally at the PR #17 merge of `main` — pushed only when the
+      session's results exist, so the PR opens with content.)
 - [ ] Cross-link the results record from `docs/QWEN36_METAL_ROADMAP.md` (one pointer line per named
       ticket) — only if the owner approves it in review.
 - [ ] Out-of-scope check on everything written: no benchmark claims, no scoreboard edits, no default flips,
