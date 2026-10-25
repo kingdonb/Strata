@@ -125,6 +125,16 @@ same class CI already tolerates elsewhere. This is the only option that protects
 read docs. Fallback if the owner declines a third workflow: `scripts/host_suite_parity.sh` (the
 `ci_matrix_parity.sh` pattern) documented in FORK.md. Record the adopted decision in FORK.md notes.
 
+## Merge note (2026-10-25, post-approval)
+
+PR #31 (task 000712) merged into main while this PR was open. Base merged into the branch (`40ac3a10`):
+the only conflict was `docs/FORK.md`'s notes list (both sides appended after note 6 — union resolution, all
+notes kept, main's two renumbered 10–11); `apps/host/server/index.mjs` auto-merged cleanly (the two changes
+occupy disjoint regions). Re-validated on the merged tree: `node --check` clean on both server files, full
+suite **1085 tests / 981 pass / 0 fail / 104 skipped** (000712's nine new tests included), and
+`npm run typecheck` is now clean on the branch (000712's `26e0c751` fix came in with the merge — the
+"pre-existing typecheck red" note in the PR body is resolved by this merge).
+
 ## Implementation notes (2026-10-25, implementation phase)
 
 - **Order that worked:** baseline reproduce → Red 1 (route) → Red 2 (wiring) → Red 3 (test restore) → Red 4
