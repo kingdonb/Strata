@@ -1,5 +1,9 @@
 # Implementation Tasks: Real Tool Calling in the Chat Path
 
+Docs and survey:
+
+- [x] Record the CoS survey correction in design.md (agent/ already in fork — no upstream sync of agent/; upstream `ed4b4db4` "guide set for 0.2.5" = next sync's known surface; CoS hypotheses (a)/(b) resolved with dispatch + divergence-list evidence)
+
 Phase 1 — truthful inventory:
 
 - [ ] Retire the hardcoded line in `apps/host/src/app/ContextPanel.tsx` (L44) and replace it with state-aware copy driven by `metrics.mcp` (inventory) + chat preferences (tools on/off, policy): no servers configured / tools off / Auto / Ask — per design D5; demo chats keep the "examples" wording; all strings through `tr()`

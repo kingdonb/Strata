@@ -2,6 +2,13 @@
 
 ## Upstream survey (FORK.md standing rule — recorded first)
 
+- **CoS verification correction (2026-10-25):** the three upstream agent commits (a71fd347, 7d555815,
+  034f2fde) are **already in the fork's main** — verified HTTP 200 on kingdonb/Strata for all three SHAs.
+  `apps/host/server/agent/` is present with the full set (agent-bridge, gateway-client, tools-catalog,
+  tools-settings, custom-tools-mcp.mjs, custom-command-run.mjs, profile, preset, plugins). **Do NOT plan an
+  upstream sync of agent/** — the architecture is present. Align-and-wire, don't re-sync what is already here.
+- **Next sync's known surface:** upstream's newest agent-path commit is `ed4b4db4` (2026-10-25,
+  "guide set for 0.2.5") — upstream is at 0.2.5 work.
 - The `strata_mcp` opt-in contract, `GET /mcp` status, `McpHub.template_tools()`/`openai_tools()`, and
   `run_with_mcp` (server-side execution) are **upstream's** serve implementation — documented in
   `docs/DETAILS.md` §"Tools from MCP servers" and present in the fork's v0.2.2-era serve.
@@ -14,6 +21,31 @@
 
 Verdict: align on upstream's contract; the only fork additions are two additive endpoints (D2), recorded in
 FORK.md as a candidate upstream PR.
+
+## Where the plain chat route loses the tools (evidence, CoS hypotheses resolved)
+
+The route does not lose tools through a fork edit — the wiring is as upstream built it. The two stories are
+separate **by design**:
+
+- **(a) Agent route = separate path on purpose.** `apps/host/server/index.mjs` dispatches an agent turn only
+  when the chat asks for one: the Harness path (`runAgentTurn` → agent-bridge, tools-catalog plugins,
+  strata-gate approval) is gated on `body.agent !== false && body.tools !== false` plus an agent-capability
+  check (index.mjs L1927-1944), and the store's own comment says: *"A chat set to plain talk
+  (preferences.agent === false) never runs a tool: the host answers it directly."* The plain chat (`runTurn`,
+  L618) is the light path: it opts into the **engine's** MCP loop with `extra:{strata_mcp:useTools===true}`
+  (L623). Two tool stories, deliberately: Harness plugins (shell/files/web/goals/…) for agent chats; the
+  engine's MCP hub (`mcp_servers` config → `/mcp` → `strata_mcp`) for plain chats.
+- **(b) No fork-specific edit unwired it.** FORK.md's divergence list (27 files) contains nothing under
+  `apps/host/` (14 `metal/`, 7 docs, 4 `tools/qwen35`, gguf_reader, a bench result, `.gitignore`); the host
+  app was ported from upstream v0.2.2 (2026-10-23 sync). The M2 finding's "no tools array" is the plain
+  route's designed behavior — it forwards only the opt-in; the schemas come from the engine's own hub
+  (`svc.mcp.template_tools()` merged server-side). The model reports no tools exactly when no MCP servers are
+  configured on the engine (`svc.mcp is None`) — while the panel copy wrongly claims "not connected in this
+  build".
+
+So Phase 1 = **connect the existing pieces** (engine-configured `mcp_servers` → `/mcp` poll → Tools toggle →
+`strata_mcp` opt-in → `native-tool` frames — every piece already exists) and make the UI tell the truth about
+each state. Phase 2 unchanged: Ask mode adds the standard tools contract plus the two additive endpoints.
 
 ## What already exists (discovery map, HEAD @ 051f4f11)
 
