@@ -19,6 +19,9 @@ deliverable.
       `unverifiable-from-archives`; no cause attributed (`design.md` §7)
 - [x] The next sitting's S0/S2/S5 capture list that closes the open axes (`design.md` §8)
 - [x] Record-fidelity discrepancies in the archive listed for the next RESULTS fill (`design.md` §9)
+- [x] Reviewer rulings incorporated into the record — four open questions answered, none of them
+      adding in-ticket work (no RESULTS.md edit, no ANALYSIS.md now, no Strata-repo change;
+      `design.md` §11, `requirements.md` Open Questions)
 
 ## Not this ticket
 

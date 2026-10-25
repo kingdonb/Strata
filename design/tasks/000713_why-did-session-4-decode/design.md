@@ -244,3 +244,31 @@ At **S5** (the archive):
   validation are different seats with different flags).
 - **Session #4's three gates span two models** (q36 bench at S2; q3.8-q2_0 serving at S3/S4) —
   any rate comparison must first check which model a number belongs to.
+
+## 11. Reviewer rulings at design approval (2026-10-25) and disposition
+
+The spec review approved the analysis and ruled on the four open questions. Disposition of each
+within this card:
+
+1. **Swap-before (non-blocking).** If the sitting's S0 paste exists in the task chat, attach it;
+   otherwise the label stays as-is. Disposition: the archive-side analysis in §4 already carries
+   the `unverifiable-from-archives` label; the owner-side paste is not reachable from the sandbox,
+   so the label stands. Nothing further in this card.
+2. **Session #3 raw-log backfill (recommended when the operator is back).** Owner-side file, the
+   single largest close for the position/lever axes. Disposition: out of this card (owner-side
+   asset); recorded in `requirements.md` and in §8's spirit as the top follow-up.
+3. **RESULTS.md S3 temperature correction — at the next touch of that file, NOT in this ticket.**
+   The reviewer endorsed the out-of-scope rule explicitly. Disposition: no edit made to the Strata
+   repo in this card; §9's discrepancy entry is the pointer the next RESULTS fill will follow.
+4. **A docs-only `ANALYSIS.md` beside the session archive — a follow-up AFTER this card completes.**
+   Owner-visible, no urgency. Disposition: deliberately not created in this card; if the owner
+   wants it, it is a separate docs-only change carrying §2–§9 of this record.
+
+The reviewer also endorsed the headline finding (depth's verified ~1.8× step-time growth covering
+the whole 9.8–13.3 spread; the swap-pressure suspect bounded out for the decode window by the
+wall-per-token ≈ GPU-step-time arithmetic) and flagged the next-sitting S0 capture list (§8) as
+the actionable output — it rides into the next session's runbook fill, not into this card.
+
+**Implementation note (branch state):** the card is analysis-only; the Strata feature branch
+`feature/000713-bound-the-session-4` carries no commits beyond `main` and none are needed — no
+code PR accompanies this card, by design and per the reviewer's rulings.

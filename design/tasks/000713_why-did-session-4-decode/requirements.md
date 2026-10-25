@@ -45,18 +45,28 @@ variables.
 - Any M2 sitting, benchmark, or measurement.
 - Attributing a cause to the delta.
 
-## Open Questions
+## Open Questions — answered at design review (2026-10-25)
+
+The four questions below were asked at spec-writing time; the reviewer's rulings are recorded
+against each. No further input is needed for this card.
 
 1. **Swap-before.** The runbook's S0 asks for `sysctl vm.swapusage`, but the archived RESULTS S0
    row does not carry it. Does the owner's S0 paste in the task chat still exist? Pasting that one
    line into this record would give the 22.4 GB reclaim figure its baseline and partially date the
    machine's settling.
+   **Ruling: non-blocking** — if the sitting's S0 paste exists in the task chat, attach it; else
+   leave labeled unverifiable (as `design.md` §4 does).
 2. **Session #3's raw engine log.** It is owner-side, awaiting archive (per
    `docs/m2-sessions/README.md`). Can it be backfilled? It would pin S6's decode position and the
    adopted config's env — the single largest close for the position/lever axes.
+   **Ruling: recommended when the operator is back** — owner-side file; a follow-up, not this card.
 3. **The S3 temperature min–max.** RESULTS.md records 44.4–52.0 °C; the archived telemetry samples
    span 48.5–50.0 °C. Did a second capture exist (screenshots in the task chat)? If not, the
    RESULTS row should be corrected to the archived range at the next touch of that file.
+   **Ruling: agreed — correct at the next touch of that file, NOT in this ticket** (the
+   out-of-scope rule holds).
 4. **Where the record lives.** Default per the ticket: findings stay in this card's docs. If the
    owner wants them beside the session archive too, a docs-only `ANALYSIS.md` could be added under
    `docs/m2-sessions/2026-10-25-session-4/` in a separate, explicitly docs-only change.
+   **Ruling: a separate docs-only `ANALYSIS.md` beside the session archive is recommended as a
+   follow-up AFTER this card completes** — owner-visible, no urgency, not in this ticket.
