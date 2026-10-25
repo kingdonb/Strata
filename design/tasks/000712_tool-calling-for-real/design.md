@@ -173,3 +173,43 @@ API key, returns the hub result. No `serving` entry (the engine already logs the
   ask *"What tools do you have?"* (AC1/AC2), then an echo/add request under Auto (AC9) and Ask (AC7/AC8).
 - **Regression:** `python -m pytest tests/terminal` unaffected (host-only change); the Auto path's requests
   byte-identical (AC6) checked in the extended `native-chat.test.mjs`.
+
+## Suite baseline: the host suite's pre-existing reds (evidence — what the PR reason points at)
+
+Method (2026-10-25): a pristine detached worktree of `origin/main` @ `e6f8eb6b` (today's tip, including PR
+#30, which merged **after** this task started), `npm ci`, then the six implicated test files run there; the
+same files re-run on this branch (the two timing-sensitive ones 3× each). Result on pristine main:
+**34 tests, 28 pass, 4 fail, 2 skip.** The four reds on main are identical on this branch — none caused by
+this PR:
+
+| Failing test (file:line) | Failure output on main | Why pre-existing |
+| --- | --- | --- |
+| `tests/oversize.test.mjs:56` — "the host serves it at /api/chat/oversize, from the chat's own folder and the loaded model" | `AssertionError: The expression evaluated to a falsy value: assert.ok(at > 0)` at `:59` — `index.indexOf("path === '/api/chat/oversize'")` finds nothing | `git show origin/main:apps/host/server/index.mjs \| grep -c "path === '/api/chat/oversize'"` → **0**: the route string does not exist on main (host-sync drift — the test came from a later host state than the fork's v0.2.2 port) |
+| `tests/engine-progress.test.mjs:20` — "the host wires it in and the local profile lifts the 300 s stream-idle timer" | `AssertionError: The input did not match the regular expression /engineProgress: instanceId => engineProgressMark\(/` at `:21` | same method — the wiring string's count on main is **0** |
+| `tests/qa1-storage.test.mjs:55` — "Cargo.toml, tauri.conf.json and the desktop package agree on the app version the host reports" | `AssertionError: Expected values to be strictly equal: + '0.2.0-beta' - '0.2.3'` at `:60` | the fork's deliberate version line (`docs/FORK.md` "Versioning (deliberate)") vs the desktop package; this PR touches none of the three files |
+| `tests/timeskip-real.test.mjs:98` — "Stop ends the job and everything it started, deletes the copies, leaves the person's files alone, and the run then reads as cancelled" | `AssertionError: the revision command (a grandchild of the job) was ended too — true !== false` at `:119` | time-skip machinery is untouched by this PR; fails identically on main |
+
+Two more reds appeared only inside full-suite runs and are **contention flakes, not baseline reds** — both
+pass in isolation on main **and** on this branch (re-run 3× each after the CoS challenge):
+
+- `tests/model-folder.test.mjs:101` — NaN !== 0 at `:127`: the helper is `readdirSync(folder).length * 1`
+  through a child process — under full-suite FS/process pressure the read can race to NaN.
+- `tests/host-lifecycle.test.mjs:67` — the `STRATA_EXIT_WITH_PARENT` parent-kill check: process-timing
+  sensitive under load; 4/4 pass in isolation on both trees.
+
+Merge ancestry (the CoS's question): `f4b2069a` is the merge of **PR #30** (`688e207f`, "record the verified
+GITHUB_TOKEN log-fetch in ENVIRONMENT.md" — `docs/ENVIRONMENT.md` only, +6/−2); `origin/main` moved on
+2026-10-25 after this task started. It touched **no type lines**. The `26e0c751` ride-along (`dflash2` /
+`drafting` type fields) fixed a gap that predates everything here: `NativeModels.tsx` has referenced those
+fields since the v0.2.2 host port while `src/lib/native.ts` never declared them — that is why typecheck was
+red before it, and it is not merge impact.
+
+CI note: PR #31's GitHub checks passed (2026-10-25) — the baselines above are the local suite's; the four
+reds are recorded as main-baseline facts with the worktree method, whatever a given environment selects to
+run.
+
+**Follow-up ticket (recommended, separate from this PR):** the four main reds — (1)+(2) look like
+v0.2.2→v0.2.3 host-sync drift (route + wiring present in the tests, absent in the fork's host); (3) needs a
+version-agreement decision (the fork's 0.2.0-beta line vs the desktop package); (4) is a real behavioral bug
+in time-skip's Stop (a grandchild is ended that the test says must survive). The table above is the ticket
+body.
