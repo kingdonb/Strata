@@ -3,7 +3,7 @@
 Repo: `Strata` (`apps/host`). Baseline: main @ e6f8eb6b, `npm ci` in `apps/host`, full suite = 1076 tests /
 968 pass / 4 fail / 104 skipped, with exactly the four reds diagnosed in `design.md`.
 
-- [ ] Reproduce the baseline: `cd apps/host && npm ci --no-audit --no-fund && npm test` — confirm exactly the 4
+- [~] Reproduce the baseline: `cd apps/host && npm ci --no-audit --no-fund && npm test` — confirm exactly the 4
       reds (oversize:56, engine-progress:20, qa1-storage:55, timeskip-real:98) before touching anything
 - [ ] Red 1 — add the `POST /api/chat/oversize` route to `apps/host/server/index.mjs` (import `prepareOversized`;
       handler calls `native.resolveInstance(body.nativeModelId)` and `chatRoot(String(body.sessionId ...))` early,
