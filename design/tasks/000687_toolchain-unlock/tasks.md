@@ -6,9 +6,9 @@ no launch-path changes.
 
 ## Workstream 1 — docs/ENVIRONMENT.md
 
-- [~] Write `docs/ENVIRONMENT.md`: one section per environment fact (the US1 list), each entry with what / how to check / status (`verified` + date, or `reported`) / source
-- [ ] Run the checks it documents in the sandbox first (pip bootstrap, node version, GitHub reachability, the `moe_sim.cpp` build line) so the `verified` statuses are earned, not claimed
-- [ ] Chase Open Question 1 (the `SQLX_OFFLINE` / `wit-bindgen` owning repo); confirm and flip those two entries to `verified`, or keep them `reported` with the pointer to the ticket record
+- [x] Write `docs/ENVIRONMENT.md`: one section per environment fact (the US1 list), each entry with what / how to check / status (`verified` + date, or `reported`) / source
+- [x] Run the checks it documents in the sandbox first (pip bootstrap, node version, GitHub reachability, the `moe_sim.cpp` build line) so the `verified` statuses are earned, not claimed
+- [x] Chase Open Question 1 (the `SQLX_OFFLINE` / `wit-bindgen` owning repo); confirmed as far as this sandbox reaches — neither fact exists in the Strata or mecris trees, so both entries stay `reported` with the charter as source (see requirements.md Open Question 1)
 - [ ] Add the one-line pointer to `docs/ENVIRONMENT.md` in `AGENTS.md`'s "Working on the code" list
 - [ ] Operator review of `docs/ENVIRONMENT.md`
 
