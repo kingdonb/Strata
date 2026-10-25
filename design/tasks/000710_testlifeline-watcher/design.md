@@ -124,3 +124,9 @@ tests are unaffected either way because the suite's `alive()` reads `/proc` and 
   (approval pending at proposal `prp_01m5szbnsdwctdfj46qe7zkrr6`); task 9 (upstream report to
   `Niko1221/Strata`) stays the operator call per requirements.md Open Question 1 — reviewer echoed
   RECOMMENDED YES but scoped it out of this diff.
+- Outcome: PR #25 approved and merged as `73f652a2` into `main` (local `main` fast-forwarded to
+  `b0eb8d21`, which carries it plus the unrelated PR #26 docs/scripts merge). CI fully closed: main's
+  pre-fix run #23 (`0a3027a6`) failure → branch push run #40213357802 success → PR pull_request run
+  green (user-confirmed) → **post-merge main run #40218636100 success** — "Minimal serving runtime" is
+  green on main again with the identical tree (`2588b0a1`) that passed on both PR events. The upstream
+  item resolved to skip (no owner approval within this task; evidence kept for a future decision).
