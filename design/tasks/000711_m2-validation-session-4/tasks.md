@@ -15,6 +15,10 @@
   `serve.test_server.MacTelemetry` 5/5 (`test_thermal_reading_apple_silicon`), the fix-in-tree static
   check — each labeled as wiring evidence, not the hardware gate. (Done: `gates/pregate-*.txt`.)
 - [x] Add the session #4 row to the archive index (`docs/m2-sessions/README.md`). (Done.)
+- [x] CoS review approved the plan as written (2026-10-25), with one addition: the H2 results row records
+  the capture method (screenshot / tmux capture-pane) so the rendering artifact is traceable to how it was
+  taken. (Done: the method-recording paste folded into RUNBOOK.md S3; the field added to both results
+  tables; the artifact checklist names the capture-method line.)
 - [ ] The sitting (owner + gemini/agy, the card's hardware steps): run S0–S5 on the M2, paste the results
   into the task chat; the agent interprets and fills `RESULTS.md` on this branch as the artifacts land.
 - [ ] Land the sitting's artifacts (engine log, gate outputs, telemetry lines, the filled `RESULTS.md`)
