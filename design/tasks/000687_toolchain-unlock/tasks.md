@@ -14,10 +14,10 @@ no launch-path changes.
 
 ## Workstream 2 — scripts/sandbox_setup.sh
 
-- [ ] Write `scripts/sandbox_setup.sh` with the probe pipeline: python ≥ 3.10 → venv (`--without-pip` + `get-pip.py` when pip is absent) → `requirements.txt` → optional `--build-requirements` (`requirements-build.txt`) → node/npm vs `apps/host/package.json` engines (≥ 24.12.0) → `SQLX_OFFLINE` state → GitHub reachability → `g++` for the sim
-- [ ] Print the capabilities report (probe | result | required? | status) and where the venv/scratch live; exit 0 only when required probes pass
-- [ ] Keep everything under the project dir (`.scratch/` cleaned, venv persisted); confirm `.gitignore` covers the venv, add one line if not
-- [ ] Validate: run on a fresh sandbox (no venv) → clean run + report; re-run on the prepared checkout → idempotent; a probe deliberately absent → non-zero naming it
+- [x] Write `scripts/sandbox_setup.sh` with the probe pipeline: python ≥ 3.10 → venv (`--without-pip` + `get-pip.py` when pip is absent) → `requirements.txt` → optional `--build-requirements` (`requirements-build.txt`) → node/npm vs `apps/host/package.json` engines (≥ 24.12.0) → `SQLX_OFFLINE` state → GitHub reachability → `g++` for the sim
+- [x] Print the capabilities report (probe | result | required? | status) and where the venv/scratch live; exit 0 only when required probes pass
+- [x] Keep everything under the project dir (`.scratch/` cleaned, venv persisted); `.gitignore` gained the `.scratch/` line
+- [x] Validate: fresh sandbox run → clean + report (exit 0); re-run → `exists (reused)` (exit 0); `--build-requirements` installs cmake/ninja; `--venv /proc/nope/venv` → exit 1 naming `venv requirements.txt` (exposed and fixed a required-gap accounting bug on the way: a failed venv creation previously left the exit code at 0)
 
 ## Workstream 3 — scripts/ci_matrix_parity.sh
 
