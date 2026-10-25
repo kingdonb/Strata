@@ -42,4 +42,18 @@ Validation and playtest:
 
 ## Remaining hands-on step
 
-- The M2 end-to-end playtest (AC10) is Kingdon's role by design: configure `serve/mcp_fake_server.py` in the model's `mcp_servers`, load, ask "What tools do you have?", then echo/add under Auto and Ask. Everything automatable was automated (serve 32/32; host feature tests 8/8; typecheck clean).
+- The M2 end-to-end playtest (AC10) is Kingdon's role by design. Everything automatable was automated (serve 32/32; host feature tests 9/9 including the behavioral continuation test; typecheck clean). Recipe for whoever runs it:
+
+1. **Configure the mock tools.** In the model's run config (`strata-<model>.json` in the Strata data folder — the app also edits it under Settings → native model settings), add:
+   ```json
+   "mcp_servers": {
+     "fake": {"command": "<python>", "args": ["<repo>/serve/mcp_fake_server.py"]}
+   },
+   "mcp": {"timeout_s": 60, "max_result_chars": 20000, "max_rounds": 8}
+   ```
+   (`<python>` = the Strata venv's python; `<repo>` = the checkout.) Restart the engine.
+2. **Check the inventory is wired:** `curl -s -H "Authorization: Bearer <key>" http://127.0.0.1:<port>/mcp` → each server `"status": "ready"`, tools echo/fail/sleep/big/die/add. The composer's Tools button now appears; the ContextPanel's Tool activity lists `Connected: fake (6).`
+3. **Phase 1 (truthful inventory):** with Tools OFF, ask *"What tools do you have?"* — the model must answer it has none (AC2). Toggle Tools on (pick **Ask first**), ask again — it must name the fake tools from its `# Tools` block (AC1).
+4. **Phase 2, Ask mode (AC7/AC8):** ask *"Use your echo tool to say: playtest-ok"* — a proposal card appears (`fake__echo`, args visible), nothing runs; **Deny** → the model acknowledges the denial; re-ask → **Approve** → the card shows the tool's text and the model answers with it.
+5. **Phase 2, Auto mode (AC9):** re-enable tools with the primary button (Bypass), same ask — the call runs automatically and the connected-tool card shows start → call → result without a prompt.
+6. Record the run (both policies) in the task notes; any divergence comes back to this task, not a hotfix PR.
