@@ -103,3 +103,24 @@ tests are unaffected either way because the suite's `alive()` reads `/proc` and 
 - Fork convention (docs/FORK.md, owner decision 2026-10-25): small bugfixes ride inline with their story;
   each concern gets its own commit; PR titles must start with an area tag — serve/ changes use
   `[Engine]` (matches upstream practice).
+
+## Implementation notes (added during implementation)
+
+- Commit conventions, as enforced here: both `helix-specs` and `Strata` reject non-conventional subjects
+  via the commit-msg hook (`fix(serve): …` accepted on the feature branch, commit `455c3276`); the
+  `[Engine]` area prefix belongs on the **PR title** (CONTRIBUTING.md's title-area check), not the commit
+  subject — tasks.md was corrected accordingly.
+- Sandbox gotcha: `python3 -m venv` failed initially (`ensurepip` unavailable); fixed with
+  `sudo -n apt-get install -y python3.13-venv` (passwordless sudo works here). The venv lives at
+  `/tmp/strata-runtime-venv` (outside the repo); PyPI is reachable and `pip install -r requirements.txt`
+  succeeds with the pinned versions.
+- Measured validation on the feature branch (Python 3.13 local vs CI 3.11 — the code under test is
+  stdlib-only): red baseline watcher test FAIL (module 18.4 s) → after fix 6/6 OK ×3 (module 3.4 s);
+  full suite in the venv `Ran 930 tests in 302.123s / OK (skipped=14)` — test count matches the red
+  baseline exactly.
+- Diff scope verified with `git diff origin/main...HEAD --stat`: `serve/lifeline.py` only, +4/−4, both
+  token sites; `git merge-base --is-ancestor origin/main HEAD` confirms the branch is mergeable.
+- Remaining when implementation ended: task 8's CI-green confirmation lands when the proposed PR runs
+  (approval pending at proposal `prp_01m5szbnsdwctdfj46qe7zkrr6`); task 9 (upstream report to
+  `Niko1221/Strata`) stays the operator call per requirements.md Open Question 1 — reviewer echoed
+  RECOMMENDED YES but scoped it out of this diff.
