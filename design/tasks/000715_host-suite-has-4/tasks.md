@@ -42,6 +42,6 @@ Repo: `Strata` (`apps/host`). Baseline: main @ e6f8eb6b, `npm ci` in `apps/host`
 - [x] Record the adopted structural decision (CI leg or script, with the reason) in FORK.md notes (FORK.md note 9)
 - [x] Update FORK.md upstream-sync ledger/notes if any sync note becomes stale due to these fixes (no ledger row
       changes — no new sync happened; notes 7-9 added instead)
-- [~] PR: title starts with `[GUI]` (CONTRIBUTING area check); body leads with problem + result, then approach,
+- [x] PR: title starts with `[GUI]` (CONTRIBUTING area check); body leads with problem + result, then approach,
       then validation (passed / failed / not run kept apart — Windows timeskip behavior recorded as not-run in
       this sandbox)
