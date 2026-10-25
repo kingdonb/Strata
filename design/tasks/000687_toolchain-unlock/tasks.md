@@ -27,10 +27,10 @@ no launch-path changes.
 
 ## Workstream 4 — scripts/upstream_survey.sh
 
-- [ ] Write `scripts/upstream_survey.sh <from> <to>` (`--no-fetch`, `--skip-list`, `--apply`, `--ledger`): the four-command survey per fork path area; release-notes delta surfaced
-- [ ] Generate `scripts/upstream_skip.txt` from `docs/FORK.md`'s skip-list table (paths + reasons); add the FORK.md pointer line to it
-- [ ] Implement `--apply` (merge-base revert / upstream-new delete; refuses on `main`) and `--ledger` (the FORK.md row: tag + sha, range, commit/file/± counts, merge-base, proposed slices); no merge/push anywhere
-- [ ] Validate: reproduce both ledger rows — `--ledger` for `3d1fb480..011c9e60` (404 commits, 590 files, +52,967/−2,271) and `011c9e60..7ddc17a3` (131 commits, 294 files, +14,913/−661)
+- [x] Write `scripts/upstream_survey.sh <from> <to>` (`--no-fetch`, `--skip-list`, `--apply`, `--ledger`): the four-command survey per fork path area; release-notes delta surfaced
+- [x] Generate `scripts/upstream_skip.txt` from `docs/FORK.md`'s skip-list table (paths + reasons); add the FORK.md pointer line to it — the standing list is active, per-sync amendments (e.g. v0.2.3.1's `serve/` skip) are commented out, because `serve/` was *taken* in v0.2.2 and *skipped* in v0.2.3.1: a static list across ranges would wrongly revert it
+- [x] Implement `--apply` (merge-base revert / upstream-new delete; refuses on `main`) and `--ledger` (the FORK.md row: tag + sha, range, commit/file/± counts, merge-base, proposed slices); no merge/push anywhere
+- [x] Validate: both ledger rows reproduced exactly — `--ledger` for `3d1fb480..011c9e60` (404 commits, 590 files, +52967/−2271) and `011c9e60..7ddc17a3` (131 commits, 294 files, +14913/−661); `--apply` on a throwaway branch with the `serve/` amendment active reverted 8 serve files to the merge-base (content compared byte-identical), declined 6 upstream-new files cleanly, refused staging (two apply-semantics bugs found and fixed on the way: `git checkout <sha> -- <path>` stages, and blind `rm`/`restore` mis-handled files the fork deliberately does not carry — the apply is now index-aware, worktree-only, and leaves absent upstream-new files alone)
 
 ## Workstream 5 — GitHub read token (owner action + docs)
 

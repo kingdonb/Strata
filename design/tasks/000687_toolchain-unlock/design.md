@@ -269,3 +269,18 @@ rewritten — the document is the deliverable (charter: "the owner decides; this
   `RUNNER_TEMP` paths; the parity script does the same via the absolute `$SCRATCH`.
 - **.gitignore took two lines, not one** (`.scratch/` and `.venv-parity/`) — the parity venv is
   deliberately kept on a red run for debugging, so it needs ignore coverage of its own.
+- **WS4's ledger anchor held exactly:** `--ledger` reproduces both recorded rows byte-for-byte on
+  the counts (404/590/+52967−2271; 131/294/+14913−661). Upstream has moved on since the last sync
+  (tags now fetched locally: v0.2.4 … v0.2.6) — the next sync's range starts at `7ddc17a3`.
+- **The skip list is not static across ranges:** `serve/` was *taken* in the v0.2.2 sync and
+  *skipped* in v0.2.3.1 — so `scripts/upstream_skip.txt` keeps the standing list active and per-sync
+  amendments commented out (uncomment or pass `--skip-file` per sync). A single static list would
+  have wrongly reverted serve/ on a v0.2.2-shaped range.
+- **Two `--apply` semantics bugs found by validation and fixed:** (1) `git checkout <sha> -- <path>`
+  stages the revert — the staged state then follows a branch switch (46 files came back to the
+  feature branch once; `git reset --hard` recovered; the script now uses `git restore --source`
+  worktree-only); (2) blind `rm`/`restore` mishandled upstream-new files a clean fork tree does not
+  carry (phantom "deleted" counts and untracked resurrections of files past skip decisions removed,
+  e.g. `docker/fetch-engines.py`, `strata_cli/bench_standard.py`) — the apply is now index-aware:
+  revert only files the fork tracks, drop only upstream-new leftovers that exist on disk, leave
+  absent files alone, and decline upstream deletions implicitly (fork keeps its copy).
