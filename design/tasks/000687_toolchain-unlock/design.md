@@ -284,3 +284,11 @@ rewritten — the document is the deliverable (charter: "the owner decides; this
   e.g. `docker/fetch-engines.py`, `strata_cli/bench_standard.py`) — the apply is now index-aware:
   revert only files the fork tracks, drop only upstream-new leftovers that exist on disk, leave
   absent files alone, and decline upstream deletions implicitly (fork keeps its copy).
+- **Upstream's release tags are annotated** — `git rev-parse --short <tag>` returns the tag
+  *object's* sha (`v0.2.3.1` → `9bc52164`), not the commit (`7ddc17a3`). The ledger peel
+  (`rev-parse --short "$TO^{commit}"`) was fixed after the first tag-form run produced a row with
+  tag-object shas; the counts never lied (rev-list/diff auto-peel), only the display did.
+- **The survey's default-fetch path validated** with tags as input (`fetched upstream --tags`),
+  and the produced row now matches FORK.md's recorded shape exactly:
+  `| 2026-10-25 | **v0.2.3.1** (\`7ddc17a3\`), range \`011c9e60..7ddc17a3\` (131 commits, 294
+  files, +14913/−661) | ... |`.
