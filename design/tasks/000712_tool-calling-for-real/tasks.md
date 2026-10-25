@@ -27,7 +27,7 @@ Validation and playtest:
 
 - [ ] Run the suites: `python -m pytest serve/test_mcp.py` (serve) and `npm test` in `apps/host` (host); `python -m pytest tests/terminal` to confirm no fallout
 - [x] End-to-end playtest (M2, Kingdon's role): **PASSED 2026-10-25** — with tools on, Qwen3.6-35B-A3B recognizes them, emits `tool_calls`, runs `fake__add`, correct answer via proposal approval AND auto-bypass. Recipe kept below for repeats.
-- [x] UX composition fix (Kingdon's guidance, AC11): Tools button = symmetric instant toggle (no dialog); the Mode selector governs the policy — Bypass → auto, Manual and Plan → ask (CoS amendment `f49d3797`: Plan maps to ask, not inert); `toolPolicy` preference retired; panel copy names the mode; tests updated; the shared-branch conflict with the parallel seat's `4f185711` resolved in favor of the guidance (see design.md D8)
+- [x] UX composition fix (Kingdon's guidance, AC11): Tools button = symmetric instant toggle (no dialog); the Mode selector governs the policy — Bypass → auto, Manual and Plan → ask (CoS amendment `f49d3797`: Plan maps to ask, not inert); `toolPolicy` preference retired; panel copy names the mode; tests updated; the shared-branch conflict with the parallel seat's `4f185711` resolved in favor of the guidance (see design.md D8) — CoS re-review round 2 (`2f8912c1`): the re-review had inspected the superseded `4f185711`; the tip's one real gap (the capability-disclosure sentence) now lives in the panel's tool section
 
 ## Implementation notes (as built)
 

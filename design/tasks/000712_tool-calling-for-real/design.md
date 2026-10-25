@@ -161,6 +161,13 @@ per-chat preference picks the path. `'auto'` keeps today's request byte-for-byte
   runs until the person approves — the cards render during a plan). The panel copy names the mode ('Calls
   ask first — Manual. …' / 'Calls run automatically — Bypass.'). AC10's receipts stay valid: the request
   shapes per posture are unchanged; only the mode→posture mapping moved.
+  **CoS re-review round 2 (2026-10-25, `2f8912c1`):** the re-review inspected the superseded `4f185711`
+  (its diff still shows the dialog + a keyboard toolPolicy sync); the branch tip had neither — no dialog
+  (the toggle is instant both ways; the only Dialog in ComposerControls is the unrelated URL one) and the
+  derivation was already bypass→auto / everything-else→ask with no stored policy to go stale. The one real
+  gap found: the dialog's capability disclosure ("Connected servers can act on the resources you
+  configured") had no home — it now lives in the ContextPanel's tool section, shown whenever servers are
+  connected. Suite at the tip: 976/1084, the four main-baseline reds only (no flakes this run).
 
 ### Tool-call streaming detail (Ask mode, R1)
 
