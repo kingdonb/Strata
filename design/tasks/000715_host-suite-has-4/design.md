@@ -150,6 +150,10 @@ read docs. Fallback if the owner declines a third workflow: `scripts/host_suite_
 - **CI leg:** `host-suite.yml` mirrors the house style (`actions/checkout@v7` + `persist-credentials: false`,
   `timeout-minutes: 20`, named job). `setup-node@v4` with `node-version: 24` meets the engines floor
   (`>=24.12.0`). The suite is engine/GPU-free and the runners ship python3, so the timeskip legs run there too.
+  **Verified live on PR #32 (2026-10-25):** the leg triggered on both push and pull_request events and passed
+  (~70s each) — ubuntu + Node 24 + `npm ci` + `npm test` is green on GitHub's runner, same 1076-test suite as
+  the sandbox; the two old matrix workflows correctly did NOT trigger (their path filters exclude
+  `apps/host/**` — the rot-gap this task closes).
 - **FORK.md records:** notes 7 (sync-clobber lesson + re-apply instruction), 8 (the two flakes with signatures
   and isolation evidence), 9 (CI-leg decision, dated, with the declined alternative and the one-file revert note).
 - **Unchanged on purpose:** the `runCli` timeout semantics (30 min, reported as timeout — unchanged), Windows
