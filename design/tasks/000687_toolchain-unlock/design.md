@@ -263,7 +263,10 @@ rewritten — the document is the deliverable (charter: "the owner decides; this
   open with a green workflow per its spec record; its branch is not on the intermediate server).
   Deterministic 3/3 in isolation, so not a local flake. The script is correct: red → failing
   command + test named, exit 1. Leg B validated green directly (the script stops at leg A's red by
-  design). Full-script green re-run is queued for after PR #25 merges and this branch rebases.
+  design). **Completed after the merges:** with PR #25 (`73f652a2`) and this PR (`b0eb8d21`) on
+  main, the script ran full-green on main — server suite 930 tests `OK (skipped=14)`, both legs
+  green, exit 0. The catch-then-green arc is the tool's proof: it found the bug class, and it
+  certifies the fix.
 - **Gotcha:** `tools/minimal_cli_smoke.py` and `tools/portable_monitor_smoke.py` require an
   **absolute** `--report` path (`--report must be an absolute new file`) — CI passes absolute
   `RUNNER_TEMP` paths; the parity script does the same via the absolute `$SCRATCH`.
