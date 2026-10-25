@@ -47,13 +47,13 @@ no launch-path changes.
 
 ## Workstream 7 — docs/M2_HARDWARE_UNLOCK_EVAL.md
 
-- [ ] Write the evaluation: the four options (always-on Apple node as a Helix server asset / compile-only microservice / macOS VM / status quo), each with costs, ops burden, license posture, the Helix mechanism that would carry it, artifact flow-back (WS5 token + WS6 archive), and the working-agreement implications
-- [ ] Anchor it in the week's evidence (three runbook sessions; 75–150 min wall clock, ~15 min owner hands-on; the sim pattern covering host-verifiable semantics) and end with the recommendation marked "the owner decides; this ticket only proposes"
-- [ ] Keep it infra-free: no endpoint, secret, or agreement change in this ticket
+- [x] Write the evaluation: the four options (always-on Apple node as a Helix server asset / compile-only microservice / macOS VM / status quo), each with costs, ops burden, license posture, the Helix mechanism that would carry it, artifact flow-back (WS5 token + WS6 archive), and the working-agreement implications
+- [x] Anchor it in the week's evidence (three runbook sessions; 75–150 min wall clock, ~15 min owner hands-on; the sim pattern covering host-verifiable semantics — `moe_sim` 55 checks OK on this sandbox) and end with the recommendation marked "the owner decides; this ticket only proposes" (recommendation: B now — reuses hardware, no agreement change; A when the next Metal-heavy phase justifies ~$400–600 of hardware — with the one-compile + one-gate PoC plan); the EULA/VM-GPU posture facts are labeled as verify-at-decision-time (no macOS here to verify them from)
+- [x] Keep it infra-free: no endpoint, secret, or agreement change in this ticket
 
 ## Final checks
 
-- [ ] Diff-scope audit: only `docs/` additions/edits (ENVIRONMENT.md, m2-sessions/, two runbook capture steps, FORK.md pointer, M2_HARDWARE_UNLOCK_EVAL.md), `scripts/` additions, one `AGENTS.md` line, at most one `.gitignore` line — nothing in engine/server/launch paths
-- [ ] Run the three validation passes from the charter (setup on fresh sandbox, parity both jobs + server suite, survey reproduces the two ledger rows) and record the outputs in the ticket
-- [ ] Every ENVIRONMENT.md entry carries its status + source; no entry states more than its evidence
+- [~] Diff-scope audit: only `docs/` additions/edits (ENVIRONMENT.md, m2-sessions/, two runbook capture steps, FORK.md pointer, M2_HARDWARE_UNLOCK_EVAL.md), `scripts/` additions, one `AGENTS.md` line, `.gitignore` additions (two lines: `.scratch/`, `.venv-parity/`) — nothing in engine/server/launch paths
+- [ ] Run the three validation passes from the charter (setup on fresh sandbox — done and recorded above; parity both jobs + server suite — done with the PR #25 caveat: the suite reds on exactly the known lifeline test pending PR #25's merge, re-run after rebase; survey reproduces the two ledger rows — done) and record the outputs in the ticket
+- [x] Every ENVIRONMENT.md entry carries its status + source; no entry states more than its evidence
 - [ ] Update this list as items complete; unresolved open questions stay listed in requirements.md
