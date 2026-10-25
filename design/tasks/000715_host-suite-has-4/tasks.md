@@ -3,14 +3,16 @@
 Repo: `Strata` (`apps/host`). Baseline: main @ e6f8eb6b, `npm ci` in `apps/host`, full suite = 1076 tests /
 968 pass / 4 fail / 104 skipped, with exactly the four reds diagnosed in `design.md`.
 
-- [~] Reproduce the baseline: `cd apps/host && npm ci --no-audit --no-fund && npm test` — confirm exactly the 4
+- [x] Reproduce the baseline: `cd apps/host && npm ci --no-audit --no-fund && npm test` — confirm exactly the 4
       reds (oversize:56, engine-progress:20, qa1-storage:55, timeskip-real:98) before touching anything
-- [ ] Red 1 — add the `POST /api/chat/oversize` route to `apps/host/server/index.mjs` (import `prepareOversized`;
+      (done 2026-10-25 on feature/000715 @ origin/main merge — 1076 tests / 968 pass / 4 fail / 104 skipped,
+      exactly the four)
+- [x] Red 1 — add the `POST /api/chat/oversize` route to `apps/host/server/index.mjs` (import `prepareOversized`;
       handler calls `native.resolveInstance(body.nativeModelId)` and `chatRoot(String(body.sessionId ...))` early,
       replies `{ message }`, 400 `{ error: message }` on failure; keep the pinned calls within the test's 900-char
       window; match the file's compact one-line style)
-- [ ] Red 1 — verify `tests/oversize.test.mjs` passes fully (all 6 tests, not just the route one)
-- [ ] Red 2 — wire `engineProgress: instanceId => engineProgressMark(native.readyInstances().find(i => i.id === instanceId))`
+- [x] Red 1 — verify `tests/oversize.test.mjs` passes fully (all 6 tests, not just the route one) — 6/6 pass
+- [~] Red 2 — wire `engineProgress: instanceId => engineProgressMark(native.readyInstances().find(i => i.id === instanceId))`
       into the `createAgentBridge` call in `index.mjs` (import `engineProgressMark` from `./agent/engine-progress.mjs`)
 - [ ] Red 2 — verify `tests/engine-progress.test.mjs` passes (both tests)
 - [ ] Red 3 — restore the fork's version assertion in `tests/qa1-storage.test.mjs` (`0.2.0-beta` + comment) and
