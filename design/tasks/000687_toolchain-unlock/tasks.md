@@ -1,0 +1,59 @@
+# Implementation Tasks: Toolchain Unlock — Provision the Dev Environment and Evaluate the M2 Unlock
+
+Branch: additive work on the fork's `main` — one PR or a small batch (the workstreams share one
+theme; batch delivery is welcome). No `metal/`, `src/`, `sycl/`, `include/`, `serve/` code changes;
+no launch-path changes.
+
+## Workstream 1 — docs/ENVIRONMENT.md
+
+- [ ] Write `docs/ENVIRONMENT.md`: one section per environment fact (the US1 list), each entry with what / how to check / status (`verified` + date, or `reported`) / source
+- [ ] Run the checks it documents in the sandbox first (pip bootstrap, node version, GitHub reachability, the `moe_sim.cpp` build line) so the `verified` statuses are earned, not claimed
+- [ ] Chase Open Question 1 (the `SQLX_OFFLINE` / `wit-bindgen` owning repo); confirm and flip those two entries to `verified`, or keep them `reported` with the pointer to the ticket record
+- [ ] Add the one-line pointer to `docs/ENVIRONMENT.md` in `AGENTS.md`'s "Working on the code" list
+- [ ] Operator review of `docs/ENVIRONMENT.md`
+
+## Workstream 2 — scripts/sandbox_setup.sh
+
+- [ ] Write `scripts/sandbox_setup.sh` with the probe pipeline: python ≥ 3.10 → venv (`--without-pip` + `get-pip.py` when pip is absent) → `requirements.txt` → optional `--build-requirements` (`requirements-build.txt`) → node/npm vs `apps/host/package.json` engines (≥ 24.12.0) → `SQLX_OFFLINE` state → GitHub reachability → `g++` for the sim
+- [ ] Print the capabilities report (probe | result | required? | status) and where the venv/scratch live; exit 0 only when required probes pass
+- [ ] Keep everything under the project dir (`.scratch/` cleaned, venv persisted); confirm `.gitignore` covers the venv, add one line if not
+- [ ] Validate: run on a fresh sandbox (no venv) → clean run + report; re-run on the prepared checkout → idempotent; a probe deliberately absent → non-zero naming it
+
+## Workstream 3 — scripts/ci_matrix_parity.sh
+
+- [ ] Write `scripts/ci_matrix_parity.sh` (`--full` optional): fresh requirements-only venv → Leg A (`tools/minimal_server_smoke.py --report` then `"$VENV/bin/python" -m unittest discover -s serve -p 'test_*.py'`) → Leg B (bare-interpreter `tools/minimal_cli_smoke.py --report`, then `packaging/monitor_bundle.py build` + `tools/portable_monitor_smoke.py --bundle … --report`); textual/pty legs behind `--full`
+- [ ] Print the summary (interpreter version, per-leg pass/fail, suite counts); clean the parity venv and bundle after the run; stop at the first red with the failing command echoed
+- [ ] Validate: green on a clean tree; a deliberately reverted `serve/` fix in a scratch branch turns Leg A red with the test named (the `test_lifeline` class proof); then restore
+
+## Workstream 4 — scripts/upstream_survey.sh
+
+- [ ] Write `scripts/upstream_survey.sh <from> <to>` (`--no-fetch`, `--skip-list`, `--apply`, `--ledger`): the four-command survey per fork path area; release-notes delta surfaced
+- [ ] Generate `scripts/upstream_skip.txt` from `docs/FORK.md`'s skip-list table (paths + reasons); add the FORK.md pointer line to it
+- [ ] Implement `--apply` (merge-base revert / upstream-new delete; refuses on `main`) and `--ledger` (the FORK.md row: tag + sha, range, commit/file/± counts, merge-base, proposed slices); no merge/push anywhere
+- [ ] Validate: reproduce both ledger rows — `--ledger` for `3d1fb480..011c9e60` (404 commits, 590 files, +52,967/−2,271) and `011c9e60..7ddc17a3` (131 commits, 294 files, +14,913/−661)
+
+## Workstream 5 — GitHub read token (owner action + docs)
+
+- [ ] Write the token recipe + the two-curl diagnostic path (jobs list → job log → paste into the ticket record) into `docs/ENVIRONMENT.md`'s WS5 entry (read-only scope stated; the Issues/PR extension stays Open Question 4)
+- [ ] Hand the recipe to the operator; the operator adds the fine-grained `GITHUB_TOKEN` (Actions: read; metadata) as a Helix project secret when ready
+- [ ] Once the secret exists: fetch one past failing run's log with the recipe and record that the path works (if the secret is not ready, this task stays open and nothing else blocks)
+
+## Workstream 6 — docs/m2-sessions/
+
+- [ ] Create `docs/m2-sessions/README.md` with the conventions (text only, gzip > ~256 KiB, no API keys, traceable to a runbook step) and the session index
+- [ ] Seed the index with rows for sessions #1–#3 linking the existing in-repo records (`bench/results/2026-10-18-m2-q36-prefill`, the runbooks' filled results tables, cards `000690`/`000697`); cite session #3's two fixes (empty-`STRATA_API_KEY` spawn bug, catalog filter omitting Q36) as the proof of value; raw backfill per Open Question 2
+- [ ] Create the first session dir per the layout (from the most recent session's retrievable artifacts, or as the prepared template for session #4)
+- [ ] Edit the two runbooks' capture steps (session-#3 S10, validation-session S8/S10) to target `docs/m2-sessions/<this-session>/…`
+
+## Workstream 7 — docs/M2_HARDWARE_UNLOCK_EVAL.md
+
+- [ ] Write the evaluation: the four options (always-on Apple node as a Helix server asset / compile-only microservice / macOS VM / status quo), each with costs, ops burden, license posture, the Helix mechanism that would carry it, artifact flow-back (WS5 token + WS6 archive), and the working-agreement implications
+- [ ] Anchor it in the week's evidence (three runbook sessions; 75–150 min wall clock, ~15 min owner hands-on; the sim pattern covering host-verifiable semantics) and end with the recommendation marked "the owner decides; this ticket only proposes"
+- [ ] Keep it infra-free: no endpoint, secret, or agreement change in this ticket
+
+## Final checks
+
+- [ ] Diff-scope audit: only `docs/` additions/edits (ENVIRONMENT.md, m2-sessions/, two runbook capture steps, FORK.md pointer, M2_HARDWARE_UNLOCK_EVAL.md), `scripts/` additions, one `AGENTS.md` line, at most one `.gitignore` line — nothing in engine/server/launch paths
+- [ ] Run the three validation passes from the charter (setup on fresh sandbox, parity both jobs + server suite, survey reproduces the two ledger rows) and record the outputs in the ticket
+- [ ] Every ENVIRONMENT.md entry carries its status + source; no entry states more than its evidence
+- [ ] Update this list as items complete; unresolved open questions stay listed in requirements.md
