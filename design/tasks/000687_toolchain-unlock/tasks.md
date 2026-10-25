@@ -43,7 +43,7 @@ no launch-path changes.
 - [x] Create `docs/m2-sessions/README.md` with the conventions (text only, gzip > ~256 KiB, no API keys, traceable to a runbook step) and the session index
 - [x] Seed the index with rows for sessions #1–#3 linking the existing in-repo records (`bench/results/2026-10-18-m2-q36-prefill/bench.json` verified present in-repo; the runbooks' filled results tables; cards `000685`/`000690`/`000697`); cite session #3's two fixes (empty-`STRATA_API_KEY` spawn bug, catalog filter omitting Q36) as the proof of value; raw backfill stays per Open Question 2 (default: pointers, not copies)
 - [x] First session dir — the prepared-template route was declined at implementation (the `_TEMPLATE` directory creation was canceled), so the README's conventions are the guide and session #4 creates its dir at capture time; the one raw artifact already in-repo (session #1's `bench.json`) is linked from the index instead of copied
-- [x] Edit the two runbooks' capture steps (session-#3 S10, validation-session S8) to target `docs/m2-sessions/<this-session>/…`
+- [x] Edit the two runbooks' capture steps (session-#3 S10, validation-session S8) to target `docs/m2-sessions/<this-session>/…` — CoS amendment landed on the PR branch: each step now runs `mkdir -p docs/m2-sessions/<this-session>/ &&` before its `cp` (the operator's first capture would have failed on the missing parent); the `<this-session>` placeholder form is kept. The amendment note rides the commit message on PR #26 (the PR body was set at proposal time and has no edit path from this environment) + this record
 
 ## Workstream 7 — docs/M2_HARDWARE_UNLOCK_EVAL.md
 

@@ -284,6 +284,14 @@ rewritten — the document is the deliverable (charter: "the owner decides; this
   e.g. `docker/fetch-engines.py`, `strata_cli/bench_standard.py`) — the apply is now index-aware:
   revert only files the fork tracks, drop only upstream-new leftovers that exist on disk, leave
   absent files alone, and decline upstream deletions implicitly (fork keeps its copy).
+- **CoS amendment (2026-10-25, on the open PR):** the two capture steps cp'd into
+  `docs/m2-sessions/<this-session>/` without creating the parent first — the operator's first
+  capture would have failed on a missing directory. Each step now runs `mkdir -p
+  docs/m2-sessions/<this-session>/` immediately before its `cp` (placeholder form kept). The PR
+  body cannot be edited from this environment (the body was set at proposal time; re-proposing is
+  forbidden by the update rule), so the Validation-section note rides the amendment commit's
+  message (`docs(m2): create the session dir before the capture cp (CoS amendment on PR #26)`)
+  and this record.
 - **Upstream's release tags are annotated** — `git rev-parse --short <tag>` returns the tag
   *object's* sha (`v0.2.3.1` → `9bc52164`), not the commit (`7ddc17a3`). The ledger peel
   (`rev-parse --short "$TO^{commit}"`) was fixed after the first tag-form run produced a row with
