@@ -34,9 +34,9 @@ no launch-path changes.
 
 ## Workstream 5 — GitHub read token (owner action + docs)
 
-- [ ] Write the token recipe + the two-curl diagnostic path (jobs list → job log → paste into the ticket record) into `docs/ENVIRONMENT.md`'s WS5 entry (read-only scope stated; the Issues/PR extension stays Open Question 4)
-- [ ] Hand the recipe to the operator; the operator adds the fine-grained `GITHUB_TOKEN` (Actions: read; metadata) as a Helix project secret when ready
-- [ ] Once the secret exists: fetch one past failing run's log with the recipe and record that the path works (if the secret is not ready, this task stays open and nothing else blocks)
+- [x] Write the token recipe + the two-curl diagnostic path (jobs list → job log → paste into the ticket record) into `docs/ENVIRONMENT.md`'s WS5 entry (read-only scope stated; the Issues/PR extension stays Open Question 4) — includes the concrete operator command (`helix secret create -n GITHUB_TOKEN -v … -p prj_01m4vp6ttsaertqw6zed8ew8vm`) and the container-creation injection caveat
+- [x] Hand the recipe to the operator — the `docs/ENVIRONMENT.md` section is the hand-off, and the reviewer flagged the operator to add the secret when ready
+- [ ] Once the secret exists: fetch one past failing run's log with the recipe and record that the path works (blocked on the operator adding the secret — nothing else blocks, per the reviewer's note; the anonymous-403 side of the recipe is already verified)
 
 ## Workstream 6 — docs/m2-sessions/
 
