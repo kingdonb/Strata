@@ -24,20 +24,24 @@ Repo: `Strata` (`apps/host`). Baseline: main @ e6f8eb6b, `npm ci` in `apps/host`
       timeout/abort and startup-timeout kills through `killTree`; leave the Windows `taskkill /T` branch untouched
 - [x] Red 4 — verify `tests/timeskip-real.test.mjs` passes fully on Linux (7 tests, including the Stop test) —
       7/7 pass; the Stop test now ends in ~105ms (was ~6s: the alive-poll loop waited out the surviving grandchild)
-- [~] Full-suite validation: `npm test` → 0 fails; run it twice more to shake the two known contention flakes
+- [x] Full-suite validation: `npm test` → 0 fails; run it twice more to shake the two known contention flakes
       (model-folder:101 NaN race, host-lifecycle:67 parent-kill timing) — if a flake fires, confirm it passes in
       isolation and record the run in the PR, do not chase it here
-- [ ] Regression sanity: `npm run typecheck` in `apps/host` (server `.mjs` changes shouldn't touch TS, but the
-      suite's esbuild-bundled src import path stays healthy)
-- [ ] Record the two contention flakes in `docs/FORK.md` "Notes for the next sync": file:line, failure signature,
-      isolation-pass evidence, "flakes, not baseline reds"
-- [ ] Record the qa1 fork-adjustment lesson in FORK.md notes: fork edits inside sync-path test files are clobbered
-      by the next sync — `qa1-storage`'s version assertion is one, re-apply on sync
-- [ ] Structural follow-on (owner call): add `.github/workflows/host-suite.yml` (paths `apps/host/**` + the
+      (3 runs, 2026-10-25: 1076 tests / 972 pass / 0 fail / 104 skipped each — no flake fired; 972 = 968 + the 4 fixed)
+- [x] Regression sanity: `npm run typecheck` in `apps/host` — 3 PRE-EXISTING errors on main, all the
+      dflash2/drafting type gap that task 000712's `26e0c751` (open PR branch) fixes; not duplicated here to
+      avoid conflicting with that PR. `node --check` passes on both edited server files
+- [x] Record the two contention flakes in `docs/FORK.md` "Notes for the next sync": file:line, failure signature,
+      isolation-pass evidence, "flakes, not baseline reds" (FORK.md note 8)
+- [x] Record the qa1 fork-adjustment lesson in FORK.md notes: fork edits inside sync-path test files are clobbered
+      by the next sync — `qa1-storage`'s version assertion is one, re-apply on sync (FORK.md note 7)
+- [x] Structural follow-on (owner call): add `.github/workflows/host-suite.yml` (paths `apps/host/**` + the
       workflow file; ubuntu-latest; setup-node 24; `npm ci` + `npm test`) — recommended. If declined at review,
       instead add `scripts/host_suite_parity.sh` (ci_matrix_parity.sh pattern) and document it in FORK.md
-- [ ] Record the adopted structural decision (CI leg or script, with the reason) in FORK.md notes
-- [ ] Update FORK.md upstream-sync ledger/notes if any sync note becomes stale due to these fixes
-- [ ] PR: title starts with `[GUI]` (CONTRIBUTING area check); body leads with problem + result, then approach,
+      (ADOPTED per the spec review — workflow added)
+- [x] Record the adopted structural decision (CI leg or script, with the reason) in FORK.md notes (FORK.md note 9)
+- [x] Update FORK.md upstream-sync ledger/notes if any sync note becomes stale due to these fixes (no ledger row
+      changes — no new sync happened; notes 7-9 added instead)
+- [~] PR: title starts with `[GUI]` (CONTRIBUTING area check); body leads with problem + result, then approach,
       then validation (passed / failed / not run kept apart — Windows timeskip behavior recorded as not-run in
       this sandbox)

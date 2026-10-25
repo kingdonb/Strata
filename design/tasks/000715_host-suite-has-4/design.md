@@ -125,6 +125,36 @@ same class CI already tolerates elsewhere. This is the only option that protects
 read docs. Fallback if the owner declines a third workflow: `scripts/host_suite_parity.sh` (the
 `ci_matrix_parity.sh` pattern) documented in FORK.md. Record the adopted decision in FORK.md notes.
 
+## Implementation notes (2026-10-25, implementation phase)
+
+- **Order that worked:** baseline reproduce → Red 1 (route) → Red 2 (wiring) → Red 3 (test restore) → Red 4
+  (killTree) → full suite ×3 → FORK.md records → CI leg. Each red verified in isolation before the next.
+- **The oversize route** landed after the `/api/chat/attachments` POST block (chat-related POST cluster),
+  using the file's existing helpers (`readBody`, `error`, `json` from `util.mjs` — all already imported).
+  Validation order inside the handler: mode check (400) → try { resolveInstance + prepareOversized →
+  `{ message }` } catch → 400. All three test-pinned calls sit within ~400 chars of the route match (window
+  is 900). Gotcha: avoid apostrophes in single-quoted strings in this file (`chat's` broke the literal on the
+  first attempt — caught by `node --check` before any test ran).
+- **The engineProgress wiring** is exactly two lines: the import and the option after `expertSampling` in the
+  `createAgentBridge` call. `native` is defined ~30 lines above the call and the callback is lazy, so no
+  ordering hazard. `readyInstances()` returns internal objects with `metrics` — verified against the
+  `localInstances` mapping which already reads `i.metrics?.engine?.max_context`.
+- **The Stop test's runtime dropped 6121ms → ~106ms** with the group-kill fix: it previously burned its
+  alive-poll budget (40 × 150ms) waiting for a grandchild that never died. The suite is faster overall.
+- **Full-suite validation:** 3 runs, each 1076 tests / 972 pass / 0 fail / 104 skipped. No flake fired
+  (they are intermittent; recorded as such, not chased).
+- **Typecheck caveat:** `npm run typecheck` fails on main with 3 pre-existing TS2339 errors
+  (`NativeModels.tsx` reading `dflash2`/`drafting` off untyped state) — that is task 000712's ride-along,
+  fixed in `26e0c751` on its open PR branch. Not duplicated here (would conflict with that PR). The 000712
+  design doc's claim that the gap was "fixed in 26e0c751" refers to that branch, not main.
+- **CI leg:** `host-suite.yml` mirrors the house style (`actions/checkout@v7` + `persist-credentials: false`,
+  `timeout-minutes: 20`, named job). `setup-node@v4` with `node-version: 24` meets the engines floor
+  (`>=24.12.0`). The suite is engine/GPU-free and the runners ship python3, so the timeskip legs run there too.
+- **FORK.md records:** notes 7 (sync-clobber lesson + re-apply instruction), 8 (the two flakes with signatures
+  and isolation evidence), 9 (CI-leg decision, dated, with the declined alternative and the one-file revert note).
+- **Unchanged on purpose:** the `runCli` timeout semantics (30 min, reported as timeout — unchanged), Windows
+  `taskkill /T` branch (byte-identical), and the two flaky test files (not touched).
+
 ## Learnings (for future agents on this codebase)
 
 - **Host-sync drift class:** the v0.2.3.1 sync took `apps/host/server/agent/*` modules and `apps/host/tests/*`
