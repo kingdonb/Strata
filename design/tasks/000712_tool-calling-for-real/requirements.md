@@ -57,6 +57,11 @@ Phase 2 — the execution loop:
   auto-run, `native-tool` frames rendered as connected-tool cards.
 - **AC10** — The loop round-trips in automated tests against the in-repo fake server (echo / add) and in the
   M2 end-to-end playtest: truthful inventory answer + a scripted echo or add call through the host UI.
+  **PASSED (Kingdon, M2, 2026-10-25):** with tools on, Qwen3.6-35B-A3B recognizes them, emits `tool_calls`,
+  runs `fake__add`, and finishes with the correct answer — via proposal approval AND via auto-bypass.
+- **AC11** — UX composition (Kingdon's guidance, before landing): the Tools button is a plain toggle
+  (on/off, no modal); the permission policy is governed by the existing upstream Mode selector — Manual →
+  ask, Bypass → auto, Plan → tools inert for the turn; the three-choice dialog is gone.
 
 ## Constraints
 

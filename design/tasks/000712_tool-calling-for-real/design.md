@@ -139,6 +139,15 @@ per-chat preference picks the path. `'auto'` keeps today's request byte-for-byte
   execution event (Auto).
 - **D7 — De-conflate naming.** "Skills" = instruction appends (unchanged). The composer button keeps the
   label "Tools"; panel copy never calls skills tools, nor tools skills.
+- **D8 — The Mode selector governs the tools policy (Kingdon's playtest UX feedback, 2026-10-25).** The
+  Tools button is a plain capability toggle (on/off, no dialog); the permission posture comes from the chat's
+  existing upstream Mode selector, which already means exactly this for the agent path: **Manual → ask** (the
+  model proposes each call; the chat approves), **Bypass → auto** (the engine runs it — the request is the
+  same `strata_mcp:true` upstream's enable produced), **Plan → inert** (the turn sends no tools at all —
+  matching upstream's "Plan refuses connected tools"). The separate `toolPolicy` stored preference is
+  retired; the host derives the posture from `mode` (an absent mode reads as `manual`, upstream's default).
+  Rationale: one permission vocabulary shared with the agent path, no modal, no forced mode switch at enable
+  time — upstream's bypass-forcing is replaced by the user's own Mode choice, live-switchable per turn.
 
 ### Tool-call streaming detail (Ask mode, R1)
 

@@ -26,7 +26,8 @@ Phase 2 — the execution loop:
 Validation and playtest:
 
 - [ ] Run the suites: `python -m pytest serve/test_mcp.py` (serve) and `npm test` in `apps/host` (host); `python -m pytest tests/terminal` to confirm no fallout
-- [ ] End-to-end playtest recipe (M2, Kingdon's role): configure `serve/mcp_fake_server.py` in the model's `mcp_servers`, load, ask "What tools do you have?" (AC1/AC2), then echo/add under Auto (AC9) and Ask (AC7/AC8) — record results in the task notes
+- [x] End-to-end playtest (M2, Kingdon's role): **PASSED 2026-10-25** — with tools on, Qwen3.6-35B-A3B recognizes them, emits `tool_calls`, runs `fake__add`, correct answer via proposal approval AND auto-bypass. Recipe kept below for repeats.
+- [~] UX composition fix (Kingdon's guidance, AC11): Tools button becomes a plain toggle (no dialog); the Mode selector governs the policy — Manual → ask, Bypass → auto, Plan → inert; `toolPolicy` preference retired; ContextPanel copy keyed off mode; tests updated
 
 ## Implementation notes (as built)
 
