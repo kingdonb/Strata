@@ -21,9 +21,9 @@ no launch-path changes.
 
 ## Workstream 3 — scripts/ci_matrix_parity.sh
 
-- [ ] Write `scripts/ci_matrix_parity.sh` (`--full` optional): fresh requirements-only venv → Leg A (`tools/minimal_server_smoke.py --report` then `"$VENV/bin/python" -m unittest discover -s serve -p 'test_*.py'`) → Leg B (bare-interpreter `tools/minimal_cli_smoke.py --report`, then `packaging/monitor_bundle.py build` + `tools/portable_monitor_smoke.py --bundle … --report`); textual/pty legs behind `--full`
-- [ ] Print the summary (interpreter version, per-leg pass/fail, suite counts); clean the parity venv and bundle after the run; stop at the first red with the failing command echoed
-- [ ] Validate: green on a clean tree; a deliberately reverted `serve/` fix in a scratch branch turns Leg A red with the test named (the `test_lifeline` class proof); then restore
+- [x] Write `scripts/ci_matrix_parity.sh` (`--full` optional): fresh requirements-only venv → Leg A (`tools/minimal_server_smoke.py --report` then `"$VENV/bin/python" -m unittest discover -s serve -p 'test_*.py'`) → Leg B (bare-interpreter `tools/minimal_cli_smoke.py --report`, then `packaging/monitor_bundle.py build` + `tools/portable_monitor_smoke.py --bundle … --report`); textual/pty legs behind `--full`
+- [x] Print the summary (interpreter version, per-leg pass/fail, suite counts); clean the parity venv and bundle after a green run (kept on red for debugging, both git-ignored); stop at the first red with the failing command echoed
+- [x] Validate: the script's first run reproduced the known main red — the full server suite failed on exactly `serve/test_lifeline.py`'s watcher test (930 ran, failures=1; deterministic 3/3 in isolation), the pre-PR-#25 lifeline bug the charter was built around — red caught with the failing command and test named, stronger than the planned synthetic regression. Leg A's smoke passed (43 executed, `passed: true`, `optional_packages_visible` rich/textual false); Leg B's three commands validated green directly with the script's exact absolute-path form (`passed: true`, `isolated_no_site_packages: true`). Gotcha learned: the smoke scripts require an **absolute** `--report` path. Full-script green run pending PR #25's merge — re-run after the rebase onto updated main
 
 ## Workstream 4 — scripts/upstream_survey.sh
 

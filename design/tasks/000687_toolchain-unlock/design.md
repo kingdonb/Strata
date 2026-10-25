@@ -243,3 +243,29 @@ rewritten — the document is the deliverable (charter: "the owner decides; this
 - `SQLX_OFFLINE` / `wit-bindgen` are environment facts from the week's session records that are not
   verifiable from the Strata or mecris trees — the ENVIRONMENT.md status convention exists so such
   entries are honestly labeled until their owning repo is confirmed.
+
+## Implementation notes (2026-10-25, during implementation)
+
+- **WS1 probes all ran green** (statuses in docs/ENVIRONMENT.md are earned): Python 3.13.7 no
+  pip/ensurepip → bootstrap produced pip 26.2.2; node v24.22.0/npm 11.19.1 ≥ the 24.12.0 floor;
+  api.github.com and raw.githubusercontent.com 200; anonymous job-log fetch 403 "Must have admin
+  rights to Repository." (run 40213677056, job 121230110062); `-S` find_spec lesson reproduced
+  (pip invisible under `-S`, visible without); `moe_sim` built and ran: `all stages OK (55 checks)`.
+- **The `/tmp` lesson got a counter-observation:** a probe on 2026-10-25 found `/tmp` persisting
+  across two terminal invocations in this sandbox. The entry stays `reported` with the rule intact
+  (scratch under the project dir costs nothing), and the probe result is recorded in the doc.
+- **Open Question 1 resolved as far as this sandbox reaches:** `sqlx` and `cargo install
+  wit-bindgen` exist nowhere in the Strata or mecris trees → both ENVIRONMENT.md entries stay
+  `reported` with the charter as source.
+- **WS3's first run caught the class it was built for, for real:** on this base (main tip
+  `0a3027a6`, the PR #24 merge) the requirements-only server suite fails on exactly
+  `serve/test_lifeline.py`'s watcher test — the pre-PR-#25 lifeline bug (PR #25, another ticket,
+  open with a green workflow per its spec record; its branch is not on the intermediate server).
+  Deterministic 3/3 in isolation, so not a local flake. The script is correct: red → failing
+  command + test named, exit 1. Leg B validated green directly (the script stops at leg A's red by
+  design). Full-script green re-run is queued for after PR #25 merges and this branch rebases.
+- **Gotcha:** `tools/minimal_cli_smoke.py` and `tools/portable_monitor_smoke.py` require an
+  **absolute** `--report` path (`--report must be an absolute new file`) — CI passes absolute
+  `RUNNER_TEMP` paths; the parity script does the same via the absolute `$SCRATCH`.
+- **.gitignore took two lines, not one** (`.scratch/` and `.venv-parity/`) — the parity venv is
+  deliberately kept on a red run for debugging, so it needs ignore coverage of its own.
