@@ -1,9 +1,9 @@
 # Implementation Tasks: Run Your Own Strata Fork (launch, update, signed releases)
 
-- [~] Write `docs/FORK_RUN.md` sections 1–2: audience paragraph, feed-source precedence table, trust table,
+- [x] Write `docs/FORK_RUN.md` sections 1–2: audience paragraph, feed-source precedence table, trust table,
       and the fork-today warning (bare `strata update` trusts upstream key `5d1bc23abbeffd0d`; use
       `--feed`/`STRATA_UPDATE_FEED` until the fork's keys land); model downloads are fork-agnostic note.
-- [ ] Write section 3 (Level 1 — run from your build): Metal engine build command, `packaging/package_engine.py`
+- [~] Write section 3 (Level 1 — run from your build): Metal engine build command, `packaging/package_engine.py`
       packaging into the components folder with `--backend metal --arch apple-gpu`, `--verify`,
       `python strata.py launch …` from a checkout, `--model-path`, `STRATA_NO_ACQUIRE`, `doctor`,
       local test feed via `packaging/make_local_feed.py` + `STRATA_UPDATE_TRUSTED_KEYS`, `components rollback`.
