@@ -12,3 +12,8 @@
 - [x] `agent/README.md`: document the Strata row and the gate table in the Tools section (plus the edge cases)
 - [x] Run `npm test` in `apps/host` (984 pass / 0 fail / 106 skipped) and `npm run typecheck` (clean); skipped suites are the ones that need a built Harness or a real browser
 - [ ] Manual QA with a live engine (user-assisted): toggle on, ask status/logs in Manual (no ask), confirm `strata_start` asks and works, confirm Plan refuses `strata_stop`; record results in the PR. **PR #33 open, CI passed, awaiting review/merge:** https://github.com/kingdonb/Strata/pull/33
+- [ ] **Second integration (owner request):** tools/strata_mcp.py guards — `own_port()` helper reading `STRATA_MCP_OWN_PORT` at call time; `strata_start` and a confirmed `strata_install` refuse; `strata_stop` skips/refuses the own port
+- [ ] **Second integration:** serve/mcp.py — `builtin_strata_server(root, port)`, `hub_from_config(..., defaults=None)` injection (lowest precedence, any explicit `strata` key suppresses, `mcp.builtin_strata: false` opt-out), `settings_from` accepts the boolean
+- [ ] **Second integration:** serve/server.py main() passes the default entry (root beside the config, port from the args)
+- [ ] **Second integration:** tests — tools/test_strata_mcp.py guard tests (with and without the env), serve/test_mcp.py injection tests (default present, own entry wins, disabled opt-out, builtin_strata false, None default skipped)
+- [ ] **Second integration:** docs — DETAILS.md "Tools from MCP servers" + MCP_SERVER.md cross-reference; run both suites; push (updates PR #33)

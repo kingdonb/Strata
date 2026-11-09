@@ -89,6 +89,48 @@ its generated profile — the browser (`mcp__browser__*`) and the person's own t
 - The app's own Download/Load flow remains the primary install/start path; the agent's tools are an
   additional way, gated as above.
 
+## Second integration: the engine's own chat (added after owner review)
+
+The owner wants BOTH harnesses served: keep the DSH host integration above, and also offer
+`tools/strata_mcp.py` **by default** in the Strata engine's own McpHub (`serve/mcp.py`), so the engine's
+web page (and any client that opts in with `strata_mcp: true`) can call the Strata tools without the
+person configuring `mcp_servers`.
+
+**User stories**
+
+6. As a person chatting on the engine's web page, I can ask "is Strata running, what is installed,
+   what do the logs say, how do I point another app at it?" and the model answers natively, with no
+   configuration.
+7. As a person, I am protected from the chat harming itself: the engine's chat cannot stop its own
+   model, start another one while it is loaded, or run an install under itself.
+
+**Acceptance criteria**
+
+- B1. A server started without `mcp_servers` offers the built-in `strata__*` tools to `strata_mcp: true`
+  requests (GET /mcp lists the server; the web Monitor card shows it).
+- B2. A person's own `"strata"` entry (any of `mcp_servers` / `mcpServers` / `--mcp-config`, even
+  `disabled: true`) suppresses the default — their entry or their opt-out stands.
+- B3. `"mcp": {"builtin_strata": false}` in the run config turns the default off.
+- B4. With the default active, `strata_stop`, `strata_start` and a confirmed `strata_install` answer a
+  plain refusal naming the port and the way out (stop/load/install from the app). Reads, logs,
+  benchmark and the plan-only install behave as always.
+- B5. A trimmed runtime install without `tools/strata_mcp.py` beside the config starts without the
+  default (one log line), exactly like a server that fails to start.
+- B6. The DSH integration is unchanged: its row sets no guard env, so the full tool set keeps working
+  there (it can manage a Strata that is not running).
+
+**Edge cases specific to this integration**
+
+- The engine's web chat auto-runs MCP tools (no per-call approval) — the guards + the install tool's
+  own plan-then-confirm dance are the mitigation; the page's Tools toggle turns MCP off per chat.
+- The guards ride one environment name (`STRATA_MCP_OWN_PORT`), read fresh at call time, so they are
+  unit-testable and cannot go stale inside a long-lived server.
+- A Terminal install that also runs the desktop app can briefly carry several `strata_mcp.py`
+  instances (host control client, DSH row, engine hub) — they share `.strata-mcp/` state; the job-file
+  guard keeps installs single. Documented, not code.
+- The token cost of the 8 tool schemas now also lands in engine chats that opt into MCP; the page's
+  Tools toggle is the per-chat off switch.
+
 ## Open Questions
 
 1. **Default state of the switch** when a Strata installation is found: ON (my recommendation — the

@@ -112,6 +112,35 @@ No changes to `tools/strata_mcp.py`, `serve/mcp.py`, the engine, or the desktop 
 - **apps/host/node_modules was not installed in the sandbox** — `npm install` first, then `npm test` works (984 pass / 0 fail / 106 skipped; the skips need a built Harness or a real browser). `STRATA_HARNESS_DIR` is not set here, so `tests/agent-strata-mcp.test.mjs` skips (by design) — the fake-server fixture (`tests/fixtures/strata-mcp-fake.mjs`) runs it wherever a built Harness exists.
 - Commits: `feat(host): wire the built-in Strata MCP tools into the agent harness` (18 files) on `feature/000819-add-strata-mcp-tools-to`; `origin/main` already an ancestor (mergeable verified).
 
+## Second integration: the engine's own McpHub (added after owner review)
+
+`serve/mcp.py`'s `McpHub` builds servers only from the config. The default entry is injected there:
+
+- `serve/mcp.py` gains `builtin_strata_server(root, port)`: `{command: sys.executable, args:
+  [<root>/tools/strata_mcp.py, --root <root>], cwd: <root>, env: {STRATA_MCP_OWN_PORT: <port>}}`, or
+  `None` when the script is not beside the config (a trimmed runtime: skip with the hub's ordinary
+  start log).
+- `hub_from_config(cfg, mcp_config_path=None, defaults=None)` injects `defaults["strata"]` under the
+  name `strata` at the LOWEST precedence, only when no raw block (`config mcp_servers`,
+  `config mcpServers`, the `--mcp-config` file) defines any `strata` key — an explicit entry wins, and
+  an explicit `disabled: true` is an opt-out, not an absence — and only when `settings_from(cfg)` did
+  not see `mcp.builtin_strata: false` (a new validated boolean there).
+- `serve/server.py` `main()` passes `defaults={"strata": builtin_strata_server(dirname(a.config),
+  a.port)}` at the existing `hub_from_config` call (port comes from the args; `--port 0` dev starts
+  simply carry no guard).
+- Guards in `tools/strata_mcp.py`, reading `STRATA_MCP_OWN_PORT` at call time (`own_port()`):
+  - `strata_start` refuses while an own port is set: a model is already running — this chat runs on
+    it; the app can run several models.
+  - `strata_install` refuses the confirmed launch while an own port is set (setup may replace the
+    engine files in use); the plan-only call stays a read.
+  - `strata_stop` never unloads the own port: skipped in the sweep (the summary says so), and an
+    explicit `port=<own>` is refused with the plain reason (stopping it would end this chat).
+  - The DSH row sets no such env, so its behavior is unchanged (B6).
+
+The host's direct-chat path picks the engine hub's tools up automatically: `/v1/mcp/tools` feeds the
+connected-tool list and `/v1/mcp/call` executes each approved call — so the desktop's non-agent chats
+gain the tools through the same default, behind the host's approval posture (D8).
+
 ## Learnings (for future agents)
 
 - The host already runs `tools/strata_mcp.py` twice-over in spirit: as the control client
