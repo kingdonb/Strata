@@ -112,37 +112,40 @@ No changes to `tools/strata_mcp.py`, `serve/mcp.py`, the engine, or the desktop 
 - **apps/host/node_modules was not installed in the sandbox** — `npm install` first, then `npm test` works (984 pass / 0 fail / 106 skipped; the skips need a built Harness or a real browser). `STRATA_HARNESS_DIR` is not set here, so `tests/agent-strata-mcp.test.mjs` skips (by design) — the fake-server fixture (`tests/fixtures/strata-mcp-fake.mjs`) runs it wherever a built Harness exists.
 - Commits: `feat(host): wire the built-in Strata MCP tools into the agent harness` (18 files) on `feature/000819-add-strata-mcp-tools-to`; `origin/main` already an ancestor (mergeable verified).
 
-## Second integration: the engine's own McpHub (added after owner review)
+## Second integration: the engine's own McpHub (owner-approved, CoS contracts applied)
 
-`serve/mcp.py`'s `McpHub` builds servers only from the config. The default entry is injected there:
+`serve/mcp.py`'s `McpHub` builds servers only from the config. The built-in row is registered there, ADDITIVE only
+(a CoS review removed an earlier design that guarded `tools/strata_mcp.py` with a `STRATA_MCP_OWN_PORT` env —
+the file stays byte-identical to the release):
 
-- `serve/mcp.py` gains `builtin_strata_server(root, port)`: `{command: sys.executable, args:
-  [<root>/tools/strata_mcp.py, --root <root>], cwd: <root>, env: {STRATA_MCP_OWN_PORT: <port>}}`, or
-  `None` when the script is not beside the config (a trimmed runtime: skip with the hub's ordinary
-  start log).
-- `hub_from_config(cfg, mcp_config_path=None, defaults=None)` injects `defaults["strata"]` under the
-  name `strata` at the LOWEST precedence, only when no raw block (`config mcp_servers`,
-  `config mcpServers`, the `--mcp-config` file) defines any `strata` key — an explicit entry wins, and
-  an explicit `disabled: true` is an opt-out, not an absence — and only when `settings_from(cfg)` did
-  not see `mcp.builtin_strata: false` (a new validated boolean there).
-- `serve/server.py` `main()` passes `defaults={"strata": builtin_strata_server(dirname(a.config),
-  a.port)}` at the existing `hub_from_config` call (port comes from the args; `--port 0` dev starts
-  simply carry no guard).
-- Guards in `tools/strata_mcp.py`, reading `STRATA_MCP_OWN_PORT` at call time (`own_port()`):
-  - `strata_start` refuses while an own port is set: a model is already running — this chat runs on
-    it; the app can run several models.
-  - `strata_install` refuses the confirmed launch while an own port is set (setup may replace the
-    engine files in use); the plan-only call stays a read.
-  - `strata_stop` never unloads the own port: skipped in the sweep (the summary says so), and an
-    explicit `port=<own>` is refused with the plain reason (stopping it would end this chat).
-  - The DSH row sets no such env, so its behavior is unchanged (B6).
+- `serve/mcp.py` gains `builtin_strata_server(root=None)`: `{command: sys.executable, args:
+  [<root>/tools/strata_mcp.py, --root <root>], cwd: <root>}` with `root` DEFAULTING to the folder `serve/` lives in
+  (contract 2: the serve process's own layout, no host plumbing), or `None` when the script is not there (a trimmed
+  runtime: the hub's ordinary start log says so, and the chat works without it).
+- `hub_from_config(cfg, mcp_config_path=None, defaults=None)` registers `defaults["strata"]` under the name
+  `strata` at the LOWEST precedence, only when no raw block (`config mcp_servers`, `config mcpServers`, the
+  `--mcp-config` file) defines any `strata` key — an explicit entry wins, and an explicit `disabled: true` is an
+  opt-out, not an absence — and only when `settings_from(cfg)` did not see `mcp.builtin_strata: false` (a new
+  validated boolean there).
+- `serve/server.py` `main()` passes `defaults={"strata": builtin_strata_server()}` when `not a.offline` (the strict-
+  offline check stays about the person's own servers) — that is the whole server.py change.
+- **No guards in the tools.** The state tools behave exactly as for any external client (contract 3's parity):
+  the direct chat's Manual/ask mode shows a card for every call; Bypass runs them server-side, and the
+  stop-your-own-engine and install-under-engine consequences are DOCUMENTED (DETAILS.md, MCP_SERVER.md, the agent
+  README) rather than refused — same wording as the harness edge-case table.
 
-The host's direct-chat path picks the engine hub's tools up automatically: `/v1/mcp/tools` feeds the
-connected-tool list and `/v1/mcp/call` executes each approved call — so the desktop's non-agent chats
-gain the tools through the same default, behind the host's approval posture (D8).
+The host's direct-chat path picks the engine hub's tools up automatically: `/v1/mcp/tools` feeds the connected-tool
+list and `/v1/mcp/call` executes each approved call — the PR #31 ask/auto policy, unchanged. The web page opts in
+with its own Tools toggle.
 
-- **Second integration — implementation notes:** the server offers **9** tools, not 8 (there is also `strata_remove`); spec texts updated. The web chat AUTO-RUNS MCP tools (`strata_mcp: true` → `run_with_mcp`, no per-call approval) — that is why the OWN_PORT guards exist. The guards read `STRATA_MCP_OWN_PORT` at call time (a module function, not an import-time constant) so tests can set the env freely. `hub_from_config` tracks "provided" names from the RAW blocks (a `disabled: true` is an explicit opt-out, not an absence). serve/server.py computes the default only when `not a.offline and a.config`, so strict-offline profiles and configless mock starts are untouched.
-- **Debugging story worth keeping:** a smoke fixture whose `setup.py` was `time.sleep(999)` made the whole engine look hung — because `tools/list` → `tables()` → `setup_module()` **imports the folder's setup.py on the tools/list request**. Any Strata-folder MCP smoke needs an import-safe (tables-defining) setup.py; the real one imports fine (verified). Diagnosed via the hub's stderr deque + `PYTHONFAULTHANDLER=1` + SIGABRT → the child's traceback named the import chain exactly.
+Testing: `serve/test_mcp.py` — `Config.test_builtin_strata_default` (registration, precedence, opt-outs, the None
+path) and a `BuiltinRow` class (a fake stdio server plays `tools/strata_mcp.py` in a temp root): offered under the
+opt-in (start/call/result events, server "strata"), and the plain request is wire-identical to a no-hub service
+(id/created set aside). The tools suite keeps its own tests; `tools/strata_mcp.py` is untouched.
+
+## Implementation Notes (recorded during implementation)
+- **Second integration — implementation notes:** the server offers **9** tools, not 8 (there is also `strata_remove`); spec texts updated. The web chat AUTO-RUNS MCP tools on opt-in (`strata_mcp: true` → `run_with_mcp`, no per-call approval). A first implementation guarded the state tools via a `STRATA_MCP_OWN_PORT` env inside `tools/strata_mcp.py`; the CoS scope guard rejected that (ADDITIVE only — the tools file stays release-identical) and ruled approval parity instead (Bypass runs server-side including stop/install; the consequences are documented, not refused). The guards and their tests were removed; `tools/strata_mcp.py` verified byte-identical to `origin/main`.
+- **Debugging story worth keeping:** a smoke fixture whose `setup.py` was `time.sleep(999)` made the whole engine look hung — because `tools/list` → `tables()` → `setup_module()` **imports the folder's setup.py on the tools/list request**. Any Strata-folder MCP smoke needs an import-safe (tables-defining) setup.py; the real one imports fine (verified). Diagnosed via the hub's stderr deque + `PYTHONFAULTHANDLER=1` + SIGABRT → the child's traceback named the import chain exactly. Also: a Python TEST fake must read stdin as BINARY lines (`sys.stdin.buffer`) — text-mode `for line in sys.stdin` blocks on a pipe (read-ahead) and stalls the handshake.
 - **Sandbox:** python3 has no pip (docs/ENVIRONMENT.md recipe: venv --without-pip + get-pip.py); `serve.test_mcp` needs `regex` + `jinja2` in the venv. 5 pre-existing failures in `tools.test_strata_mcp` (catalog-table drift vs setup.py's current tables: builtin-table match, Qwen3.6 plan/sizes, MacCatalog list, install context enum) — they fail identically on the clean base; not touched.
 
 ## Learnings (for future agents)

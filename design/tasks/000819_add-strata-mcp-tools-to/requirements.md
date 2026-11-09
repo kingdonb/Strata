@@ -89,47 +89,63 @@ its generated profile — the browser (`mcp__browser__*`) and the person's own t
 - The app's own Download/Load flow remains the primary install/start path; the agent's tools are an
   additional way, gated as above.
 
-## Second integration: the engine's own chat (added after owner review)
+## Second integration: the engine's own chat (owner-approved scope, CoS contracts)
 
-The owner wants BOTH harnesses served: keep the DSH host integration above, and also offer
+The owner wants BOTH harnesses served: keep the DSH host integration above, and also register
 `tools/strata_mcp.py` **by default** in the Strata engine's own McpHub (`serve/mcp.py`), so the engine's
 web page (and any client that opts in with `strata_mcp: true`) can call the Strata tools without the
 person configuring `mcp_servers`.
 
-**User stories**
+**The four contracts (chief-of-staff ruling, binding):**
 
-6. As a person chatting on the engine's web page, I can ask "is Strata running, what is installed,
-   what do the logs say, how do I point another app at it?" and the model answers natively, with no
-   configuration.
-7. As a person, I am protected from the chat harming itself: the engine's chat cannot stop its own
-   model, start another one while it is loaded, or run an install under itself.
+1. **The opt-in.** The built-in row's tools are offered only to requests that opt in with
+   `strata_mcp: true` — never silently; a request without the opt-in is byte-identical on the wire to a
+   chat with no hub at all (the AC6 rule from PR #31's UX amendment governs the direct path).
+2. **The command spec's source.** Derived from the serve process's own layout (`sys.executable` + the
+   in-tree `tools/strata_mcp.py` beside `serve/` + `--root` that root) — no host plumbing; the serve
+   process IS the engine, it needs no cross-process spec.
+3. **Approval parity.** On the direct chat, hub tools follow the host's ask/auto policy from PR #31:
+   ask-mode proposals render as cards (every call asks, no per-tool gate on the direct path); Bypass/auto
+   runs server-side, including stop and install — Bypass means full access, documented. A per-tool risk
+   gate on the direct path would be its own story; not built here.
+4. **The three-instance reality.** With the serve-side row live, THREE consumers of `tools/strata_mcp.py`
+   share a Strata folder (the host control client, the DSH harness row, the engine's serve hub); the
+   existing file-based `.strata-mcp/` install guard covers them; documented in the agent README beside
+   the two-instance note, along with the stop-your-own-serving-model consequence for the direct path
+   (same wording as the harness edge case).
+
+**Scope guard: additive only** — no `tools/strata_mcp.py` changes (the file stays byte-identical to the
+release; a CoS review removed an earlier guard design that touched it), and no `serve/mcp.py` protocol
+changes beyond the built-in row registration.
 
 **Acceptance criteria**
 
-- B1. A server started without `mcp_servers` offers the built-in `strata__*` tools to `strata_mcp: true`
-  requests (GET /mcp lists the server; the web Monitor card shows it).
+- B1. A server started without `mcp_servers` registers the built-in `strata` row (GET /mcp lists it;
+  the web Monitor card shows it); requests with `strata_mcp: true` get the tools; requests without it
+  are byte-identical to a no-hub server (tested on the wire).
 - B2. A person's own `"strata"` entry (any of `mcp_servers` / `mcpServers` / `--mcp-config`, even
   `disabled: true`) suppresses the default — their entry or their opt-out stands.
 - B3. `"mcp": {"builtin_strata": false}` in the run config turns the default off.
-- B4. With the default active, `strata_stop`, `strata_start` and a confirmed `strata_install` answer a
-  plain refusal naming the port and the way out (stop/load/install from the app). Reads, logs,
-  benchmark and the plan-only install behave as always.
-- B5. A trimmed runtime install without `tools/strata_mcp.py` beside the config starts without the
-  default (one log line), exactly like a server that fails to start.
-- B6. The DSH integration is unchanged: its row sets no guard env, so the full tool set keeps working
-  there (it can manage a Strata that is not running).
+- B4. A trimmed runtime install without `tools/strata_mcp.py` beside `serve/` starts without the row
+  (the hub's ordinary start log), exactly like a server that fails to start.
+- B5. The DSH integration is unchanged: the harness row and its gate behave exactly as delivered.
 
-**Edge cases specific to this integration**
+**Edge cases and exceptions (documented, not guarded)**
 
-- The engine's web chat auto-runs MCP tools (no per-call approval) — the guards + the install tool's
-  own plan-then-confirm dance are the mitigation; the page's Tools toggle turns MCP off per chat.
-- The guards ride one environment name (`STRATA_MCP_OWN_PORT`), read fresh at call time, so they are
-  unit-testable and cannot go stale inside a long-lived server.
-- A Terminal install that also runs the desktop app can briefly carry several `strata_mcp.py`
-  instances (host control client, DSH row, engine hub) — they share `.strata-mcp/` state; the job-file
-  guard keeps installs single. Documented, not code.
-- The token cost of the 8 tool schemas now also lands in engine chats that opt into MCP; the page's
-  Tools toggle is the per-chat off switch.
+- **Stop-your-own-serving-model (direct path, Bypass/auto):** `strata_stop` unloads the running model
+  through `POST /unload`; if that is the chat's own engine, later model calls fail with a plain error
+  and the person reloads from the app. The direct path's Manual/ask mode shows a card first; Bypass runs
+  it server-side — Bypass means full access.
+- **Install under a running engine (direct path, Bypass/auto):** the tool's own tracked-server rule does
+  not cover the untracked serving engine, so a confirmed install runs setup while the engine works and
+  can end the engine when its files are replaced; the install continues (detached) and the person
+  retries. Manual asks first (the plan names the size and the time).
+- The engine's web page auto-runs MCP tools on opt-in (no per-call approval): the page's Tools toggle
+  (`Use tools from MCP servers`, on by default) is the per-chat off switch.
+- A Terminal install that also runs the desktop app can carry the three consumers at once; the shared
+  job files keep installs single (the guard is file-based, not a cross-process lock — a millisecond-scale
+  simultaneous-launch window accepted and documented).
+- The token cost of the tool schemas lands in engine chats that opt into MCP.
 
 ## Open Questions
 
