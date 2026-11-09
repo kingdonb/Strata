@@ -1,6 +1,6 @@
 # Implementation Tasks: Add Strata MCP Tools to the Strata Harness
 
-- [ ] `native-control.mjs`: add `strataToolSpec()` returning `{ found, spec: { command, args, cwd, env } } | { found: false }` — packaged branch (Control Python, `--root <install folder> --src <control dir>`, installer-mode env reduced to the harness-passable names) and dev branch (`resolvePython`, repo script path), `null`/not-found when the script or Python is missing
+- [~] `native-control.mjs`: add `strataToolSpec()` returning `{ found, spec: { command, args, cwd, env } } | { found: false }` — packaged branch (Control Python, `--root <install folder> --src <control dir>`, installer-mode env reduced to the harness-passable names) and dev branch (`resolvePython`, repo script path), `null`/not-found when the script or Python is missing
 - [ ] `agent/tools-settings.mjs`: add `strata: { enabled: r.strata?.enabled !== false }` to normalize; accept a `strata` probe in `createAgentTools`; expose `strata: { enabled, found }` in `view()` and `strataEnabled` + `strataSpec` in `profileView()`; handle `update({ strata: { enabled } })`
 - [ ] `agent/profile.mjs`: build the `mcp-strata` row (id `mcp-strata`, name `@deepseek-ai/dsh-mcp-client`, serverName `strata`, transport `stdio`) from `tools.strataSpec` when enabled, append to `ownRows`; when a model's own MCP server is named `strata`, keep ours and skip theirs through the existing `mcpSkipped` notice
 - [ ] `server/index.mjs`: wire `strata: () => native.strataToolSpec()` into `createAgentTools` (native is constructed before agentTools)
