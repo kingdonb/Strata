@@ -81,7 +81,7 @@ graph LR
 | `server/index.mjs` | pass `strata: () => native.strataToolSpec()` into `createAgentTools` (native is created before agentTools) |
 | `server/agent/plugins/strata-gate.mjs` | the Manual/Plan table above |
 | `src/components/SettingsTools.tsx` | "Strata engine" section: toggle + found/not-found copy (browser section as the template) |
-| `src/locales/tools-<en,zh,ja,de,es,ru,pt,ko>.json` | the new strings, same slots everywhere |
+| `src/locales/<lang>.json` (8 files) | the new strings (s9038–s9041), same slots everywhere — **learned during implementation:** Settings → Tools strings live in the MAIN catalogs (the browser strings are s2764–s2768 there); `tools-<lang>.json` is only the skipped-server notice catalog |
 | `tests/agent-tools-settings.test.mjs` | settings round-trip; profile row present/absent; gate decisions (extend the existing gate test) |
 | `tests/agent-bridge.test.mjs` or a new `tests/agent-strata-mcp.test.mjs` | skip-flagged real-Harness test: fake `strata_mcp.py` (pattern: `apps/desktop/scripts/ui-flows.mjs` FAKE_INSTALLER) as the row's command; assert the tool is offered, a read runs unasked in Manual, and a confirm-install produces an approval card |
 | `server/agent/README.md` | document the row and the gate table in the Tools section |
