@@ -1,0 +1,120 @@
+# Design: Add Strata MCP Tools to the Strata Harness
+
+## How the pieces fit
+
+Three MCP surfaces exist in the repo; this task touches only the third:
+
+1. `serve/mcp.py` — the Strata model's own MCP *client* (web chat, `strata_mcp: true`). Untouched.
+2. `tools/strata_mcp.py` — the built-in Strata MCP *server* (stdio, stdlib-only, speaks MCP
+   2024-11-05/2025-03-26/2025-06-18). Used as-is; no changes in v1.
+3. The Harness bridge (`apps/host/server/agent/*`) — agent chats as DeepSeek Harness (DSH
+   0.2.1-alpha.3) sessions. The host generates a profile patch whose `@deepseek-ai/dsh-mcp-client`
+   rows wire tool servers; their tools appear to the agent as `mcp__<serverName>__<toolName>`.
+   The browser and the person's custom servers already ride this path; the Strata MCP is missing.
+
+Integration = generate one more MCP-client row (`serverName: 'strata'`, id `mcp-strata`, transport
+`stdio`) pointing at `tools/strata_mcp.py`, plus a Settings → Tools switch (the browser pattern), plus
+gate rules for the new tool names. Tools then surface as `mcp__strata__strata_status` etc., with the
+existing `agent-tool` cards, approvals and Plan refusals.
+
+```mermaid
+graph LR
+    Chat[Agent chat] --> Bridge[agent-bridge.mjs]
+    Bridge --> Profile[profile.mjs buildProfile]
+    Profile -- "mcp-strata row (stdio)" --> DSH[dsh mcp-client]
+    DSH -->|spawns| Py[tools/strata_mcp.py]
+    Py -->|127.0.0.1| Engine[running Strata engine]
+    Gate[strata-gate.mjs] -- ask/deny/allow per tool --> DSH
+    Native[native-control.mjs strataToolSpec] -- command spec --> Profile
+```
+
+## Key decisions
+
+- **Follow the browser pattern, not the tool-group pattern.** The switch lives in
+  `tools-settings.mjs` (`strata: { enabled }`), is rendered as its own Settings → Tools section
+  (like "Web browser"), and the profile row joins `ownRows` — always connected when enabled,
+  regardless of the chat's per-chat Tools toggle. The browser and the person's instruction/command
+  tools already work this way; it keeps "one built-in capability = one Settings switch".
+- **The command spec comes from `native-control.mjs`**, the only module that knows how to run the
+  control MCP in each mode:
+  - packaged: `command = control.control.python`, `args = [<control dir>/tools/strata_mcp.py,
+    --root <install folder>, --src <control dir>]`, `cwd = control dir`,
+    `env = installerEnvironment(...)` reduced to the names the harness passes through
+    (`STRATA_CONTROL_INSTALL=1`, `STRATA_NO_ACQUIRE=1`, `STRATA_COMPONENTS_DIR`,
+    `STRATA_SETTINGS_FILE`, `STRATA_CONTROL_DIR`, `STRATA_INSTALL_DIR`, `PYTHONUTF8`,
+    `PYTHONUNBUFFERED`, `PYTHONIOENCODING`, `PYTHONNOUSERSITE`).
+  - source checkout: `resolvePython({repo})` + `<repo>/tools/strata_mcp.py`, `cwd = repo`,
+    env `{PYTHONUNBUFFERED, PYTHONUTF8}`.
+  - Returns `null` when unavailable (no control component / no repo / no Python) → no row, switch
+    disabled. The probe double-checks the script file exists (mirror of `browser-probe`).
+- **Secret-free wiring.** The spec holds no secrets; `mcpRows`' `!!js process.env.` token mechanism
+  is reused only if env values must travel (`profile.env` → the agent process env — these names
+  survive `agentEnvironment` because the profile's `env` is passed as `extra`).
+- **Gate rules in `strata-gate.mjs`** (new `STRATA_SERVER = 'mcp__strata__'` branch before the
+  generic `mcp__` fallback):
+
+  | Tool | Manual | Plan |
+  | --- | --- | --- |
+  | `strata_status` / `strata_models` / `strata_logs` / `strata_connect_info` | no ask | allowed |
+  | `strata_install` without `confirm` (plan-only) and with `cancel` falsy | no ask | allowed |
+  | `strata_install` with `confirm: true` | ask ("Download and install … N GB …") | denied |
+  | `strata_install` with `cancel: true` | ask | denied |
+  | `strata_start` | ask ("Start the Strata model …") | denied |
+  | `strata_stop` | ask ("Stop the running Strata model and free its memory") | denied |
+  | `strata_benchmark` | ask | allowed |
+
+  Rationale: reads are localhost-only (`127.0.0.1`), which is exactly Plan's promise ("only looks and
+  changes nothing"); benchmark refuses while the model is busy, so it cannot collide with a request.
+  If the owner keeps Plan's "refuse every connected tool" invariant, the Plan column collapses to
+  "denied" for all rows (Open Question 2/3).
+- **Signature/restart** comes free: the row joins `ownRows`, which feed `toolsSignature`; toggling
+  the switch restarts a running agent before its next message (existing mechanism, A2).
+- **Default ON when found** (my recommendation, Open Question 1): `strata: { enabled: r.strata?.enabled !== false }`.
+
+## Files to change (all under `apps/host`, plus no Strata-side file)
+
+| File | Change |
+| --- | --- |
+| `server/native-control.mjs` | add `strataToolSpec()` (spec + `found` probe, packaged and dev branches) to the returned object |
+| `server/agent/tools-settings.mjs` | `strata: { enabled }` in normalize/view/update; `createAgentTools({..., strata})` probe; `profileView()` gains `strataEnabled` + `strataSpec` |
+| `server/agent/profile.mjs` | build the `mcp-strata` row from `tools.strataSpec` when enabled (id `mcp-strata`, serverName `strata`, transport stdio), append to `ownRows`; drop a model's own server named `strata` in favour of ours (skip + existing notice) |
+| `server/index.mjs` | pass `strata: () => native.strataToolSpec()` into `createAgentTools` (native is created before agentTools) |
+| `server/agent/plugins/strata-gate.mjs` | the Manual/Plan table above |
+| `src/components/SettingsTools.tsx` | "Strata engine" section: toggle + found/not-found copy (browser section as the template) |
+| `src/locales/tools-<en,zh,ja,de,es,ru,pt,ko>.json` | the new strings, same slots everywhere |
+| `tests/agent-tools-settings.test.mjs` | settings round-trip; profile row present/absent; gate decisions (extend the existing gate test) |
+| `tests/agent-bridge.test.mjs` or a new `tests/agent-strata-mcp.test.mjs` | skip-flagged real-Harness test: fake `strata_mcp.py` (pattern: `apps/desktop/scripts/ui-flows.mjs` FAKE_INSTALLER) as the row's command; assert the tool is offered, a read runs unasked in Manual, and a confirm-install produces an approval card |
+| `server/agent/README.md` | document the row and the gate table in the Tools section |
+
+No changes to `tools/strata_mcp.py`, `serve/mcp.py`, the engine, or the desktop shell.
+
+## Testing strategy
+
+1. Unit (`node --test`, no harness needed): settings round-trip; `buildProfile` row present when
+   enabled+spec, absent when off or spec null; gate decisions per the table; spec composition for
+   packaged and dev shapes (fake `control` object).
+2. Real-Harness (skip-flagged, `STRATA_HARNESS_DIR`): the existing `rig()` in
+   `agent-tools-settings.test.mjs` with a fake strata MCP server proves end-to-end: offered tools,
+   no-ask read in Manual, approval card for `confirm: true`.
+3. `npm test` in `apps/host` (includes the tools-locale equality check across 8 languages).
+4. Not run in CI: a live engine (needs a model + GPU). Manual QA checklist goes in the PR: turn the
+   switch on with a running Terminal install, ask for status/logs, confirm a start asks, confirm Plan
+   refuses a stop.
+
+## Learnings (for future agents)
+
+- The host already runs `tools/strata_mcp.py` twice-over in spirit: as the control client
+  (`native-control.mjs startClient`, protocol 2024-11-05) and indirectly through the app's install
+  flow (`watchInstall` polls `strata_install`). State is shared via `.strata-mcp/*.json` in the
+  Strata root (`--root`), which is why two instances cooperate instead of fighting.
+- The generated profile is JSON-as-YAML with `!!js process.env.NAME` secret tokens; `toolsSignature`
+  (hash of mcp rows + env) decides agent restarts — any new tool source must feed it.
+- The gate (`plugins/strata-gate.mjs`) is the single place Manual/Plan behaviour is defined for
+  built-in tools; generic MCP tools fall through to "ask in Manual, deny in Plan", so every new MCP
+  server needs an explicit branch if reads should be free.
+- Packaged mode redirects every path through the Control component (`control-runtime.mjs`,
+  `installerEnvironment`); a source checkout uses `preferences.repo` + `resolvePython`.
+- Precedent for faking the installer in e2e flows: `apps/desktop/scripts/ui-flows.mjs` writes a
+  FAKE_INSTALLER `tools/strata_mcp.py` — reuse that trick for harness tests.
+- Locale strings for Settings → Tools live in `tools-<lang>.json` (8 languages) and are equality-
+  checked by `tests/tools-locales.test.mjs`.
