@@ -141,6 +141,10 @@ The host's direct-chat path picks the engine hub's tools up automatically: `/v1/
 connected-tool list and `/v1/mcp/call` executes each approved call — so the desktop's non-agent chats
 gain the tools through the same default, behind the host's approval posture (D8).
 
+- **Second integration — implementation notes:** the server offers **9** tools, not 8 (there is also `strata_remove`); spec texts updated. The web chat AUTO-RUNS MCP tools (`strata_mcp: true` → `run_with_mcp`, no per-call approval) — that is why the OWN_PORT guards exist. The guards read `STRATA_MCP_OWN_PORT` at call time (a module function, not an import-time constant) so tests can set the env freely. `hub_from_config` tracks "provided" names from the RAW blocks (a `disabled: true` is an explicit opt-out, not an absence). serve/server.py computes the default only when `not a.offline and a.config`, so strict-offline profiles and configless mock starts are untouched.
+- **Debugging story worth keeping:** a smoke fixture whose `setup.py` was `time.sleep(999)` made the whole engine look hung — because `tools/list` → `tables()` → `setup_module()` **imports the folder's setup.py on the tools/list request**. Any Strata-folder MCP smoke needs an import-safe (tables-defining) setup.py; the real one imports fine (verified). Diagnosed via the hub's stderr deque + `PYTHONFAULTHANDLER=1` + SIGABRT → the child's traceback named the import chain exactly.
+- **Sandbox:** python3 has no pip (docs/ENVIRONMENT.md recipe: venv --without-pip + get-pip.py); `serve.test_mcp` needs `regex` + `jinja2` in the venv. 5 pre-existing failures in `tools.test_strata_mcp` (catalog-table drift vs setup.py's current tables: builtin-table match, Qwen3.6 plan/sizes, MacCatalog list, install context enum) — they fail identically on the clean base; not touched.
+
 ## Learnings (for future agents)
 
 - The host already runs `tools/strata_mcp.py` twice-over in spirit: as the control client
