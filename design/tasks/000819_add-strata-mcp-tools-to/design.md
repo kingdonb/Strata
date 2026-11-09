@@ -101,6 +101,16 @@ No changes to `tools/strata_mcp.py`, `serve/mcp.py`, the engine, or the desktop 
    switch on with a running Terminal install, ask for status/logs, confirm a start asks, confirm Plan
    refuses a stop.
 
+## Implementation Notes (recorded during implementation)
+
+- **Approved rulings (chief-of-staff review):** default ON when an installation is found (implemented: `strata.enabled !== false`); Plan exception adopted (the four reads + confirm-less `strata_install` + benchmark run in Plan — implemented and tested); `strata_benchmark` asks in Manual, allowed in Plan (it self-refuses while busy); no port guard for `strata_stop` in v1; `strata_install` shipped in v1.
+- **Locale gotcha:** Settings → Tools strings live in the MAIN catalogs `src/locales/<lang>.json` (the browser strings are `s2764`–`s2768` there), not `tools-<lang>.json` (that small catalog is only for skipped-server notices). New ids go at the end (`s9038`–`s9041`, after the highest existing `s9037`); `tr()` looks ids up by the ENGLISH TEXT, so each English string must be unique in `en.json`. `languages-and-catalog.test.mjs` demands exact key parity across all 8 languages.
+- **Profile gotcha:** `entriesOf` in the tests JSON-parses the patch, but an env token turns the row into YAML `!!js process.env.NAME` — a test that wants `entriesOf` must build its spec WITHOUT `env` and assert tokens via `profile.env` + `patch.includes('!!js …')` instead.
+- **mcpRows order:** the strata row is built through `mcpRows({strata: spec})` BEFORE the connected rows, so its env tokens are `STRATA_MCP_0_*` deterministically; `Object.assign(env, mcpEnv)` now runs unconditionally (the strata row must carry its env even when the chat's Tools toggle is off; when the toggle is off the map holds only the strata tokens).
+- **native-control probe:** `strataToolSpec()` never throws (both the settings view and every profile build call it); dev mode treats `resolvePython`'s `source: 'fallback'` as not-found so a box without Python wires no row; packaged mode reuses `installerEnvironment` and keeps only the ten names the scrubbed agent env passes through.
+- **apps/host/node_modules was not installed in the sandbox** — `npm install` first, then `npm test` works (984 pass / 0 fail / 106 skipped; the skips need a built Harness or a real browser). `STRATA_HARNESS_DIR` is not set here, so `tests/agent-strata-mcp.test.mjs` skips (by design) — the fake-server fixture (`tests/fixtures/strata-mcp-fake.mjs`) runs it wherever a built Harness exists.
+- Commits: `feat(host): wire the built-in Strata MCP tools into the agent harness` (18 files) on `feature/000819-add-strata-mcp-tools-to`; `origin/main` already an ancestor (mergeable verified).
+
 ## Learnings (for future agents)
 
 - The host already runs `tools/strata_mcp.py` twice-over in spirit: as the control client
