@@ -88,6 +88,34 @@ checklist already describes them.
 - On a Mac: `scripts/check_guarded.sh` remains the owner's step (never
   `tools/check` in a serving checkout); nothing here requires it.
 
+## Implementation notes (updated during implementation)
+
+- **Upstream 0.2.16 restructured the tree** after planning: `apps/` → `app/`, the Terminal moved under `terminal/`
+  (`terminal/strata_cli`, `terminal/strata_control`, `terminal/serve`, `terminal/tests`), the engine under `engine/`.
+  The fork merged it (PR #39) and released `v0.2.16-mbp.rtx.1` (built from 522beaf67, feed sequence 128001) while
+  this task ran. All paths above are the post-0.2.16 ones.
+- **Fruit A as implemented:** `QWEN36_LABELS` in `app/host/src/lib/native-catalog.ts`, resolved in
+  `catalogVersionLabel` from `version.sourceFamily === 'qwen36'`; UD-Q4_K_XL 'Smallest', UD-Q6_K_XL 'High quality'
+  (an existing catalog key, s0824, so it translates), Q8_0 'Highest quality'; unknown sizes keep the plain name.
+  Plain strings like the Gyro labels (which ship untranslated in upstream too), so no locale churn. Test:
+  `app/host/tests/qwen36-labels.test.mjs` (esbuild-bundle pattern like languages-and-catalog.test.mjs; note
+  `loadCatalog('de')` must be awaited before `tr` translates, and `nativeCatalogModels` seeds both display groups
+  up front — unsloth sizes land in the `qwen3.8` group, so look families up by id, not by position).
+- **Fruit B outcome: verified closed, no code change.** History: fork commits 35b776c34 (2026-11-08, plan line for
+  `drafter: none` feed models, G14) and 519c7e8c0 (2026-11-09, start with no drafter + plan); safety net 4d3e390b2
+  (2026-11-15). Upstream's 0.2.15 known problem ("Mac: the plan and the start say 'Drafting: MTP' while nothing
+  drafts") was not fixed by upstream through 0.2.16, but the fork's own fix covers it. On the Mac the only
+  no-draft-layer case is a feed model (`mac_fit.py` `no_mtp`); Qwen3.6's MTP layer is inside its GGUF, so it always
+  drafts. Validation: 121 + 93 tests passed (`test_feed_model_plan_drafter`, the drafting modules,
+  `test_fix3_0212`, `test_split_parallel`).
+- **Fruit C as implemented:** the "Not decided" bullet in docs/FORK.md "Names and version numbers" became the
+  recorded convention, citing the v0.2.15-mbp.rtx.2 release notes (installer rerun; `strata update --force` on the
+  command line) and v0.2.16-mbp.rtx.1 (a newer base updates with `strata update` normally).
+- **Sandbox env facts:** `app/host` had no node_modules — `npm ci` fixes it (esbuild is a transitive dep, not in
+  package.json). Python: system python3 is 3.13 without pip; docs/ENVIRONMENT.md's bootstrap (venv --without-pip +
+  get-pip.py) works; venv at /tmp/strata-venv with terminal/requirements.txt + requirements-dev.txt (pytest 9.1.1).
+  Tests run from `terminal/` as `python -m pytest tests/terminal/...`.
+
 ## Learnings for future agents
 
 - Source of truth for open work: `docs/FORK.md` ("Open work", "Releasing

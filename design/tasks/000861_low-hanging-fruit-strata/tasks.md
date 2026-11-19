@@ -9,20 +9,20 @@
 
 ## Fruit B — the Mac drafter message vs reality
 
-- [~] Trace the start-report path (`strata_cli/launch/runner.py` `report_drafting`, `strata_control/drafting.py` `engine_info`) for a Mac model with no draft layer
-- [ ] Write a test that exposes the gap (or confirm there is none); if a gap exists, fix it in the smallest place, keeping the closed reason set of `drafting.py:827` intact
-- [ ] Run the drafting, feed-model and launch test modules; then `python -m pytest tests/terminal`
-- [ ] Commit (own commit)
+- [x] Trace the start-report path (`terminal/strata_cli/launch/runner.py` `report_drafting`, `terminal/strata_control/drafting.py` `engine_info`) for a Mac model with no draft layer
+- [x] Write a test that exposes the gap (or confirm there is none) — **no gap remains**: the fork fixed the plan line (35b776c34, G14) and the start (519c7e8c0) for `drafter: none` feed models; `mac_fit.engine_args` honours `no_mtp`; the start safety net is 4d3e390b2; Qwen3.6's MTP layer is inside its GGUF (it always drafts), so the feed model is the only no-draft-layer Mac case. Upstream 0.2.16 did not touch this.
+- [x] Run the drafting, feed-model and launch test modules — 121 + 93 passed in the current tree
+- [x] Commit (own commit) — none needed; verification recorded here
 
 ## Fruit C — same-base update path decision + docs
 
-- [ ] Write the "Updating between releases on the same base" subsection into `docs/FORK.md` (installer-rerun convention, with the `strata update` refusal explained)
-- [ ] Commit (own commit)
+- [x] Write the same-base update convention into `docs/FORK.md` (the v0.2.15-mbp.rtx.2 release notes already practised it: installer rerun, or `strata update --force`)
+- [x] Commit (own commit) — `docs(fork): record the same-base update convention and the settled app labels`
 
 ## Wrap-up
 
-- [ ] Update `docs/FORK.md` open-work list to mark what this task settled
-- [ ] Open the pull request with one line per fruit and the validation results (passed / failed / not run, kept apart)
+- [x] Update `docs/FORK.md` open-work list to mark what this task settled (Qwen3.6 names in the app)
+- [ ] Run the full validation (`npm test` in `app/host`, `python -m pytest terminal/tests/terminal`), merge origin/main, push, propose the pull request with one line per fruit and the validation results
 
 ## Owner-scheduled (not this task, listed for the record)
 
