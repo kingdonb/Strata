@@ -2,8 +2,8 @@
 
 ## Fruit A — Qwen3.6 friendly labels in the app
 
-- [ ] Read `apps/host/src/lib/native-catalog.ts` and its callers/tests to see where labels resolve and what `sourceFamily` carries
-- [ ] Add a family-aware Qwen3.6 label layer (qwen36-keyed record; no Qwen3.6 size under a bare name in the existing map)
+- [x] Read `app/host/src/lib/native-catalog.ts` and its callers/tests to see where labels resolve and what `sourceFamily` carries (0.2.16 moved `apps/` to `app/`)
+- [~] Add a family-aware Qwen3.6 label layer (qwen36-keyed record; no Qwen3.6 size under a bare name in the existing map)
 - [ ] Update/extend the app tests for the new labels; run typecheck and `npm test` in `apps/host`
 - [ ] Commit (own commit)
 
