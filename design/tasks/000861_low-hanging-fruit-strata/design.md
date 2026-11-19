@@ -1,87 +1,106 @@
-# Design: Post-Sync Low-Hanging Fruit Review for the Strata Fork
+# Design: Pick Low-Hanging Fruit in the Strata Fork Post-Sync
 
-## Position after the sync
+## Review position (carried over)
 
-- Upstream: **v0.2.15** (app/Terminal 0.2.15, Control 0.1.61, engines 0.1.60),
-  published 2026-11-16. Merged into the fork on 2026-11-17 (`b5bbc384d`, PR #37).
-- Fork main is at `64da13aab` (PR #38, the thinking-box GUI fixes), tagged and
-  released as **`v0.2.15-mbp.rtx.2`** on 2026-11-18 (feed sequence 127002).
-- Fork footprint vs upstream: 111 files, +18,089/-101 (Qwen3.6 Metal, tool
-  approval in direct chat, built-in Strata tools, docs). Everything else is
+- Upstream v0.2.15 merged 2026-11-17 (`b5bbc384d`); fork main `64da13aab`
+  (PR #38), released as `v0.2.15-mbp.rtx.2` (feed sequence 127002).
+- Fork footprint vs upstream: 111 files, +18,089/-101 — Qwen3.6 Metal, tool
+  approval in the direct chat, built-in Strata tools, docs. Everything else is
   upstream's file, byte for byte.
 
-## The review (findings)
+## What gets implemented here, and how
 
-### Fruit — worth doing next
+### Fruit A — Qwen3.6 friendly labels in the app
 
-1. **Fork's own Metal engine package** (`macos-arm64-metal`).
-   Every fork release note says "not in this release"; `docs/FORK.md` calls it
-   open work. It is what lets `strata launch` work on `mbp` without a source
-   checkout (today `strata launch` installs upstream's Metal engine, which has
-   no Qwen3.6 path). Mechanical steps exist: build on the Mac, add the entry to
-   the fork feed (fork does not rebuild upstream's engine, so this is the one
-   new engine entry), verify with `feed_tool.py verify-feed`. Needs an owner
-   Mac window. Highest value-to-effort on the list.
+`apps/host/src/lib/native-catalog.ts` L6: `nativeVersionLabel` maps bare size
+names to labels (`Q2_0:'Fastest'`, `IQ3_XXS:'Balanced'`, …) and falls back to
+the plain name. Qwen3.6 sizes therefore show plain names after the v0.2.15
+merge dropped their labels.
 
-2. **Run the Qwen3.6 Metal gates on the merged engine.**
-   `docs/FORK.md` step 3 after every merge; the 0.2.15 merge PR notes what was
-   and was not run. Targets: `q36_compile_test`, `q36_chunk_parity`,
-   `prefix_plan_test`, `moe_sim`, then the model-loaded gates in
-   `docs/QWEN36_METAL.md`. Cheap and unblocks item 1 (a release gate).
+Approach: extend the label lookup with a family-aware layer rather than
+adding names to the existing map — the merge already dropped a `qwen36` label
+map once (FORK.md "Qwen3.6 names in the app"), and the bare names
+(`UD-Q2_K_XL`, `UD-Q4_K_XL`, `UD-Q6_K_XL`) are Flash-Next sets in `setup.py`
+`MODELS` and `MAC_MODELS` (FORK.md "Names the two sides share"), so they must
+never be relabelled in place. Concretely: `CatalogVersion` already carries
+`sourceFamily`; pass it (or the model id) through `catalogVersionLabel` and
+resolve Qwen3.6 labels from a qwen36-keyed record. Labels to propose:
+"Most compact", "Fits small Macs", "Balanced", "Recommended" style, matching
+the existing tone; exact strings at implementation time. Check
+`apps/host/src/lib/native-catalog.ts` callers and the test files for where
+labels are asserted; update tests. Typecheck + `npm test` in `apps/host`.
 
-3. **Run Qwen3.6 setup end to end on the Mac** (`./setup.sh --setup --family qwen36`).
-   Ported in the merge but never run end to end (`docs/FORK.md` "Open work").
-   Pure validation; also confirms old run configs without `"arch": "qwen35moe"`
-   still read correctly or get rewritten.
+### Fruit B — the Mac drafter message vs reality
 
-4. **Adopt upstream's Mac MTP-message fix early.**
-   Upstream 0.2.15 known problems: "Mac: for a model whose list entry has no
-   draft layer, the plan and the start say 'Drafting: MTP' while nothing
-   drafts. The fix comes in the next release." Upstream has not shipped it
-   yet; per the 2026-11-14 owner policy the fork fixes Mac things it needs and
-   notes them in FORK.md. Small, Mac-relevant, and it would land before
-   upstream's fix.
+Upstream 0.2.15 known problem: "Mac: for a model whose list entry has no draft
+layer, the plan and the start say 'Drafting: MTP' while nothing drafts. The
+fix comes in the next release." Tree evidence found while planning:
 
-5. **Qwen3.6 friendly labels in the app** (`apps/host/src/lib/native-catalog.ts`).
-   The merge dropped the labels ("Compact (MTP)" etc.) and sizes show plain
-   names. Restore labels family-aware — never under the bare size name
-   (`UD-Q2_K_XL` etc. belong to Flash-Next in the label maps; see FORK.md
-   "Names the two sides share"). Small, contained UI change.
+- `strata_control/feed_models.py:344` sets `no_mtp` on `MAC_MODELS` entries
+  for feed models with `drafter: none`.
+- `strata_control/mac_fit.py:266` honours it in `engine_args` (no `--mtp`).
+- `tests/terminal/test_feed_model_plan_drafter.py` covers the plan line for
+  feed models (`drafter: none` → "Drafting: Off").
 
-6. **Settle the same-base update path and document it.**
-   `strata update` refuses a release whose Control number is not higher, so
-   `.2` on the 0.2.15 base only reaches `.1` machines by re-running the
-   installer (both release notes say so). FORK.md marks this "not decided".
-   Decide (e.g. keep the reinstall convention, or bump a patch digit in fork
-   Control builds) and write the answer into FORK.md. Decision + doc only.
+So the engine-args side and the feed plan line look covered. What is not
+proven: the **start report** on Mac (the "Drafting: …" line the app/Terminal
+show after the engine starts, `strata_cli/launch/runner.py`
+`report_drafting` / `drafting.engine_info`) and non-feed Mac models with no
+draft layer. Implementation: write a failing test first if a gap exists
+(extend `tests/terminal/test_feed_model_plan_drafter.py` or add a Mac-path
+test), fix in `runner.py`/`drafting.py` only where the gap is, keep the
+closed set of reasons intact (`strata_control/drafting.py:827`).
 
-### Bigger — deferred
+### Fruit C — same-base update path: decision + docs
 
-7. **Windows Terminal in fork releases.** The release workflow builds Linux
-   x86_64 and macOS arm64 only. Extending it means CI on a Windows runner and
-   the install.ps1 path. Only the `rtx` machine is NVIDIA Windows-adjacent;
-   unclear demand.
+`strata update` refuses a release whose Control number is not higher, so a
+`.2` on the same upstream base only reaches `.1` machines by re-running the
+installer (both 0.2.15 release notes say so); FORK.md marks the question "not
+decided". Options:
 
-8. **Desktop app in fork releases.** Needs a Tauri updater key and the fork's
-   own addresses (`apps/desktop/src-tauri/tauri.conf.json`,
-   `apps/host/server/updates.mjs`). Explicitly out of scope for now in FORK.md.
+1. Keep the installer-rerun convention, write it into FORK.md (default).
+2. Bump the fork Control's build digit per release (0.1.61.1, …) so
+   `strata update` accepts same-base releases; needs a check that
+   `strata_control/feed.py` `version_key` and the update comparison accept a
+   four-part number and that upstream's next 0.1.62 still sorts above.
 
-### Decided-against (not fruit)
+Option 2 is small but touches release tooling and sort order; it should be
+its own follow-up unless the owner asks for it now. This task implements
+option 1: a short FORK.md subsection ("Updating between releases on the same
+base") recording the convention and the workaround.
 
-- Rebuilding upstream's CUDA/HIP engines — owner decision 2026-11-14: use
-  upstream's packages where they are right; `fork_release.py carry` copies them.
-- DeepSeek — removed by upstream in 0.2.14; the fork follows.
+## Not implementable from this checkout (owner-scheduled, unchanged)
+
+- Qwen3.6 Metal gates on the merged engine (`q36_compile_test`,
+  `q36_chunk_parity`, `prefix_plan_test`, `moe_sim`, then the model-loaded
+  gates in `docs/QWEN36_METAL.md`).
+- `./setup.sh --setup --family qwen36` end to end on the Mac.
+- Building the fork's `macos-arm64-metal` engine package and adding it to the
+  fork feed (`packaging/feed_tool.py build-feed/verify-feed`).
+These stay follow-up tasks for an owner Mac window; FORK.md's post-merge
+checklist already describes them.
+
+## Validation plan
+
+- `python -m pytest tests/terminal` (or at least the drafting, feed-model and
+  launch test modules touched) — no regressions.
+- `npm test` and the typecheck in `apps/host`.
+- On a Mac: `scripts/check_guarded.sh` remains the owner's step (never
+  `tools/check` in a serving checkout); nothing here requires it.
 
 ## Learnings for future agents
 
-- The fork's source of truth for open work is `docs/FORK.md` ("Open work after
-  the 2026-11-14 merge" and "Releasing from the fork") plus the "Not in this
-  release" line of each published release note.
-- Fork releases are cut from tags like `vX-mbp.rtx.N`; the feed sequence is
-  upstream's × 1000 + N; machines that ran upstream refuse older feeds.
-- Mac validation and engine work must be scheduled in an owner-named window
-  (overnight as a rule); unscheduled work stays light.
-- Never add a Qwen3.6 size under its bare name to `MODELS`, `MAC_MODELS` or a
-  label map — those names belong to Flash-Next.
-- On the Mac, run checks via `scripts/check_guarded.sh`, never `tools/check`,
-  in a checkout that serves models.
+- Source of truth for open work: `docs/FORK.md` ("Open work", "Releasing
+  from the fork") plus each release note's "Not in this release" line.
+- Fork releases: tags `vX-mbp.rtx.N`, feed sequence upstream × 1000 + N;
+  same-base updates need the installer rerun (this task documents it).
+- Mac validation/engine work needs an owner-named window; unscheduled work
+  stays light. Never run `tools/check` in a serving checkout on a Mac — use
+  `scripts/check_guarded.sh`.
+- Qwen3.6 sizes must never be added under bare names to `MODELS`,
+  `MAC_MODELS` or label maps — those names belong to Flash-Next; reach
+  Qwen3.6 through its family.
+- The feed-model `drafter: none` fix exists (`feed_models.py` → `no_mtp` →
+  `mac_fit.engine_args`, test `tests/terminal/test_feed_model_plan_drafter.py`);
+  upstream's Mac known problem is about the start-report side, which is the
+  gap this task verifies.

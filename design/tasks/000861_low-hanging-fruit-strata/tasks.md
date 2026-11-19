@@ -1,24 +1,31 @@
-# Implementation Tasks: Post-Sync Low-Hanging Fruit Review for the Strata Fork
+# Implementation Tasks: Pick Low-Hanging Fruit in the Strata Fork Post-Sync
 
-This review is analysis only — no code changes were made. The checklist below
-is the recommended follow-up queue, in order.
+## Fruit A — Qwen3.6 friendly labels in the app
 
-## Follow-up queue (fruit)
+- [ ] Read `apps/host/src/lib/native-catalog.ts` and its callers/tests to see where labels resolve and what `sourceFamily` carries
+- [ ] Add a family-aware Qwen3.6 label layer (qwen36-keyed record; no Qwen3.6 size under a bare name in the existing map)
+- [ ] Update/extend the app tests for the new labels; run typecheck and `npm test` in `apps/host`
+- [ ] Commit (own commit)
 
-- [ ] Run the Qwen3.6 Metal gates on the merged 0.2.15 engine on the Mac (`q36_compile_test`, `q36_chunk_parity`, `prefix_plan_test`, `moe_sim`, then the model-loaded gates in `docs/QWEN36_METAL.md`), in an owner window
-- [ ] Run `./setup.sh --setup --family qwen36` end to end on the Mac and record results in FORK.md's open-work section
-- [ ] Build the fork's own Metal engine (`macos-arm64-metal`), add it to the fork feed, and verify with `packaging/feed_tool.py verify-feed`
-- [ ] Fix the upstream Mac "Drafting: MTP while nothing drafts" message bug early in the fork and note it in `docs/FORK.md`
-- [ ] Restore family-aware Qwen3.6 labels in `apps/host/src/lib/native-catalog.ts` (never under the bare size name)
-- [ ] Decide the same-base update path (installer rerun vs bumped fork Control digit) and write the decision into `docs/FORK.md`
+## Fruit B — the Mac drafter message vs reality
 
-## Deferred
+- [ ] Trace the start-report path (`strata_cli/launch/runner.py` `report_drafting`, `strata_control/drafting.py` `engine_info`) for a Mac model with no draft layer
+- [ ] Write a test that exposes the gap (or confirm there is none); if a gap exists, fix it in the smallest place, keeping the closed reason set of `drafting.py:827` intact
+- [ ] Run the drafting, feed-model and launch test modules; then `python -m pytest tests/terminal`
+- [ ] Commit (own commit)
 
-- [ ] Add the Windows Terminal to the fork release build workflow (needs an owner decision on demand and a Windows CI runner)
-- [ ] Ship the desktop app in fork releases (needs a Tauri updater key and the fork's own update addresses)
+## Fruit C — same-base update path decision + docs
 
-## Review deliverable (this spec)
+- [ ] Write the "Updating between releases on the same base" subsection into `docs/FORK.md` (installer-rerun convention, with the `strata update` refusal explained)
+- [ ] Commit (own commit)
 
-- [x] Verify the fork's sync position (upstream v0.2.15 merged 2026-11-17; releases `v0.2.15-mbp.rtx.1` and `.2` published)
-- [x] Collect open items from `docs/FORK.md`, release notes, and upstream 0.2.15 known problems
-- [x] Triage into fruit / deferred / decided-against and write findings into design.md
+## Wrap-up
+
+- [ ] Update `docs/FORK.md` open-work list to mark what this task settled
+- [ ] Open the pull request with one line per fruit and the validation results (passed / failed / not run, kept apart)
+
+## Owner-scheduled (not this task, listed for the record)
+
+- [ ] Run the Qwen3.6 Metal gates on the merged engine on the Mac, in an owner window
+- [ ] Run `./setup.sh --setup --family qwen36` end to end on the Mac
+- [ ] Build the fork's `macos-arm64-metal` engine package and add it to the fork feed
