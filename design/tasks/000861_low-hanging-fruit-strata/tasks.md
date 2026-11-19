@@ -3,13 +3,13 @@
 ## Fruit A — Qwen3.6 friendly labels in the app
 
 - [x] Read `app/host/src/lib/native-catalog.ts` and its callers/tests to see where labels resolve and what `sourceFamily` carries (0.2.16 moved `apps/` to `app/`)
-- [~] Add a family-aware Qwen3.6 label layer (qwen36-keyed record; no Qwen3.6 size under a bare name in the existing map)
-- [ ] Update/extend the app tests for the new labels; run typecheck and `npm test` in `apps/host`
-- [ ] Commit (own commit)
+- [x] Add a family-aware Qwen3.6 label layer (qwen36-keyed record; no Qwen3.6 size under a bare name in the existing map)
+- [x] Update/extend the app tests for the new labels; run typecheck and `npm test` in `apps/host` (targeted tests + typecheck pass; full suite before the PR)
+- [x] Commit (own commit) — `feat(app): label the Qwen3.6 sizes through their family`
 
 ## Fruit B — the Mac drafter message vs reality
 
-- [ ] Trace the start-report path (`strata_cli/launch/runner.py` `report_drafting`, `strata_control/drafting.py` `engine_info`) for a Mac model with no draft layer
+- [~] Trace the start-report path (`strata_cli/launch/runner.py` `report_drafting`, `strata_control/drafting.py` `engine_info`) for a Mac model with no draft layer
 - [ ] Write a test that exposes the gap (or confirm there is none); if a gap exists, fix it in the smallest place, keeping the closed reason set of `drafting.py:827` intact
 - [ ] Run the drafting, feed-model and launch test modules; then `python -m pytest tests/terminal`
 - [ ] Commit (own commit)
