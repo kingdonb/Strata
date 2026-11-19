@@ -22,7 +22,7 @@
 ## Wrap-up
 
 - [x] Update `docs/FORK.md` open-work list to mark what this task settled (Qwen3.6 names in the app)
-- [ ] Run the full validation (`npm test` in `app/host`, `python -m pytest terminal/tests/terminal`), merge origin/main, push, propose the pull request with one line per fruit and the validation results
+- [x] Run the full validation (`npm test` in `app/host` — 2,041 passed/0 failed; `python -m pytest terminal/tests/terminal` — 3,512 passed/0 failed), merge origin/main (already an ancestor), push `feature/000861-pick-low-hanging-fruit`, propose the pull request — proposal prp_01m7t7amra8964j3en9y48y7bp awaits approval
 
 ## Owner-scheduled (not this task, listed for the record)
 
