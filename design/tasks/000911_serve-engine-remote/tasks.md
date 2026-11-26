@@ -64,11 +64,11 @@
 
 ## Docs
 
-- [~] Docs: `docs/DETAILS.md` section for the remote front-end (flags, config key `remote_url`,
+- [x] Docs: `docs/DETAILS.md` section for the remote front-end (flags, config key `remote_url`,
       honesty table, deployment note about `serve/web` assets); short entry in `docs/FORK.md`.
 
 ## Hygiene sweep
 
-- [ ] Grep the new/changed files for RFC1918 literals (`10.`, `172.16`–`172.31`, `192.168.`) and any
+- [x] Grep the new/changed files for RFC1918 literals (`10.`, `172.16`–`172.31`, `192.168.`) and any
       credential-looking strings; fix to loopback or DNS-style names; confirm no key ever reaches a
       log or response body.
