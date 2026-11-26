@@ -2,7 +2,7 @@
 
 ## remote.py module
 
-- [~] Create `terminal/serve/remote.py`: `RemoteEngine` (bookkeeping surface: `max_context`, `info`,
+- [x] Create `terminal/serve/remote.py`: `RemoteEngine` (bookkeeping surface: `max_context`, `info`,
       `alive()`, `batch`, defensive `generate()` error; health probe with thread-safe TTL cache)
       and the stdlib HTTP client (bearer header, timeouts, SSE line reader, userinfo-redacted URL).
 - [ ] Implement `remote_events(...)`: per-dialect upstream calls with internal streaming (aggregate
@@ -13,12 +13,12 @@
 
 ## server.py wiring
 
-- [ ] Argparse: `--engine` choices += `remote`; add `--engine-url`, `--engine-api-key` (+
+- [x] Argparse: `--engine` choices += `remote`; add `--engine-url`, `--engine-api-key` (+
       `STRATA_ENGINE_API_KEY` env); read `"remote_url"` from the config; refuse engine-side flags
       (`--gpu`, `--parallel`, `--batch-groups`, `--replicas`, `--split-serve`, `--lazy`,
       `--idle-unload`, `--min-free-vram-mib`, `--before-load`, `--slot-save-path`, `--script*`,
       `--batch-telemetry`) with `--engine remote`.
-- [ ] `main()` remote branch: build `Service(RemoteEngine(...), ByteTokenizer(), default template)`;
+- [~] `main()` remote branch: build `Service(RemoteEngine(...), ByteTokenizer(), default template)`;
       skip engine start, GPU monitoring, idle-unload/vram/slot-save setup; start McpHub and `serve()`
       as usual; startup banner names the engine host (redacted).
 - [ ] Route branches in remote mode: OpenAI (`run=` override into `openai_chunks`, MCP injection +
@@ -35,7 +35,7 @@
 
 ## CLI plumbing and docs
 
-- [ ] `terminal/strata_cli/cli.py`: `serve --engine` choices += `remote`; pass `--engine-url` /
+- [x] `terminal/strata_cli/cli.py`: `serve --engine` choices += `remote`; pass `--engine-url` /
       `--engine-api-key` (env fallback) through `_launch_plan`; plan validation for the new flags.
 - [ ] Docs: `docs/DETAILS.md` section for the remote front-end (flags, config key `remote_url`,
       honesty table, deployment note about `serve/web` assets); short entry in `docs/FORK.md`.
