@@ -37,8 +37,9 @@
 
 - [x] `terminal/strata_cli/cli.py`: `serve --engine` choices += `remote`; pass `--engine-url` /
       `--engine-api-key` (env fallback) through `_launch_plan`; plan validation for the new flags.
-- [ ] Docs: `docs/DETAILS.md` section for the remote front-end (flags, config key `remote_url`,
+- [x] Docs: `docs/DETAILS.md` section for the remote front-end (flags, config key `remote_url`,
       honesty table, deployment note about `serve/web` assets); short entry in `docs/FORK.md`.
+      (duplicate of the item under Docs below — same work, commit 615da3608)
 
 ## Tests
 
