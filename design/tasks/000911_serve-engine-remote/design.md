@@ -188,7 +188,8 @@ Pattern of `test_mcp.py` / `test_server.py`, one process, no GPU, no pack:
 - **Final tree (feature branch):** `terminal/serve/remote.py` (new, ~770 lines), `server.py`
   (delegation wiring), `prometheus.py` (`engine_up` row), `strata_cli/cli.py` (`strata serve`
   flags + plan pass-through), `terminal/serve/test_remote.py` (new, 30 tests),
-  `docs/DETAILS.md` + `docs/FORK.md` (docs). 5 commits; see the PR for the list.
+  `docs/DETAILS.md` + `docs/FORK.md` (docs). 4 commits (ac6d1fd6d, f062532c0, 615da3608,
+  955a9aab5); open as kingdonb/Strata PR #52.
 - **Naming that matters:** the flags belong to `strata serve --profile CONFIG.json` (not
   `strata launch`): `--engine remote --engine-url URL`, `--engine-api-key TOKEN` (env
   `STRATA_ENGINE_API_KEY`, never read from the config file), config key `remote_url`. Prometheus
