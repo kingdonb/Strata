@@ -2,7 +2,7 @@
 
 ## remote.py module
 
-- [ ] Create `terminal/serve/remote.py`: `RemoteEngine` (bookkeeping surface: `max_context`, `info`,
+- [~] Create `terminal/serve/remote.py`: `RemoteEngine` (bookkeeping surface: `max_context`, `info`,
       `alive()`, `batch`, defensive `generate()` error; health probe with thread-safe TTL cache)
       and the stdlib HTTP client (bearer header, timeouts, SSE line reader, userinfo-redacted URL).
 - [ ] Implement `remote_events(...)`: per-dialect upstream calls with internal streaming (aggregate
