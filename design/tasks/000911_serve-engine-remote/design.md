@@ -182,3 +182,33 @@ Pattern of `test_mcp.py` / `test_server.py`, one process, no GPU, no pack:
 - The existing test convention uses loopback `127.0.0.1` with `serve(svc, port=0)` and `urllib`;
   keep new tests in that style. `docs/DETAILS.md` documents the serve API — add the remote mode
   there and a short entry in `docs/FORK.md` (fork addition).
+
+## Implementation Notes (what actually shipped)
+
+- **Final tree (feature branch):** `terminal/serve/remote.py` (new, ~770 lines), `server.py`
+  (delegation wiring), `prometheus.py` (`engine_up` row), `strata_cli/cli.py` (`strata serve`
+  flags + plan pass-through), `terminal/serve/test_remote.py` (new, 30 tests),
+  `docs/DETAILS.md` + `docs/FORK.md` (docs). 5 commits; see the PR for the list.
+- **Naming that matters:** the flags belong to `strata serve --profile CONFIG.json` (not
+  `strata launch`): `--engine remote --engine-url URL`, `--engine-api-key TOKEN` (env
+  `STRATA_ENGINE_API_KEY`, never read from the config file), config key `remote_url`. Prometheus
+  exposition name is `strata:engine_up` (colon naming, like the other `strata:` rows); absent
+  `engine.engine_up` in local mode emits no sample at all.
+- **Hygiene fix found during the sweep:** `_launch_plan` embedded `server_argv` raw in the plan,
+  so a `user:pass@` userinfo `--engine-url` would have been printed by `--plan`. Fixed by
+  redacting only the plan's copy (`serve.remote.redact`); the real argv keeps the raw URL. New
+  test `test_plan_redacts_userinfo_in_the_url` (suite went 29 → 30 tests).
+- **Gotchas hit (see also the handoff):** `UpstreamStatus(status, body=None, message="")` is
+  status-first (the base `UpstreamError` is message-first); round readers must forward
+  `("ping", None)` unchanged; anthropic stop_reason is mapped to the local vocabulary inside
+  `_anthropic_round` (`max_tokens`→`length`, `tool_use`→`tool_calls`); `run_them` must accept
+  finish `tool_calls`/`function_call`, not only `stop`; the local `anthropic_events` path needs
+  the real `ids`/`thinking` (passing `None` there broke ThinkingBudget tests once).
+- **Doc placement:** the new section is `### A front-end without an engine (--engine remote)`
+  in `docs/DETAILS.md`, between Network access and Connecting apps; `remote_url` also got a row
+  in the config-keys table. FORK.md's additions table got the row after the Inkling one.
+- **Validation at close:** test_remote.py 30 passed; the 581-test regression set
+  (`test_server`+`test_mcp`+`test_responses`+`test_stream_terminal`) and the 106-test set
+  (`test_web_api_key`+`test_anthropic_tool_results`+`test_v1_origin`+`test_security`+
+  `test_frontend`) passed baseline-identical earlier; RFC1918 grep over all added lines = 0 hits,
+  secret-pattern hits are synthetic test values only (negative assertions).
