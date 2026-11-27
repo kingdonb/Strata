@@ -213,3 +213,10 @@ Pattern of `test_mcp.py` / `test_server.py`, one process, no GPU, no pack:
   (`test_web_api_key`+`test_anthropic_tool_results`+`test_v1_origin`+`test_security`+
   `test_frontend`) passed baseline-identical earlier; RFC1918 grep over all added lines = 0 hits,
   secret-pattern hits are synthetic test values only (negative assertions).
+- **Merged:** kingdonb/Strata PR #52 landed on main (merge commit e0a7a7464) with a review fix
+  699390ee0: two doc anchors corrected (a heading with em-dashes anchors as `...-engine---engine-remote`)
+  and `("serve/remote.py", "urlopen")` added to NETWORK_ALLOWED in
+  `terminal/tests/terminal/test_no_acquisition.py`. Learning for future agents: that test
+  allowlists every module allowed to open network connections — a new network-using module must
+  add itself there with a plain-words reason. After the merge, `test_no_acquisition.py` +
+  `test_remote.py` on main = 42 passed (9 subtests).
