@@ -40,6 +40,12 @@ const BROWSER_LOOKING = new Set(['browser_snapshot', 'browser_take_screenshot', 
 /** The built-in Strata engine tools (Settings -> Tools): reading the engine is free, changing it asks. */
 export const STRATA_SERVER = 'mcp__strata__';
 export const STRATA_READING = new Set(['strata_status', 'strata_models', 'strata_logs', 'strata_connect_info']);
+/** Strata's own live sidebar visual browser (`strata-visual-browser`). Looking at the open page does not ask; acting on it does. */
+const VISUAL_BROWSER_SERVER = 'mcp__strata-visual-browser__';
+const VISUAL_BROWSER_LOOKING = new Set(['snapshot', 'screenshot', 'console', 'get_text', 'get_url', 'wait']);
+/** Strata's cognitive memory & workspace index tool server (`strata-memory`). Reading/searching is allowed in Plan; saving/forgetting notes is allowed in Manual. */
+const MEMORY_SERVER = 'mcp__strata-memory__';
+const MEMORY_LOOKING = new Set(['memory_recall', 'memory_list', 'workspace_search']);
 
 /** Tools that cannot change anything on this computer. Everything else asks. */
 export const READ_ONLY_TOOLS = new Set([
@@ -371,7 +377,9 @@ export function manualDecision(exec, options = {}) {
   if (tool === 'edit') return { kind: 'ask', reason: `Change the file ${clip(args.file_path ?? args.path, 200)}` };
   if (tool === 'job_kill') return { kind: 'ask', reason: 'Stop a background task' };
   if (tool.startsWith(LOOK_ONLY_SERVER)) return null;
+  if (tool.startsWith(MEMORY_SERVER)) return null;
   if (tool.startsWith(BROWSER_SERVER)) return browserDecision(tool.slice(BROWSER_SERVER.length), args);
+  if (tool.startsWith(VISUAL_BROWSER_SERVER)) return visualBrowserDecision(tool.slice(VISUAL_BROWSER_SERVER.length), args);
   if (tool === ADMIN_TOOL) return { kind: 'ask', reason: `Run as administrator (Windows will ask too): ${clip(args.command, 160)}${args.reason ? ` (${clip(args.reason, 120)})` : ''}` };
   if (tool.startsWith(COMMANDS_SERVER)) return { kind: 'ask', reason: `Run your tool “${tool.slice(COMMANDS_SERVER.length).replace(/_/g, ' ')}”${args.input ? ` with: ${clip(args.input, 120)}` : ''}` };
   if (tool.startsWith(STRATA_SERVER)) return strataDecision(tool.slice(STRATA_SERVER.length), args);
@@ -391,9 +399,19 @@ function browserDecision(name, args) {
   return { kind: 'ask', reason: `Use the browser (${name.replace(/^browser_/, '').replace(/_/g, ' ')})` };
 }
 
+function visualBrowserDecision(name, args) {
+  if (VISUAL_BROWSER_LOOKING.has(name)) return null;
+  if (name === 'open') return { kind: 'ask', reason: `Open the web page ${clip(args.url, 200)}` };
+  if (name === 'click') return { kind: 'ask', reason: `Click on the page${args.target ? `: ${clip(args.target, 120)}` : ''}` };
+  if (name === 'fill' || name === 'press') return { kind: 'ask', reason: `Type into the page${args.target ? `: ${clip(args.target, 120)}` : ''}` };
+  if (name === 'scroll') return { kind: 'ask', reason: 'Scroll the web page' };
+  if (name === 'close') return { kind: 'ask', reason: 'Close the visual browser session' };
+  return { kind: 'ask', reason: `Use the visual browser (${name.replace(/_/g, ' ')})` };
+}
+
 /**
  * Plan mode changes nothing. A connected tool (a person's tool server, a command they wrote, the browser) is not under the sandbox, so
- * Plan refuses it instead of letting it run. The look-only instruction tools are fine, and so are the Strata engine tools that only
+ * Plan refuses it instead of letting it run. The look-only instruction tools and the read-only search, memory and visual-browser tools are fine, and so are the Strata engine tools that only
  * read (status, models, logs, connection info), a `strata_install` without `confirm` (the tool's plan-or-progress read) and the speed
  * test (it refuses while the model is busy, so it answers "busy" instead of disturbing anything).
  * @returns {{kind:'deny', reason:string}|null}
@@ -401,6 +419,8 @@ function browserDecision(name, args) {
 export function planDecision(exec) {
   const tool = String(exec.name ?? '');
   if (!tool.startsWith('mcp__') || tool.startsWith(LOOK_ONLY_SERVER)) return null;
+  if (tool.startsWith(MEMORY_SERVER) && MEMORY_LOOKING.has(tool.slice(MEMORY_SERVER.length))) return null;
+  if (tool.startsWith(VISUAL_BROWSER_SERVER) && VISUAL_BROWSER_LOOKING.has(tool.slice(VISUAL_BROWSER_SERVER.length))) return null;
   if (tool.startsWith(STRATA_SERVER)) {
     const args = exec.arguments && typeof exec.arguments === 'object' ? exec.arguments : {};
     const name = tool.slice(STRATA_SERVER.length);

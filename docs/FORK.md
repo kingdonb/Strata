@@ -4,7 +4,11 @@ This fork is upstream Strata plus a small set of additions. It publishes its own
 update feed, the one-line installers and the Terminal (Control) packages, tagged `-mbp.rtx.N`; every engine is upstream's
 (from v0.2.23; earlier releases carried the fork's own Inkling engine for Linux CUDA 13, see "Releasing from the fork").
 
-- Base: upstream **v0.2.23**, merged on 2026-11-28 with an ordinary `git merge` (11 files in conflict). Upstream 0.2.23
+- Base: upstream **v0.2.24**, merged on 2026-12-02 with an ordinary `git merge` (12 files in conflict). Upstream 0.2.24's
+  new app adds its own built-in agent tool servers (a visual browser, a memory) beside the fork's built-in Strata tools,
+  and its own Tools button in the composer, which replaced the fork's; the fork keeps its tool approval for the Strata
+  tools in Plan mode, the connected-servers line in the context panel, and the tool results it hands back to the engine.
+  Upstream v0.2.23 (merged 2026-11-28, 11 files in conflict)
   has its own CUDA picture reader for Inkling (`engine/src/inkling2/cuda/ink_vision_cuda.cuh`), so the fork dropped its
   own (owner decision, 2026-11-28): `engine/src/inkling2/` is upstream's again, byte for byte, and with it the fork's
   CPU fallback (`--vision-cpu-max-tokens`), the `strata-inkling-vision-check` tool and Control's `BUILD.json` check for
@@ -15,7 +19,7 @@ update feed, the one-line installers and the Terminal (Control) packages, tagged
   `tools/`; the fork's own scripts are in `tools/fork/`. The fork's five Settings strings are `s9900`-`s9904`, far
   from upstream's numbering, which took the fork's earlier numbers twice.
 - Upstream 0.2.14 removed DeepSeek V4.1-Flash from the tree. The fork follows: it has no DeepSeek either.
-- Versions: upstream's (app and Terminal 0.2.23, Control 0.1.70, engines 0.1.70). The fork no longer keeps a version
+- Versions: upstream's (app and Terminal 0.2.24, Control 0.1.72, engines 0.1.72). The fork no longer keeps a version
   line of its own. A fork release will add a suffix to upstream's number (owner decision, 2026-11-14).
 - Updates: a Terminal installed from a fork release reads the fork's signed feed
   (`github.com/kingdonb/Strata/releases/latest/download`, key `e52bcd0bc55781a9`), so `strata update` installs the
@@ -26,7 +30,7 @@ update feed, the one-line installers and the Terminal (Control) packages, tagged
 
 ## What the fork adds
 
-Everything else in the tree is upstream's file, byte for byte. `git diff v0.2.23 HEAD --stat` lists the whole
+Everything else in the tree is upstream's file, byte for byte. `git diff v0.2.24 HEAD --stat` lists the whole
 difference.
 
 | Addition | Where |
@@ -70,7 +74,7 @@ After a merge:
    ```
 
    Many tests fail on a Mac on pristine upstream too. Compare with the same run of the upstream tag
-   (`tools/fork/check_guarded.sh v0.2.23`) before reading a failure as the fork's.
+   (`tools/fork/check_guarded.sh v0.2.24`) before reading a failure as the fork's.
    After adding a `STRATA_*` setting to the engine, add it to `terminal/data/settings-register.json` (run
    `python tools/settings_register.py`, keep only the new entries, fill in `status`, `owner`, `note`); after adding a
    folder under `docs/bench-results`, run `python tools/bench_results_index.py` in a clean checkout.
@@ -79,7 +83,7 @@ After a merge:
    `prefix_plan_test`, `moe_sim`).
 3. Run the Qwen3.6 gates on the Mac with the model loaded. The commands are in [QWEN36_METAL.md](QWEN36_METAL.md).
 
-Push the upstream tags the fork merged (`v0.2.2`, `v0.2.3.1`, `v0.2.13.1`, `v0.2.14`, `v0.2.14.1`, `v0.2.15`, `v0.2.16`, `v0.2.17`, `v0.2.18`, `v0.2.19`, `v0.2.20`, `v0.2.21`, `v0.2.22`, `v0.2.23` so far) to the fork, not every upstream tag.
+Push the upstream tags the fork merged (`v0.2.2`, `v0.2.3.1`, `v0.2.13.1`, `v0.2.14`, `v0.2.14.1`, `v0.2.15`, `v0.2.16`, `v0.2.17`, `v0.2.18`, `v0.2.19`, `v0.2.20`, `v0.2.21`, `v0.2.22`, `v0.2.23`, `v0.2.24` so far) to the fork, not every upstream tag.
 
 ### Names the two sides share
 
