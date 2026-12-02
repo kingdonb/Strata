@@ -1,8 +1,9 @@
 import { sessionTitle} from '../lib/session-title';
 import { tr } from '../lib/i18n';
 /** Conversation statistics are deliberately separate from engine telemetry. */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Btn, Dialog, IconBtn } from '../components/ui';
+import { api } from '../lib/client';
 import { tokens } from '../lib/format';
 import { go, useStore } from '../lib/store';
 import { useNative } from '../lib/native';
@@ -14,6 +15,13 @@ export function ContextPanel({ session, open, inline = false, onClose }: {
     onClose: () => void;
 }) {
     const library = useStore(s => s.library);
+    const [agentStatus, setAgentStatus] = useState<{ state?: string; reason?: string } | null>(null);
+    useEffect(() => {
+        if (!open) return;
+        let alive = true;
+        api.get<{ state?: string; reason?: string }>('/api/agent/status').then(s => { if (alive) setAgentStatus(s); }).catch(() => undefined);
+        return () => { alive = false; };
+    }, [open]);
     const [expanded, setExpanded] = useState<Record<string, boolean>>(() => {
         try {
             return JSON.parse(localStorage.getItem('strata.inspector-sections') ?? '{"conversation":true}');
@@ -56,7 +64,7 @@ export function ContextPanel({ session, open, inline = false, onClose }: {
         <p className="xs muted">{tr("Request size is input plus output at completion. It is not a live reading of the model cache. Older messages may have no recorded usage.")}</p>
         {tr(lastRequest?.skillsUsed?.length ? <p className="small">{tr("Instructions sent: ")}{tr(lastRequest.skillsUsed.join(', '))}.</p> : null)}
       </div></details>
-      <details className="disclosure" open={!!expanded.tools} onToggle={e => change('tools', e.currentTarget.open)}><summary>{tr("Tool activity \u00B7 ")}{tr(calls.length)}</summary><div>{tr(calls.length ? calls.map(c => <div className="small" key={c.id}>{c.name} · {tr(c.state)}</div>) : <p className="small muted">{tr("No tool calls in this conversation.")}</p>)}<p className="small">{tr(inventory?.servers?.length ? `Connected: ${inventory.servers.map((s: { name?: string; tools?: unknown[] }) => `${s.name ?? '?'} (${s.tools?.length ?? 0})`).join(', ')}.` : 'No tools are connected to this model. MCP servers configured for the model give it tools.')}</p>{tr(inventory?.servers?.length ? <p className="xs muted">{tr("Connected servers can act on the resources you configured.")}</p> : null)}{tr(toolsLine ? <p className="xs muted">{tr(toolsLine)}</p> : null)}</div></details>
+      <details className="disclosure" open={!!expanded.tools} onToggle={e => change('tools', e.currentTarget.open)}><summary>{tr("Tool activity \u00B7 ")}{tr(calls.length)}</summary><div>{tr(calls.length ? calls.map(c => <div className="small" key={c.id}>{c.name} · {tr(c.state)}</div>) : <p className="small muted">{tr("No tool calls in this conversation.")}</p>)}<p className="xs muted">{agentStatus?.state === 'unavailable' ? tr(agentStatus.reason || "The coding assistant is not available in this environment.") : tr("Tools run according to the chat mode shown in the composer.")}</p>{tr(toolsLine ? <p className="xs muted">{tr(toolsLine)}</p> : null)}</div></details>
       <details className="disclosure" open={!!expanded.engine} onToggle={e => change('engine', e.currentTarget.open)}><summary>{tr("Current engine")}</summary><div><p className="small">{tr(model?.label ?? 'No model loaded')}{tr(library?.mode === 'simulated' ? ' · Example' : '')}</p><p className="xs muted">{tr("The currently loaded model may differ from the model that answered earlier messages.")}</p><div className="row"><Btn size="sm" onClick={() => go('monitor')}>{tr("Monitor")}</Btn><Btn size="sm" onClick={() => go('tuning')}>{tr("Engine")}</Btn></div></div></details>
     </div>
   </aside>;
