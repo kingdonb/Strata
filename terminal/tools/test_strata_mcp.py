@@ -956,12 +956,12 @@ class MacCatalog(unittest.TestCase):
     def test_the_model_list_is_without_ling_while_it_is_unreleased(self):
         s, hw = self.hw(32)
         with self.ling32_released(False), self.qwen4_released(False):
-            self.assertEqual([f["family"] for f in s.model_table(hw)], ["qwen", "unsloth", "gyro", "hy4-flash", "inkling-2-mini"])
+            self.assertEqual([f["family"] for f in s.model_table(hw)], ["qwen", "unsloth", "gyro", "hy4-flash", "inkling-2-mini", "qwen36"])      # this fork: its Mac Qwen3.6 row stays last
 
     def test_the_model_list_ends_with_qwen4_when_it_is_released(self):          # 0.2.26: Qwen4-35B-A3B is released (data/qwen4-sources.json)
         s, hw = self.hw(32)
         with self.ling32_released(True), self.qwen4_released(True):
-            self.assertEqual([f["family"] for f in s.model_table(hw)], ["qwen", "unsloth", "gyro", "hy4-flash", "inkling-2-mini", "ling-3.2-air", "qwen4-35b-a3b"])
+            self.assertEqual([f["family"] for f in s.model_table(hw)], ["qwen", "unsloth", "gyro", "hy4-flash", "inkling-2-mini", "ling-3.2-air", "qwen4-35b-a3b", "qwen36"])   # this fork: its Mac Qwen3.6 row after upstream's
         with self.ling32_released(True), self.qwen4_released(False):
             self.assertNotIn("qwen4-35b-a3b", [f["family"] for f in s.model_table(hw)])
 
