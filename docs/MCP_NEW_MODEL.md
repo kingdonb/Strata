@@ -82,6 +82,14 @@ EOF
 
 - **The file is made readable by you only** (`0600`). An MCP entry with `"headers"` holds a key, so the new file
   should be as private as the one you copied from.
+- **Updates keep it that way** from the first fork release after v0.2.29-mbp.rtx.1. Before that, setup rewrote a run config readable
+  by every user on the machine (`0664` on Ubuntu) when it updated a model, and its `.bak` copy too. If you updated
+  with an earlier release, check with `ls -l ~/.local/share/strata/install/` and make each config that holds a key
+  private again:
+
+  ```bash
+  cd ~/.local/share/strata/install && for f in strata-*.json*; do grep -q '"headers"\|"api_key"' "$f" && chmod 600 "$f"; done
+  ```
 - **To copy one server**, not all of them, replace the `dst["mcp_servers"] = ...` line with
   `dst.setdefault("mcp_servers", {})["chudmax-tickets"] = src["mcp_servers"]["chudmax-tickets"]`.
 - **You don't need to copy the built-in `strata` server.** On chudmax it was offered next to `chudmax-tickets`

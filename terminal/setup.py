@@ -74,6 +74,7 @@ from strata_control import netpolicy
 
 tls.install()      # #3722: HTTPS checks the server against the operating system's certificates (what Chrome and curl.exe do)
 from strata_control import atomic
+from strata_control import private_config      # kingdonb fork: run configs with a key stay owner-only
 from strata_control import prepared_files
 from strata_control import drafter_source
 from strata_control import state_epoch
@@ -4518,9 +4519,10 @@ def migrate_run_configs(folder) -> list:
         if new is None:
             continue
         try:
-            shutil.copyfile(path, path.with_name(path.name + ".bak"))
+            private_config.copy_keeping_mode(path, path.with_name(path.name + ".bak"))
             tmp = path.with_name(path.name + ".tmp")
             tmp.write_text(json.dumps(new, indent=1), encoding="utf-8")
+            private_config.chmod_for(tmp, path, new)        # kingdonb fork, as write_config
             atomic.replace(tmp, path)
             moved.append(path.name)
         except OSError:
@@ -7996,6 +7998,7 @@ def write_config(path: Path, cfg: dict):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
+    private_config.chmod_for(tmp, path, cfg)          # kingdonb fork: a key stays owner-only, and a rewrite never widens the mode
     atomic.replace(tmp, path)
     _RUN_CONFIGS.append(Path(path))
 
@@ -8345,7 +8348,7 @@ def write_setup_config(cfg_path: Path, cfg: dict, source: Path | None = None, ex
     if cfg_path.is_file() and old != cfg:
         bak = cfg_path.with_name(cfg_path.name + ".bak")
         try:
-            shutil.copyfile(cfg_path, bak)
+            private_config.copy_keeping_mode(cfg_path, bak)   # kingdonb fork: the copy keeps the config's mode
         except OSError as e:
             warn(f"could not keep a copy of the earlier {cfg_path.name} ({e.strerror or e})")
             bak = None
