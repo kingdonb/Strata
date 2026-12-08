@@ -20,6 +20,7 @@ permissions:
 
 jobs:
   metal-link:
+    if: ${{ github.repository_owner != 'kingdonb' || github.event_name == 'workflow_dispatch' || vars.FORK_MAC_CI == 'on' }}  # kingdonb fork: no Mac CI unless asked (docs/MAC_RUNNER.md)
     # the macOS 26 SDK: engine/metal/src/mtl_rt.mm names MTLGPUFamilyMetal4 (and MTLCompileOptions.mathMode, macOS 15) behind @available,
     # which is a run-time check; the names must still be in the SDK the engine is compiled against
     runs-on: macos-26

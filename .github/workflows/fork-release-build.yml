@@ -7,11 +7,22 @@
 # Before packaging, tools/fork/fork_release.py bakes the fork's release address and public feed key into the checkout.
 name: Fork release build
 
+#
+# The Mac job is the costly one: GitHub's macOS runners are often out of capacity and cancel it. By hand, `mac_runner`
+# picks GitHub's runner or the owner's own Mac (docs/MAC_RUNNER.md: start that runner first). A push to a fork-release/**
+# branch uses GitHub's. A tag push does not build: the release was built before it was tagged, and that second build
+# was never used.
 on:
   workflow_dispatch:
+    inputs:
+      mac_runner:
+        description: "where the macOS Control package builds: github (GitHub's macos-15) or self (the owner's Mac, docs/MAC_RUNNER.md)"
+        required: false
+        default: github
+        type: choice
+        options: [github, self]
   push:
     branches: ['fork-release/**']
-    tags: ['v*-mbp.rtx.*']
 
 permissions:
   contents: read
@@ -25,7 +36,9 @@ jobs:
         include:
           - { os: ubuntu-24.04, target: linux-x86_64, platform: linux-x86_64 }
           - { os: macos-15,     target: darwin-arm64, platform: macos-arm64 }
-    runs-on: ${{ matrix.os }}
+    # The labels are the ones docs/MAC_RUNNER.md registers. On a push, inputs.mac_runner is empty: GitHub's runner.
+    runs-on: ${{ (matrix.platform == 'macos-arm64' && inputs.mac_runner == 'self') && fromJSON('["self-hosted", "macOS", "ARM64", "strata-fork-mac"]') || matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
