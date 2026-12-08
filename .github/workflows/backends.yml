@@ -162,6 +162,7 @@ jobs:
 
   metal:
     name: Metal strata
+    if: ${{ github.repository_owner != 'kingdonb' || github.event_name == 'workflow_dispatch' || vars.FORK_MAC_CI == 'on' }}  # kingdonb fork: no Mac CI unless asked (docs/MAC_RUNNER.md)
     # the macOS 26 SDK: engine/metal/src/mtl_rt.mm names MTLGPUFamilyMetal4 behind @available (a run-time check); the names must be in the SDK
     runs-on: macos-26
     timeout-minutes: 60

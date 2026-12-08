@@ -151,6 +151,8 @@ The steps of a release `vX-mbp.rtx.N`:
 1. Push the commit to a branch named `fork-release/...`, or run the "Fork release build" workflow by hand. It bakes,
    builds the Terminal for Linux x86_64 and macOS arm64, smoke-tests it and packs it as the feed's Control package.
    Download the two `fork-control-*` artifacts into one folder `RELEASE` (`control/`, `install.sh`, `install.ps1`).
+   This is the only job the fork runs on a Mac; when GitHub's Mac runners are busy, run it on the owner's Mac
+   ([MAC_RUNNER.md](MAC_RUNNER.md)).
 2. Download upstream's `strata-feed.json` and `strata-feed.json.sig` of the same version, then:
 
    ```
