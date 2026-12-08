@@ -33,8 +33,14 @@ build a tag started was a second one that nothing used.
 For a release when GitHub's Mac runners are busy. It runs one job and then removes itself (an *ephemeral* runner), so
 nothing stays registered between releases.
 
-**Not tried yet.** The first run will show whether the job needs more on the Mac than the workflow installs itself
-(Python 3.12 through `actions/setup-python`). Record what you find here.
+**What the first tries found (2026-12-08):**
+- `actions/setup-python` doesn't work on this runner. Its macOS Python is an installer package that writes to
+  `/Users/runner/hostedtoolcache` and installs with `sudo`. GitHub's own Macs allow that; the runner user here must
+  not. The job asked for a password in the runner's terminal, then failed with "strata-runner is not in the sudoers
+  file". So on this runner the release build installs Python 3.12 with `uv` into the job's own folder instead, with
+  no sudo. **Never give `strata-runner` sudo** to make a job pass.
+- The runner user's PATH can include folders from the owner's shell setup (here `/Users/yebyen/.orbstack/bin`). The
+  job is denied access to them, as it should be, and the log shows a harmless "permission denied" for each.
 
 ### Rules
 
