@@ -504,3 +504,5 @@ def write(path: Path, cfg: dict) -> None:
         cfg = {**saved_mcp, **cfg}
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     Path(path).write_text(json.dumps(cfg, indent=1) + "\n", encoding="utf-8")
+    from strata_control import private_config     # kingdonb fork: a config with a key (an MCP server's header) stays owner-only
+    private_config.chmod_for(path, path, cfg)
