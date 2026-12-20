@@ -47,13 +47,13 @@ Implementation of the engine happens later, off that plan.
 
 ## Open Questions
 
-1. **One node or two?** The brief serves from "the `rtx` box" but reads hardware over SSH from "`chudmax`", with
-   identical specs (i5-10400, 76 GB RAM, RTX 5060 Ti 16 GB). You say there is one GPU node. Are `rtx` and `chudmax`
-   the same machine under two names? The prompt currently says "the GPU node" and quotes the brief's names.
-2. **Quantization decision timing:** the brief leaves "who quantizes Cascade 3" open (a vetted source vs the fork
-   quantizing NVIDIA's BF16 itself, with a 2.5-4 h estimate on the node). Should the decision be made before Gemini
-   starts, or should Gemini's plan present the corrected estimate and ask you as its first decision point? The
-   prompt currently assumes the latter.
-3. **Gemini's working setup:** should the prompt tell Gemini to open/refresh the PR on `wolf/cascade-3` itself
-   (assuming it has push access to kingdonb/Strata), or will you open the PR and have Gemini only push to the
-   branch? The prompt currently assumes it can push and refresh the PR.
+Resolved in design review, 2026-12-20:
+
+1. **One node.** The one GPU node is `chudmax` (the brief's "rtx box" is the same machine under its serving name;
+   identical hardware). The plan says so in one place instead of straddling two names.
+2. **Who quantizes stays open but non-blocking.** It only gates the 16 GB shipping pack; the reference run and the
+   BF16 bring-up proceed on NVIDIA's own files regardless. The fork presents both routes to the owner when the pack
+   is built — the plan does not stall on it.
+3. **The PR.** This task finalizes `docs/CASCADE3.md` on `wolf/cascade-3` and proposes the PR against `main` itself.
+   The Gemini prompt (design.md §4) becomes the handoff artifact for the separate child tickets that drive the
+   implementation.

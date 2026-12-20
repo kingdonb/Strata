@@ -66,110 +66,93 @@ Grounding for the prompt; each item is marked by how it was obtained.
 
 1. **The deliverable of this phase is the prompt, embedded in §4 below.** No Strata code changes; the brief itself
    already does the planning homework and is good.
-2. **The prompt is plan-only.** Gemini turns the brief into the final ordered, testable plan and gets it merged;
-   engine implementation is follow-up work off that plan (by Gemini or another agent — the plan is written to be
-   executor-agnostic).
-3. **Build off the existing branch.** The prompt points at `wolf/cascade-3` and its `docs/CASCADE3.md`; Gemini
-   updates the doc, refreshes the PR against `main`, and keeps the status table truthful.
-4. **Engine shape: the prompt states the lean (sibling engine borrowing NemoChonk's expert pool, squared-ReLU and
-   routing kernels, server glue) with the evidence, and leaves the final call to Gemini's plan** — the brief already
-   schedules that decision at step 3, after the reference exists. A mode inside NemoChonk fights three-residual
-   hyper-connections, `ME` block merging, the Tekken tokenizer and the `nemochonk`-only arch guard; the evidence is
-   in the prompt so Gemini does not re-derive it.
-5. **Correctness-first ordering is preserved and made explicit in the prompt:** reference run → input format →
-   engine → Mamba-2 decode kernel → chunked prefill → memory plan → serving → gates → catalog, each step gated on
-   matching saved reference outputs (first-token logits, per-layer hidden states, 64-greedy-token exact matches).
-   A chunked-vs-token-by-token equivalence test (the ik_llama.cpp `test-mamba2.cpp` pattern) is added as a required
-   gate for the scan.
-6. **The two open decisions stay open** and are routed to the owner inside the prompt; the prompt's job is to make
-   them decidable, not to decide them.
+2. **The plan is finalized by this task; the prompt is the implementation handoff.** Per the review, this task
+   writes the finalized plan into `docs/CASCADE3.md` on `wolf/cascade-3` itself; the separate child tickets that
+   drive implementation are given to Gemini with the prompt in §4, which binds each ticket to the plan's gates and
+   rules.
+3. **Build off the existing branch.** The work lands on `wolf/cascade-3`; the PR goes against `main` with the
+   finalized plan. Engine implementation commits follow as child tickets off the same plan.
+4. **Engine shape: decided in review — a sibling engine.** Its own tree and binary beside NemoChonk's, borrowing
+   NemoChonk's expert pool and its plan, the squared-ReLU and routing kernels, and the server glue. Rationale
+   (recorded in the doc so it is not re-derived): a mode inside NemoChonk fights the three-residual
+   hyper-connections, the `ME` block merging in the pattern parser, the Tekken tokenizer, the `nemochonk`-only arch
+   guard, and the MTP/DSA baggage Cascade lacks. The prompt carries the decision, not the choice.
+5. **Correctness-first ordering is preserved, with sequential-first prefill:** reference run → input format →
+   engine → Mamba-2 decode kernel → **plain sequential prefill matched against the reference first** → chunk-128
+   SSD scan and fused kernels as measured optimizations afterwards → memory plan → serving → gates → catalog. A
+   chunked-vs-token-by-token equivalence test (the ik_llama.cpp `test-mamba2.cpp` pattern) is a required gate when
+   the SSD scan lands.
+6. **Who quantizes stays open but non-blocking:** it only gates the 16 GB shipping pack. The reference run and the
+   BF16 bring-up proceed on NVIDIA's own files regardless; both routes are presented to the owner when the pack is
+   built. No step of the plan stalls on this decision.
 7. **The prompt is harness-agnostic** (works for Neon or Helium): it assumes only repo access, push rights, and
    web/repo reading; nothing depends on the model choice.
 
-## 4. The prompt for Antigravity Gemini
+## 4. The prompt for Antigravity Gemini (implementation handoff)
+
+Updated after review: the plan is finalized by this task in `docs/CASCADE3.md`; the prompt below is what a child
+ticket hands Gemini to implement a step of it.
 
 ```markdown
-# Brief: the final implementation plan for Nemotron-Labs-Cascade-3 on the Wolf train
+# Brief: implement the finalized Cascade-3 plan on the Wolf train (child tickets)
 
-You work in the kingdonb/Strata fork, on branch `wolf/cascade-3`. Your job this pass is to turn the working brief
-in `docs/CASCADE3.md` into the final, ordered, testable implementation plan for bringing up
-`nvidia/Nemotron-Labs-Cascade-3-30B-A3B` as the Wolf train's everyday model — and to get that plan merged. You are
-planning, not writing engine code; engine work starts after the plan is merged.
+You work in the kingdonb/Strata fork. The finalized plan for bringing up
+`nvidia/Nemotron-Labs-Cascade-3-30B-A3B` as the Wolf train's everyday model is `docs/CASCADE3.md` on branch
+`wolf/cascade-3`. Your ticket names the step or slice you implement; this brief binds you to the plan's gates and
+rules while you do it.
 
 ## Read first
 
-1. `docs/CASCADE3.md` on the branch — the working brief (written 2026-12-20): why this model, the full architecture
-   facts from its config.json and modeling code, an 8-step plan, a quantization estimate, and "For the agent who
-   picks this up".
+1. `docs/CASCADE3.md` on the branch — the finalized plan: the architecture facts, the ordered steps with their
+   gates, the decisions already made, and "For the agent who picks this up".
 2. `docs/WOLF.md`, section "Weights only from sources the owner has vetted" — the owner's rules on where weights
    may come from.
 3. `docs/FORK.md` — what this fork is and how it relates to upstream.
 
-## What to do
+## The decisions are made; do not reopen them
 
-1. **Verify the brief against the source before you plan on it.** At minimum: `engine/src/nemochonk/nc_config.hpp`
-   (pattern parser and its ME merging, hyper-connections `num_residuals`/`wide_max_forget`, the `nemochonk`-only
-   GGUF arch guard), `engine/include/strata/nemochonk/nemochonk_kernels.hpp` (`gdp_mamba2_gated_rmsnorm_wo` — the
-   reusable gated-RMSNorm + out_proj), `engine/include/strata/artifact/model_family.hpp` (how families register),
-   `tools/fork/trains/wolf.policy.json` and `wolf.json` (what a new family touches), and the vendored
-   `engine/third_party/strata-gguf-py/gguf/constants.py` (`nemotron_h`, `nemotron_h_moe` tensor lists). Mark
-   anything you did not run as static analysis.
-2. **Research, as reading only (no code into the repo):** the model's `modeling_nemotron_h.py` and `config.json`
-   on Hugging Face; Mamba-2's chunked scan (SSD) so the plan states the algorithm the kernels must implement;
-   `mamba_ssm`'s `mamba_chunk_scan_combined` (prefill, chunk 128) and `selective_state_update` (decode) as the
-   reference semantics; and whether the current llama.cpp knows `nemotron_h_moe` (the converter/quantizer route in
-   the brief's estimate depends on it — record the version you checked). ik_llama.cpp's `docs/README-nemotron.md`
-   is a useful independent reference for Mamba-2 state layouts, kernel constraints and measured hazards.
-3. **Write the final plan into `docs/CASCADE3.md`**, reworking "The plan, in order" so each step carries: files and
-   directories touched, the test or gate that ends it, where it runs (the GPU node vs the Mac), and a rough
-   duration. Specifically:
-   - Step 1 (the reference run) stays first and stays the gate for everything; spell out what is saved (token ids,
-     first-position logits, per-layer hidden states) and where it lives (out of git, out of releases).
-   - The Mamba-2 step splits decode-first: the one-token state update (conv shift + selective scan update) matched
-     against `selective_state_update` before any prefill work; then the chunked scan (chunk 128) matched against
-     `mamba_chunk_scan_combined`; a sequential scan is acceptable as the first prefill only if correct. Add a
-     required equivalence gate: chunked prefill output == token-by-token decode output on a short prompt, the same
-     test idea llama.cpp runs as `test-mamba2.cpp`.
-   - State layout: conv + SSM state per Mamba layer **per sequence slot** (≈2.1 MiB/layer FP32, ~49 MiB/sequence
-     over 23 layers — recompute exactly in the plan), slot-indexed from the first version so parallel slots work;
-     state sizes counted in the context-fit math the way the KV is.
-   - Kernel constraints to note for the CUDA scan: d_state 128, d_head 64, d_conv 4, d_inner 4096 (all inside the
-     usual supported envelope). Carry over the measured hazards as plan notes: bind the stream to every cuBLAS
-     call (out-of-order GEMMs are silently wrong past one chunk), write the final state straight into its cache
-     slot, make the gated-norm input contiguous, tile-transpose the conv input, fuse relu².
-   - The memory plan for the 16 GB card: trunk + 6 attention layers' KV (≈6 KiB/token BF16, plan the full 131072
-     up front) + Mamba states + as many experts as fit, the rest in pinned RAM; log like `[ncx] PLAN` with the
-     resident-expert count.
-   - The engine-shape decision (sibling of NemoChonk vs a mode inside it): state the lean with the evidence
-     (three-residual hyper-connections, ME block merging, the Tekken tokenizer, the `nemochonk`-only arch guard,
-     MTP/DSA baggage that Cascade lacks), make the call in the plan, and record why.
-   - Quantization route: the brief's estimate table is arithmetic, not measurement. Correct it with what you find
-     (llama.cpp `nemotron_h_moe` converter status, disk/RAM reality on the node), then **stop and present both
-     routes** — a quant from a vetted source, or the fork quantizing NVIDIA's BF16 itself — for the owner to
-     choose. Do not pick one.
-4. **Keep the owner's rules while you work** (all of these are already in the brief; they are repeated so nothing
-   depends on memory):
-   - Weights come only from NVIDIA's own files (`nvidia/Nemotron-Labs-Cascade-3-30B-A3B`). No community GGUF or
-     other quant, however convenient, until the owner vets its publisher. Never the abliterated or "Heretic"
-     variants. The model is OpenMDW-1.1, not Apache — the license is read before the model ships.
-   - No ggml or llama.cpp code in the repository — `tools/check_no_ggml.py` fails a release on it. llama.cpp may be
-     built and used *outside* the repo as a reference to compare outputs against.
-   - Pull requests go to kingdonb/Strata against `main`; titles start with the area, e.g. `[Docs] Nemotron-H: plan`
-     or `[Engine] Nemotron-H: Mamba-2 decode`. Never open an issue or PR against upstream (Niko1221/Strata).
-   - Heavy work runs on the GPU node (the brief calls it chudmax/rtx; it is one RTX 5060 Ti 16 GB box). A model is
-     served there from the owner's tmux and the Hermes agent runs on it — do not stop it, ask for the card when
-     GPU work needs it, and leave nothing of yours running. Loading Cascade 3 as the served model later is
-     expected — the everyday model migrates — that is not a planning constraint beyond asking for the card.
-   - Some upstream Python tests start real setups and download tens of GB: run suites in a scratch worktree with
-     the network blocked. `python tools/check` is the whole check before a merge.
-   - Measured numbers always say what they were measured on. Update the status table at the bottom of
-     `docs/CASCADE3.md` as you go.
-5. **Push to `wolf/cascade-3` and refresh the PR against `main`** (open it if none exists) with the plan. Keep the
-   two owner decisions visible at the top of the doc: who quantizes, and anything else you surface. Say in the PR
-   wherever you changed the brief's plan and why.
+- **A sibling engine** — its own tree and binary beside NemoChonk's, borrowing NemoChonk's expert pool and its
+  plan, the squared-ReLU and routing kernels, and the server glue. Not a mode inside NemoChonk.
+- **Correctness first, sequential prefill first.** The reference run (step 1, NVIDIA's BF16 files, saved out of
+  git) gates everything; the Mamba-2 decode kernel comes first, then a plain sequential prefill matched against
+  the reference; the chunk-128 SSD scan and the fused kernels come after it, as measured optimizations.
+- **Who quantizes the model is open but non-blocking.** Bring-up runs on NVIDIA's BF16 files (or a plain lossless
+  conversion of them); only the 16 GB shipping pack waits on the decision, which goes to the owner when the pack
+  is built. Do not stall on it and do not decide it.
 
-Out of scope, do not plan for: a drafter, vision (Cascade 3 has none), multi-GPU, the `mbp.rtx` train, and any
-engine implementation in this pass.
+## What to do (per ticket)
+
+1. Work only the step your ticket names, and keep the plan's gate for it: match the saved reference outputs
+   (token ids, first-position logits, per-layer hidden states to BF16 tolerance; 64 greedy tokens on three prompts
+   exact, or the difference explained) before the step is done.
+2. For Mamba-2 work: conv + SSM state per Mamba layer per sequence slot (about 49 MiB per sequence in FP32),
+   slot-indexed from the first version so parallel slots work, and counted in the context-fit math the way the KV
+   is. Carry the measured hazards: bind the stream to every cuBLAS call (out-of-order GEMMs are silently wrong
+   past one chunk length), write the final state straight into its cache slot, make the gated-norm input
+   contiguous, tile-transpose the conv input, fuse relu². When the chunk-128 SSD scan lands, the
+   chunked-prefill-vs-token-by-token equivalence gate (llama.cpp's `test-mamba2.cpp` idea) is required.
+3. Where reading helps (no code into the repo): the model's `modeling_nemotron_h.py` and `config.json` on Hugging
+   Face; `mamba_ssm`'s `mamba_chunk_scan_combined` and `selective_state_update` as the reference semantics;
+   ik_llama.cpp's `docs/README-nemotron.md` for layouts, kernel constraints and hazards.
+## Rules that bind you
+
+- Weights come only from NVIDIA's own files (`nvidia/Nemotron-Labs-Cascade-3-30B-A3B`). No community GGUF or other
+  quant, however convenient, until the owner vets its publisher. Never the abliterated or "Heretic" variants. The
+  model is OpenMDW-1.1, not Apache — the license is read before the model ships.
+- No ggml or llama.cpp code in the repository — `tools/check_no_ggml.py` fails a release on it. Write the kernels;
+  llama.cpp may be built outside the repo as a reference to compare outputs against, never copied in.
+- Pull requests go to kingdonb/Strata against `main`; titles start with the area, e.g. `[Engine] Nemotron-H:
+  Mamba-2 decode`. Never open an issue or PR against upstream (Niko1221/Strata).
+- Heavy work runs on the one GPU node (the plan calls it both the rtx box and chudmax — same machine). The owner's
+  Hermes agent runs on the model served there: do not stop it, ask for the card when GPU work needs it, and leave
+  nothing of yours running. Loading Cascade 3 as the served model later is expected — the everyday model migrates.
+- Some upstream Python tests start real setups and download tens of GB: run suites in a scratch worktree with the
+  network blocked. Before a code merge run the whole `python tools/check` (`--only STEP` runs one step); a
+  docs-only change runs the docs checks rather than the whole check.
+- Measured numbers always say what they were measured on; static reading is marked as static. Update the status
+  table at the bottom of `docs/CASCADE3.md` as you go.
+
+Out of scope: a drafter, vision (Cascade 3 has none), multi-GPU, the `mbp.rtx` train.
 ```
 
 ## 5. Notes for future agents (learnings)
@@ -187,5 +170,13 @@ engine implementation in this pass.
 - **Hermes-on-the-node:** the GPU node serves a model from the owner's tmux for the Hermes agent; the brief and the
   prompt both encode "do not stop it, ask for the card, leave nothing running". Per the owner, Hermes migrating to
   the newly loaded model is normal operation, not a risk to plan around.
-- **Two names, one box?** The brief uses `rtx` (serving target) and `chudmax` (SSH-read hardware) with identical
-  specs — flagged in requirements.md Open Questions rather than guessed.
+- **Two names, one box (resolved in review):** the brief's `rtx` (serving target) and `chudmax` (SSH-read
+  hardware) are the same machine; the finalized `docs/CASCADE3.md` states it once, in "Where the work runs".
+
+## 6. Implementation notes (post-review)
+
+- Reviewer locked the decisions: sibling engine (NemoChonk expert pool, squared-ReLU/routing kernels, server
+  glue); sequential Mamba-2 prefill before the chunk-128 SSD/fused work; who-quantizes non-blocking (only the
+  16 GB shipping pack waits); no full `tools/check` for docs-only updates; ask before stopping Hermes on chudmax.
+- `docs/CASCADE3.md` was updated accordingly on `wolf/cascade-3` (decisions, one-node naming, status table); the
+  PR against `main` is proposed from that branch. Child tickets drive the implementation; §4 is their handoff.
