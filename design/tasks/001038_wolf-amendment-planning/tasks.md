@@ -8,5 +8,5 @@
 - [x] Walk the plan and prompt through review; the reviewer locked the open decisions: sibling engine, sequential Mamba-2 prefill first, who-quantizes is non-blocking, no full `tools/check` for docs-only updates
 - [x] Fold the reviewer decisions into design.md and requirements.md (lock sibling engine, sequential-first ordering, non-blocking quantization; resolve the open questions)
 - [x] Finalize `docs/CASCADE3.md` on `wolf/cascade-3`: record the sibling-engine decision, sequential-first Mamba-2 prefill, non-blocking quantization, one-node naming, update the status table
-- [~] Merge `origin/main` into `wolf/cascade-3` (already an ancestor — mergeable), push, and propose the PR against `main`
-- [ ] After merge: the Gemini prompt (design.md §4, updated to implementation framing) is the handoff artifact for the implementation child tickets
+- [x] Merge `origin/main` into `wolf/cascade-3` (already an ancestor — mergeable), push, and propose the PR against `main` — done: **PR #74 is open** (https://github.com/kingdonb/Strata/pull/74)
+- [x] Handoff delivered: the Gemini prompt (design.md §4, implementation framing) is the artifact for the implementation child tickets; PR #74 awaits merge on GitHub
