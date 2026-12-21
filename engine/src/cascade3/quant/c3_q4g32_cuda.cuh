@@ -196,6 +196,22 @@ cudaError_t c3_q4g32_cuda_relu2(float* __restrict__ d_x, int n, cudaStream_t str
     return cudaGetLastError();
 }
 
+// The batched-prefill dequant: out[row, col] = bf16(q(row, col) * scale(row, col / 32)).  The
+// fast path takes the STRATA_DQ_FAST store shape (src/kernels/cuda/dequant_bf16.cu's Q6_K /
+// IQ4_XS warp kernels): a warp covers 8 groups at a time, 4 lanes per group, and one lane
+// decodes the 8 consecutive values its group's packed bytes 4*(lane&3) .. +3 hold - 4 __ldg
+// byte reads (the packed base's alignment is not promised, so no 4-byte load), one group scale
+// (the group's first lane decodes the 2 FP16 bytes and the quartet shares it with one
+// __shfl_sync), 4 bf16 pairs through __floats2bfloat162_rn, and one 16-byte uint4 store.  Every
+// value is the scalar path's expression on the same operands - the same nibble math, the same
+// FP16 widen, the same q * scale product, and a conversion that rounds to nearest even exactly
+// like __float2bfloat16 - so the two paths write the same bits.  The uint4 store needs the row
+// base 16-byte aligned (a cudaMalloc buffer is; cols % 32 == 0 keeps every (group, lane) store
+// offset 16-byte aligned behind it): the check is uniform over the grid, so an unaligned d_out
+// just takes the scalar fallback below - the previous shape, one lane per column, unchanged.  A
+// warp's 8-group batch can hang off the row's last groups (gmax % 8): the tail quartets re-read
+// the last group and store nothing, so the __shfl_sync keeps its full mask.  The launcher packs
+// 4 warps (128 threads = 4 rows) per block, unchanged.
 __global__ void c3_q4g32_dequant_bf16_kernel(const uint8_t* __restrict__ packed,
                                              __nv_bfloat16* __restrict__ out, int cols,
                                              int n_rows) {
@@ -208,6 +224,45 @@ __global__ void c3_q4g32_dequant_bf16_kernel(const uint8_t* __restrict__ packed,
     const uint8_t* prow = packed + static_cast<size_t>(row) *
                                        (static_cast<size_t>(gmax) * kC3Q4GroupBytes);
     __nv_bfloat16* orow = out + static_cast<size_t>(row) * static_cast<size_t>(cols);
+    if ((reinterpret_cast<uintptr_t>(orow) & (sizeof(uint4) - 1u)) == 0u) {
+        // the STRATA_DQ_FAST path: 8 groups per warp iteration, 4 lanes per group
+        for (int g0 = 0; g0 < gmax; g0 += 8) {
+            const int gq = g0 + (lane >> 2);          // this quartet's group within the batch of 8
+            const int g = gq < gmax ? gq : gmax - 1;  // a tail quartet re-reads the last group
+            const int t = lane & 3;                   // 8 values = the group's 4 packed bytes 4*t..
+            const uint8_t* grp = prow + static_cast<size_t>(g) * kC3Q4GroupBytes;
+            float s = 0.0f;
+            if (t == 0) {  // the group's FP16 scale, 2 bytes LE, one decode, quartet-wide
+                const unsigned sb = static_cast<unsigned>(__ldg(grp)) |
+                                    (static_cast<unsigned>(__ldg(grp + 1)) << 8);
+                s = __half2float(__ushort_as_half(static_cast<unsigned short>(sb)));
+            }
+            s = __shfl_sync(0xFFFFFFFFu, s, lane & ~3);  // one decode, every lane of the quartet uses it
+            const uint32_t word =
+                static_cast<uint32_t>(__ldg(grp + 2 + t * 4)) |
+                (static_cast<uint32_t>(__ldg(grp + 3 + t * 4)) << 8) |
+                (static_cast<uint32_t>(__ldg(grp + 4 + t * 4)) << 16) |
+                (static_cast<uint32_t>(__ldg(grp + 5 + t * 4)) << 24);
+            uint32_t pairs[4];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                const unsigned byte = (word >> (i * 8)) & 0xFFu;  // columns 8t+2i (lo) and 8t+2i+1 (hi)
+                const int q0 = c3_q4g32_nibble_q(byte & 0xFu);
+                const int q1 = c3_q4g32_nibble_q(byte >> 4);
+                const __nv_bfloat162 p = __floats2bfloat162_rn(static_cast<float>(q0) * s,
+                                                               static_cast<float>(q1) * s);
+                pairs[i] = static_cast<uint32_t>(__bfloat16_as_ushort(p.x)) |
+                           (static_cast<uint32_t>(__bfloat16_as_ushort(p.y)) << 16);
+            }
+            if (gq < gmax) {
+                *reinterpret_cast<uint4*>(orow + static_cast<size_t>(g) * kC3Q4GroupSize +
+                                          static_cast<size_t>(t) * 8u) =
+                    make_uint4(pairs[0], pairs[1], pairs[2], pairs[3]);
+            }
+        }
+        return;
+    }
+    // the scalar fallback: the previous shape, one lane per column (an unaligned d_out)
     for (int g = 0; g < gmax; ++g) {
         const uint8_t* grp = prow + static_cast<size_t>(g) * kC3Q4GroupBytes;
         float s = 0.0f;

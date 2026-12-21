@@ -63,7 +63,9 @@
 
 #include "c3_gpu_engine.hpp"
 
+#include <algorithm>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace strata::cascade3::gpu {
@@ -487,13 +489,17 @@ __global__ void c3_gpu_dt_decay_batch_kernel(const float* __restrict__ ip,
 // chunk).  The elementwise state update is the decode kernel's formula and order exactly;
 // only the y dot's reduce differs (block tree, not the decode kernel's serial loop) - the
 // one tolerance-level piece of the recurrence, and the state (what the parity check gates
-// tightest) is untouched by it.  The final state lands after the last token.
+// tightest) is untouched by it.  The warp partials are double-buffered by token parity, so
+// one __syncthreads per token orders them: the next token fills the other buffer, and the
+// one after that cannot reach this buffer before the reader passed the intervening
+// barriers - the partials, their order and the y sum stay the previous kernel's bitwise.
+// The final state lands after the last token.
 __global__ void c3_gpu_ssm_chunk_kernel(const float* __restrict__ conv_out,
                                         const float* __restrict__ dt, const float* __restrict__ decay,
                                         const float* __restrict__ d_skip, float* __restrict__ y,
                                         float* __restrict__ ssm_state, int n_tokens) {
     using D = C3Mamba2Dims;
-    __shared__ float warp_red[D::kDState / 32];  // the 4 warps' dot partials
+    __shared__ float warp_red[2][D::kDState / 32];  // the 4 warps' dot partials, by token parity
     const int idx = blockIdx.x;                  // head * head_dim + dim
     const int s = threadIdx.x;                   // this lane's state element
     const int h = idx / D::kHeadDim;
@@ -511,15 +517,16 @@ __global__ void c3_gpu_ssm_chunk_kernel(const float* __restrict__ conv_out,
         float p = c[s] * st;
 #pragma unroll
         for (int off = 16; off > 0; off >>= 1) p += __shfl_down_sync(0xffffffffu, p, off);
-        if ((s & 31) == 0) warp_red[s >> 5] = p;
+        if ((s & 31) == 0) warp_red[t & 1][s >> 5] = p;
         __syncthreads();
         if (s == 0) {
             float total = 0.0f;
 #pragma unroll
-            for (int wi = 0; wi < D::kDState / 32; ++wi) total += warp_red[wi];
+            for (int wi = 0; wi < D::kDState / 32; ++wi) total += warp_red[t & 1][wi];
             y[(size_t)t * (size_t)D::kDInner + (size_t)idx] = total + d_skip[h] * x;
         }
-        __syncthreads();
+        // no second barrier: token t + 1 writes the other buffer, and token t + 2's write to
+        // this one waits behind the two barriers its reader passes in between
     }
     ssm_state[(size_t)idx * (size_t)D::kDState + (size_t)s] = st;
 }
@@ -1855,10 +1862,15 @@ cudaError_t C3GpuEngine::prefill_chunk(int slot, const int* tokens, int n_tokens
             if (resident_slots_ <= 0) return cudaErrorInvalidValue;
 
             // Scan-resistant scheduling:
-            //   1. Resident hits and empty-slot fills run directly in the VRAM pool (filling
-            //      the pool once during the first chunk; never evicting resident experts during
-            //      a prefill scan, which eliminates Belady/cyclic LRU thrashing).
-            //   2. Cold misses once the pool is full stream through the 2-slot double-buffered
+            //   1. Resident hits and empty-slot fills run directly in the VRAM pool (the
+            //      pool fills once over the first chunks; never evicting resident experts
+            //      during a prefill scan, which eliminates Belady/cyclic LRU thrashing).
+            //   2. The empty-slot fill is balanced per MoE layer while the pool is not yet
+            //      full: each layer seats its own hottest routed groups (group_count desc,
+            //      ties by group index) up to a fair quota (capacity / n_moe, +1 on the
+            //      first capacity % n_moe layers), so Turn 1 starts with every layer's hot
+            //      set resident instead of the first-seen layers holding every slot.
+            //   3. Cold misses beyond the quota stream through the 2-slot double-buffered
             //      d_prefill_scratch_[0..1] on h2d_stream_, overlapping PCIe H2D with Tensor Core
             //      compute (starting with cold_groups[0..1] prefetched while hits compute!).
             std::vector<int> res_groups;
@@ -1866,12 +1878,38 @@ cudaError_t C3GpuEngine::prefill_chunk(int slot, const int* tokens, int n_tokens
             res_groups.reserve((size_t)n_groups);
             cold_groups.reserve((size_t)n_groups);
             int free_slots = lru_.capacity() - lru_.resident_count();
+            // The warm fill: admit the layer's hottest non-resident groups first, up to
+            // what is left of the layer's quota.  The count is over the layer's whole
+            // expert range, so explicit preloads and earlier chunks' fills count too; a
+            // layer past its quota (or a full pool) admits nothing.  Everything not
+            // admitted stays cold and never evicts a resident expert.
+            std::vector<uint8_t> admit((size_t)n_groups, 0);
+            if (free_slots > 0) {
+                const int moe_layer = e_i - 1;
+                const int n_moe = n_moe_ > 0 ? n_moe_ : 1;
+                int layer_left =
+                    std::max(1, lru_.capacity() / n_moe) +
+                    (moe_layer < lru_.capacity() % n_moe ? 1 : 0);
+                for (int j = 0; j < E::kNExperts; ++j)
+                    if (lru_.resident(expert_gid(moe_layer, j))) --layer_left;
+                if (layer_left > 0) {
+                    std::vector<std::pair<int, int>> cand;  // (-count, g): ascending sort = hottest first
+                    cand.reserve((size_t)n_groups);
+                    for (int g = 0; g < n_groups; ++g)
+                        if (lru_.slot_of(group_gid[(size_t)g]) < 0)
+                            cand.emplace_back(-group_count[(size_t)g], g);
+                    std::sort(cand.begin(), cand.end());
+                    for (const auto& c : cand) {
+                        if (layer_left <= 0 || free_slots <= 0) break;
+                        admit[(size_t)c.second] = 1;
+                        --layer_left;
+                        --free_slots;
+                    }
+                }
+            }
             for (int g = 0; g < n_groups; ++g) {
                 const int gid = group_gid[(size_t)g];
-                if (lru_.slot_of(gid) >= 0) {
-                    res_groups.push_back(g);
-                } else if (free_slots > 0) {
-                    --free_slots;
+                if (lru_.slot_of(gid) >= 0 || admit[(size_t)g]) {
                     res_groups.push_back(g);
                 } else {
                     cold_groups.push_back(g);
