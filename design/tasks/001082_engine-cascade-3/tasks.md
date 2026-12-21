@@ -21,17 +21,17 @@
       blocking `run_experts` = `start_async` + `wait`, spin-then-park
       (~2000 `_mm_pause`/`yield` then condition variable) for wake, barrier, and done
       waits, destructor joins everything.
-- [~] Create `engine/src/cascade3/gpu/c3_cpu_moe_pool_test.cpp`: parity vs the serial
+- [x] Create `engine/src/cascade3/gpu/c3_cpu_moe_pool_test.cpp`: parity vs the serial
       scalar chain (1e-4) across n_jobs 1..6 x threads {1,2,4,6}; bitwise-identical
       outputs across thread counts and 100+ consecutive epochs (small dims) + full-dims
       spot-checks; dormant (0-thread) lifecycle; blocking vs async equality; clean
       shutdown; CTest `TIMEOUT` set.
-- [ ] Register the pool test in `engine/src/cascade3/CMakeLists.txt` next to
+- [x] Register the pool test in `engine/src/cascade3/CMakeLists.txt` next to
       `c3_gpu_sampling_test` (one `add_executable` + `add_test` block, same warning
       flags, no architecture flags anywhere).
-- [ ] Validate: standalone `cmake + ctest` green for `engine/src/cascade3/quant` and
+- [x] Validate: standalone `cmake + ctest` green for `engine/src/cascade3/quant` and
       `engine/src/cascade3` (all existing targets still pass, CPU-only, no CUDA needed).
-- [ ] Validate: `python3 tools/check_no_ggml.py --sources` reports 0 problems; the new
+- [x] Validate: `python3 tools/check_no_ggml.py --sources` reports 0 problems; the new
       files contain no ggml/llama.cpp-derived code or wording.
 - [ ] Push the branch to the fork remote and propose the PR titled
       `[Engine] Cascade-3: AVX2+FMA+F16C Q4G32 dot_x4 kernel and CPU MoE worker pool`
