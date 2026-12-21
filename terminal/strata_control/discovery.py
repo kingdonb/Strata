@@ -374,6 +374,10 @@ def footprint(cfg: dict, config: Path | None = None) -> Footprint:
             v = _flag_value(args, flag)
             if v and v.lower().endswith(".strata") and Path(v) not in fp.weights:
                 fp.weights.append(Path(v))
+    if not fp.weights and str(cfg.get("arch") or "").lower() in ("nemotron_h_moe", "nemotron_h"):
+        v = _flag_value(args, "--pack")
+        if v and v.lower().endswith(".c3q") and Path(v) not in fp.weights:
+            fp.weights.append(Path(v))
     if str(cfg.get("arch") or "").lower() == "qwen4exp_q4_lite":      # Qwen4-35B-A3B: the PLE table is part of the model (a missing one is a missing weight)
         v = _flag_value(args, "--ple-gguf")
         if v and v.lower().endswith(".gguf") and Path(v) not in fp.weights:

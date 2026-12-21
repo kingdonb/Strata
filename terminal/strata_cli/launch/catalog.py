@@ -707,6 +707,10 @@ class Catalog:
                         from strata_control import nemochonk_family
                         got = sum(f.stat().st_size for f in folder.glob("*.strata")
                                   if f.name in nemochonk_family.FILES) / 1e9
+                    elif r.family == "cascade-3":
+                        from strata_control import cascade3_family
+                        got = sum(f.stat().st_size for f in folder.glob("*.c3q")
+                                  if f.name in cascade3_family.FILES) / 1e9
                     elif r.family == "qwen4-35b-a3b":
                         from strata_control import qwen4_family
                         gguf_names = {v[0] for v in qwen4_family.gguf_files(r.model).values()}      # this quant's shard 1 and the shared files
@@ -792,7 +796,7 @@ class Catalog:
         _m, families, _c, _s = self.tables()
         all_families = _merge_families(self, families)
         models = Path(base) / "models"
-        if all_families.get(family, {}).get("hy4") or all_families.get(family, {}).get("inkling") or all_families.get(family, {}).get("ling32") or all_families.get(family, {}).get("qwen4"):
+        if all_families.get(family, {}).get("hy4") or all_families.get(family, {}).get("inkling") or all_families.get(family, {}).get("ling32") or all_families.get(family, {}).get("qwen4") or all_families.get(family, {}).get("cascade3"):
             fam_dir = models / family
             return {"folder": fam_dir, "rule": "exact" if fam_dir.is_dir() else "fallback", "tried": [{"path": fam_dir, "rule": "exact", "exists": fam_dir.is_dir()}]}
         own = models / (all_families[family].get("tag", "") + model)
@@ -833,6 +837,9 @@ class Catalog:
             from strata_control import nemochonk_family
             fmt = kv if kv in nemochonk_fit.KV_LAYER_BYTES else nemochonk_family.DEFAULT_KV                      # nothing said (or another model's word, int8 ...) is the engine's own default, bf16
             return nemochonk_fit.kv_gib(tokens, fmt, dmtp5=False) * 1.073741824      # the 8 DSA layers' K/V by format (bf16 1152 B, q8_0 672, q4_0 416 a token and layer); the 32 GDP layers keep a fixed state
+        if family == "cascade-3":
+            from strata_control import cascade3_family
+            return tokens * cascade3_family.KV_BYTES_PER_TOKEN / 1e9
         if family == "qwen4-35b-a3b":
             from strata_control import qwen4_fit
             return tokens * qwen4_fit.kv_bytes_per_token(kv) / 1e9           # the 10 full-attention layers' K/V by format; the 30 GDN layers keep a fixed state
@@ -918,7 +925,7 @@ class Catalog:
         """The picture setting nobody chose: off for a model that cannot read pictures or an engine without the reader; else on, with the
         reader the one rule of strata_control/vision_reader.py gives: the CPU reader under 24 GB of graphics memory, the GPU reader from 24 GB,
         on every make of card (owner decision 2026-10-18); on a Mac the Metal reader (unified memory). Without a usable graphics card there is nothing to read on: the CPU reader."""
-        if family in ("hy4-flash", "inkling-2-mini", "ling-3.2-air", "nemochonk", "qwen4-35b-a3b"):
+        if family in ("hy4-flash", "inkling-2-mini", "ling-3.2-air", "nemochonk", "qwen4-35b-a3b", "cascade-3"):
             return "on" if images else "off"
         from strata_control import vision_reader as VR
         if not images or self.reader_state() == "missing" or self.pictures_not_on_card():
@@ -933,7 +940,7 @@ class Catalog:
         """T14: an Intel Arc card on Linux whose engine does not carry the picture reader (the engine route that builds the model's pack from the files itself
         fetches none) starts the engine text-only, so offering "Yes" would say "Pictures on" and then answer "I don't see a picture" (USERTEST-LIN, A750).
         An engine that carries the reader (reader_state "present", the B-series decision of 2026-10-22; or strata-hy4's native SYCL vision) keeps pictures on."""
-        if family in ("hy4-flash", "inkling-2-mini", "ling-3.2-air", "nemochonk", "qwen4-35b-a3b") or not sys.platform.startswith("linux"):
+        if family in ("hy4-flash", "inkling-2-mini", "ling-3.2-air", "nemochonk", "qwen4-35b-a3b", "cascade-3") or not sys.platform.startswith("linux"):
             return False
         try:
             return self.engine_backend() == "sycl" and self.reader_state() != "present"

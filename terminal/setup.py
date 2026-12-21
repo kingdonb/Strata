@@ -15836,8 +15836,9 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
         cascade3_tokenizer.convert_files(model_dir / "tokenizer.json", model_dir / "chat_template.jinja", tok_dir)
     ctx = int(getattr(a, "context", None) or cascade3_family.DEFAULT_CONTEXT)
     ctx = max(4096, min(ctx, cascade3_family.MAX_CONTEXT))
+    tag = cascade3_family.TAG + cascade3_family.DEFAULT_BUILD.lower()
     cfg = {
-        "model_name": cascade3_family.TAG + cascade3_family.DEFAULT_BUILD.lower(),
+        "model_name": tag,
         "title": cascade3_family.TITLE,
         "arch": cascade3_family.ARCH,
         "family": cascade3_family.FAMILY,
@@ -15847,9 +15848,13 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
         "tokenizer": str(tok_dir),
         "tokenizer_dir": str(model_dir),
         "port": int(port or 8080),
-        "host": "127.0.0.1",
+        "host": getattr(a, "host", None) or "127.0.0.1",
     }
-    out_cfg = Path(data) / f"strata-{cascade3_family.TAG}{cascade3_family.DEFAULT_BUILD.lower()}.json"
+    if getattr(a, "api_key", None):
+        cfg["api_key"] = a.api_key
+    if getattr(a, "browser", None) is not None:
+        cfg["open_browser"] = a.browser
+    out_cfg = home() / f"strata-{tag.lower()}.json"
     write_config(out_cfg, cfg)
     ok(f"saved Cascade-3 run config to {out_cfg}")
     return 0

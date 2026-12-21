@@ -177,6 +177,8 @@ def assess(catalog, family: str | None, model: str | None, *, vision: str = "off
     data = Path(data_dir) if data_dir else None
     if model_path:
         st.own_files = True
+        if family == "cascade-3":
+            return st
         if family in ("hy4-flash", "inkling-2-mini", "ling-3.2-air", "nemochonk", "qwen4-35b-a3b"):
             from strata_control import hy4_family, inkling_family, ling32_family, nemochonk_family, qwen4_family
             fam_mod = inkling_family if family == "inkling-2-mini" else ling32_family if family == "ling-3.2-air" else nemochonk_family if family == "nemochonk" else qwen4_family if family == "qwen4-35b-a3b" else hy4_family
@@ -264,6 +266,27 @@ def assess(catalog, family: str | None, model: str | None, *, vision: str = "off
     if family and model:
         base = data or Path(catalog.data_dir())
         folder = catalog.model_folder(base, family, model)
+        if family == "cascade-3":
+            from strata_control import cascade3_family
+            expected = cascade3_family.FILES[cascade3_family.PACK_FILE][0]
+            p = folder / cascade3_family.PACK_FILE
+            part = folder / (cascade3_family.PACK_FILE + ".part")
+            got_weights = 0
+            missing_weights = 0
+            try:
+                if p.is_file() and p.stat().st_size == expected and not part.exists():
+                    got_weights = expected
+                elif part.is_file():
+                    got_weights = min(part.stat().st_size, expected)
+                    missing_weights = max(0, expected - part.stat().st_size)
+                else:
+                    missing_weights = expected
+            except OSError:
+                missing_weights = expected
+            st.on_disk_gb = got_weights / 1e9
+            if missing_weights > 0:
+                st.parts.append(Part("weights", "the model", missing_weights / 1e9))
+            return st
         if family in ("hy4-flash", "inkling-2-mini", "ling-3.2-air", "nemochonk", "qwen4-35b-a3b"):
             from strata_control import hy4_family, inkling_family, ling32_family, nemochonk_family, qwen4_family
             fam_mod = inkling_family if family == "inkling-2-mini" else ling32_family if family == "ling-3.2-air" else nemochonk_family if family == "nemochonk" else qwen4_family if family == "qwen4-35b-a3b" else hy4_family
