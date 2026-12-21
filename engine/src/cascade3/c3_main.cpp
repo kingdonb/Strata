@@ -318,7 +318,7 @@ Args parse_args(int argc, char** argv) {
             usage();
             std::exit(0);
         } else if (name == "--version") {
-            std::printf("strata-cascade3 0.1.88.1\n");
+            std::printf("strata-cascade3 0.1.89.1\n");
             std::exit(0);
         } else if (name == "--model-dir") {
             a.model_dir = value(name);
@@ -3262,7 +3262,7 @@ int run_serve_gpu(const Args& a, const C3Config& cfg) {
              "from the copied logits row (top-k/top-p/seed included)");
 
     c3serve::C3SessionOptions opts;
-    opts.engine_name = "0.1.88.1";
+    opts.engine_name = "0.1.89.1";
     opts.arch = "nemotron_h_moe";
     opts.backend = "cuda";  // what computes
     opts.max_ctx = engine.kv_capacity();
@@ -3404,7 +3404,7 @@ int run_serve_cpu(const Args& a, const C3Config& cfg, const std::string& gpu_fie
     }
 
     c3serve::C3SessionOptions opts;
-    opts.engine_name = "0.1.88.1";
+    opts.engine_name = "0.1.89.1";
     opts.arch = "nemotron_h_moe";
     opts.backend = "cpu";  // what computes; the [c3] gpu: lines above say what the GPU does
     opts.max_ctx = static_cast<int>(a.ctx);
