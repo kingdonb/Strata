@@ -80,6 +80,7 @@
 #include "../quant/c3_q4g32_cuda.cuh"
 
 #include "c3_gpu_engine.hpp"
+#include "../c3_host_snap_cache.hpp"  // the KV host buffer's chunk order (the layout contract)
 
 #include <algorithm>
 #include <climits>
@@ -1849,6 +1850,97 @@ cudaError_t C3GpuEngine::restore_slot_states(int slot, const float* src_conv, co
 void C3GpuEngine::set_kv_pos(int slot, int pos) {
     if (slot < 0 || slot >= cfg_.n_slots || pos < 0) return;
     kv_pos_[(size_t)slot] = pos;
+}
+
+// ---- the host-RAM conversation snapshot's copy halves (c3_host_snap_cache.hpp's callers) ----
+//
+// The same per-slot ranges save_slot_states/restore_slot_states move between the pools and the
+// ring's device pairs, with the host kinds: D2H on save, H2D on restore, the stream
+// synchronized before the call returns.  The KV half moves only the planes' written prefix
+// [0, kv_pos) - the only bytes any request has written, never the full capacity - plane by
+// plane into c3_host_snap_cache.hpp's chunk order (the host buffer is 24 chunks of
+// kv_pos x kHeadDim BF16 elements, capacity-independent).
+
+cudaError_t C3GpuEngine::save_slot_states_host(int slot, float* dst_conv_host,
+                                               float* dst_ssm_host, cudaStream_t stream) {
+    using D = C3Mamba2Dims;
+    if (!inited_ || stream == nullptr || dst_conv_host == nullptr || dst_ssm_host == nullptr)
+        return cudaErrorInvalidValue;
+    if (slot < 0 || slot >= cfg_.n_slots) return cudaErrorInvalidValue;
+    const size_t base = (size_t)slot * (size_t)n_mamba_;
+    C3_GPU_CUDA_CHECK(cudaMemcpyAsync(
+        dst_conv_host, d_mamba_conv_ + base * (size_t)D::kConvStatePerSlot,
+        (size_t)n_mamba_ * (size_t)D::kConvStatePerSlot * sizeof(float),
+        cudaMemcpyDeviceToHost, stream));
+    C3_GPU_CUDA_CHECK(cudaMemcpyAsync(
+        dst_ssm_host, d_mamba_ssm_ + base * (size_t)D::kSsmStatePerSlot,
+        (size_t)n_mamba_ * (size_t)D::kSsmStatePerSlot * sizeof(float),
+        cudaMemcpyDeviceToHost, stream));
+    return cudaStreamSynchronize(stream);
+}
+
+cudaError_t C3GpuEngine::restore_slot_states_host(int slot, const float* src_conv_host,
+                                                  const float* src_ssm_host,
+                                                  cudaStream_t stream) {
+    using D = C3Mamba2Dims;
+    if (!inited_ || stream == nullptr || src_conv_host == nullptr || src_ssm_host == nullptr)
+        return cudaErrorInvalidValue;
+    if (slot < 0 || slot >= cfg_.n_slots) return cudaErrorInvalidValue;
+    const size_t base = (size_t)slot * (size_t)n_mamba_;
+    C3_GPU_CUDA_CHECK(cudaMemcpyAsync(
+        d_mamba_conv_ + base * (size_t)D::kConvStatePerSlot, src_conv_host,
+        (size_t)n_mamba_ * (size_t)D::kConvStatePerSlot * sizeof(float),
+        cudaMemcpyHostToDevice, stream));
+    C3_GPU_CUDA_CHECK(cudaMemcpyAsync(
+        d_mamba_ssm_ + base * (size_t)D::kSsmStatePerSlot, src_ssm_host,
+        (size_t)n_mamba_ * (size_t)D::kSsmStatePerSlot * sizeof(float),
+        cudaMemcpyHostToDevice, stream));
+    return cudaStreamSynchronize(stream);
+}
+
+cudaError_t C3GpuEngine::save_slot_kv_prefix(int slot, void* dst_host, int kv_pos,
+                                             cudaStream_t stream) {
+    using A = C3AttnDims;
+    if (!inited_ || stream == nullptr || dst_host == nullptr) return cudaErrorInvalidValue;
+    if (slot < 0 || slot >= cfg_.n_slots) return cudaErrorInvalidValue;
+    if (kv_pos < 0 || kv_pos > cfg_.kv_capacity) return cudaErrorInvalidValue;
+    if (kv_pos == 0) return cudaSuccess;
+    uint8_t* dst = static_cast<uint8_t*>(dst_host);
+    const size_t chunk = (size_t)kv_pos * (size_t)A::kHeadDim * 2;  // one plane's written bytes
+    for (int layer = 0; layer < A::kNLayers; ++layer)
+        for (int kv = 0; kv < 2; ++kv)
+            for (int head = 0; head < A::kNKVHeads; ++head) {
+                const size_t src_elem = c3_attn_kv_plane_base(slot, layer, kv, head, A::kNLayers,
+                                                              A::kNKVHeads, cfg_.kv_capacity,
+                                                              A::kHeadDim);
+                C3_GPU_CUDA_CHECK(cudaMemcpyAsync(
+                    dst + c3_host_snap_chunk_index(layer, kv, head) * chunk, d_kv_ + src_elem,
+                    chunk, cudaMemcpyDeviceToHost, stream));
+            }
+    return cudaStreamSynchronize(stream);
+}
+
+cudaError_t C3GpuEngine::restore_slot_kv_prefix(int slot, const void* src_host, int kv_pos,
+                                                cudaStream_t stream) {
+    using A = C3AttnDims;
+    if (!inited_ || stream == nullptr || src_host == nullptr) return cudaErrorInvalidValue;
+    if (slot < 0 || slot >= cfg_.n_slots) return cudaErrorInvalidValue;
+    if (kv_pos < 0 || kv_pos > cfg_.kv_capacity) return cudaErrorInvalidValue;
+    if (kv_pos == 0) return cudaSuccess;
+    const uint8_t* src = static_cast<const uint8_t*>(src_host);
+    const size_t chunk = (size_t)kv_pos * (size_t)A::kHeadDim * 2;  // one plane's written bytes
+    for (int layer = 0; layer < A::kNLayers; ++layer)
+        for (int kv = 0; kv < 2; ++kv)
+            for (int head = 0; head < A::kNKVHeads; ++head) {
+                const size_t dst_elem = c3_attn_kv_plane_base(slot, layer, kv, head, A::kNLayers,
+                                                              A::kNKVHeads, cfg_.kv_capacity,
+                                                              A::kHeadDim);
+                C3_GPU_CUDA_CHECK(cudaMemcpyAsync(
+                    d_kv_ + dst_elem,
+                    src + c3_host_snap_chunk_index(layer, kv, head) * chunk, chunk,
+                    cudaMemcpyHostToDevice, stream));
+            }
+    return cudaStreamSynchronize(stream);
 }
 
 cudaError_t C3GpuEngine::decode_step_impl_(int slot, int token, int* out_token, cudaStream_t stream,

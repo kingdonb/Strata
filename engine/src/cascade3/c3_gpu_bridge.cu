@@ -148,6 +148,38 @@ void c3_gpu_bridge_set_kv_pos(C3GpuBridge engine, int slot, int pos) {
     impl(engine).set_kv_pos(slot, pos);
 }
 
+// The host-RAM conversation snapshot's copy halves (c3_host_snap_cache.hpp's callers).
+
+int c3_gpu_bridge_save_slot_states_host(C3GpuBridge engine, int slot, void* dst_conv_host,
+                                        void* dst_ssm_host, void* stream) {
+    if (engine == nullptr) return cudaErrorInvalidValue;
+    return static_cast<int>(impl(engine).save_slot_states_host(
+        slot, static_cast<float*>(dst_conv_host), static_cast<float*>(dst_ssm_host),
+        static_cast<cudaStream_t>(stream)));
+}
+
+int c3_gpu_bridge_restore_slot_states_host(C3GpuBridge engine, int slot, const void* src_conv_host,
+                                           const void* src_ssm_host, void* stream) {
+    if (engine == nullptr) return cudaErrorInvalidValue;
+    return static_cast<int>(impl(engine).restore_slot_states_host(
+        slot, static_cast<const float*>(src_conv_host), static_cast<const float*>(src_ssm_host),
+        static_cast<cudaStream_t>(stream)));
+}
+
+int c3_gpu_bridge_save_slot_kv_prefix(C3GpuBridge engine, int slot, void* dst_host, int kv_pos,
+                                      void* stream) {
+    if (engine == nullptr) return cudaErrorInvalidValue;
+    return static_cast<int>(impl(engine).save_slot_kv_prefix(
+        slot, dst_host, kv_pos, static_cast<cudaStream_t>(stream)));
+}
+
+int c3_gpu_bridge_restore_slot_kv_prefix(C3GpuBridge engine, int slot, const void* src_host,
+                                         int kv_pos, void* stream) {
+    if (engine == nullptr) return cudaErrorInvalidValue;
+    return static_cast<int>(impl(engine).restore_slot_kv_prefix(
+        slot, src_host, kv_pos, static_cast<cudaStream_t>(stream)));
+}
+
 int c3_gpu_bridge_decode_step(C3GpuBridge engine, int slot, int token, int* out_token,
                               void* stream) {
     if (engine == nullptr) return cudaErrorInvalidValue;

@@ -278,6 +278,31 @@ STOP arrive mid-request at all; `QUIT`/`EXIT` cancel the running request first, 
 `--serve` is put on the command line by the launcher (server.py's spawn), so the kind's `engine_args` returns
 the config's arguments without it - a config that stores the flag does not get it doubled.
 
+## Serving it: the host snapshot cache (a side request no longer costs the main chat its prefill)
+
+Cascade-3 serves one slot by default, so every request lands on slot 0. A short side request (a title, a
+sub-prompt) ring-misses there, and the engine resets the slot before it prefills - which used to throw away the
+main chat's whole state and made the chat's next turn re-read the entire history (observed 2026-12-21: a 14,634
+token chat, a 333 token side request, then a full 38.3 s re-prefill).
+
+The engine now stashes that state to host RAM before the reset destroys it, and gives it back when the chat's
+next turn arrives. A snapshot is about 6 KiB per context token of KV plus a fixed 47.6 MiB of Mamba-2 state
+(52 MiB at 1K, 144 MiB at 16K, 816 MiB at 128K), and the swap over PCIe takes milliseconds, not seconds:
+
+    [c3] prefix_cache: host_snap saved 799 tokens (52.3 MiB)   <- at the side request's start
+    [c3] prefix_cache: host_snap saved 768 tokens (52.1 MiB)   <- the main chat's checkpoint
+    [c3] prefix_cache: miss lcp=0/832 tokens                   <- the chat's next turn
+    [c3] prefix_cache: host_snap hit 768/832 (5.9 ms)          <- restored; only the new suffix is prefilled
+
+The VRAM prefix cache is untouched and still serves the consecutive turns of one chat for free; the host cache
+only answers the requests the ring cannot. The restore is bitwise-exact (the saved bytes come back unchanged),
+so the interrupted run's output is identical to an uninterrupted one - measured with
+`tools/fork/cascade3_host_snap_parity.py` on a real pack (32 generated tokens bitwise equal after an
+interrupt-and-restore at 768 tokens, 5.9 ms restore, 224 ms request vs 1866 ms uninterrupted).
+
+Host RAM is bounded by `STRATA_C3_HOST_SNAP_MB` (default 2048, at most 4 snapshots, oldest evicted first);
+`STRATA_C3_HOST_SNAP_MB=0` turns the feature off entirely, and no card memory is used at any setting.
+
 ## Shipping release: `strata-cascade3 0.1.88.1` (PRs #107–#126, 2026-12-20/21)
 
 Everything needed for everyday use on a 16 GB card shipped across PRs #107–#126 and was verified live on `chudmax`

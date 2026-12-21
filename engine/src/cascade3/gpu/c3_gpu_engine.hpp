@@ -722,6 +722,21 @@ public:
                                     cudaStream_t stream);
     void set_kv_pos(int slot, int pos);
 
+    // The host-RAM conversation snapshot's copy halves (c3_host_snap_cache.hpp's callers): the
+    // same per-slot ranges save_slot_states/restore_slot_states move, with the host kinds -
+    // D2H on save, H2D on restore, the stream synchronized before the call returns (the
+    // caller's bytes are plain host memory, pinned or pageable).  The KV half moves only the
+    // planes' written prefix [0, kv_pos), plane by plane, into/out of the caller's host buffer
+    // in c3_host_snap_cache.hpp's chunk order (24 chunks of kv_pos x kHeadDim BF16 elements,
+    // capacity-independent); the full capacity never moves and no device memory is allocated.
+    cudaError_t save_slot_states_host(int slot, float* dst_conv_host, float* dst_ssm_host,
+                                      cudaStream_t stream);
+    cudaError_t restore_slot_states_host(int slot, const float* src_conv_host,
+                                         const float* src_ssm_host, cudaStream_t stream);
+    cudaError_t save_slot_kv_prefix(int slot, void* dst_host, int kv_pos, cudaStream_t stream);
+    cudaError_t restore_slot_kv_prefix(int slot, const void* src_host, int kv_pos,
+                                       cudaStream_t stream);
+
     // The one entry point a serving loop calls.  See the class comment.
     // When need_logits is false (prompt prefill tokens 0..N-2), skips final_norm, lm_head, argmax,
     // and the D2H sync, advancing Mamba-2 state and KV planes only.
