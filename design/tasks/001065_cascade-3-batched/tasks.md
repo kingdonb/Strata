@@ -3,9 +3,13 @@
 Branch from latest `main` (includes PR #118). Touch only `engine/src/cascade3/gpu/`,
 `engine/src/cascade3/c3_gpu_bridge.{hpp,cu}`, `engine/src/cascade3/c3_main.cpp`.
 
+Sandbox note: the build machine has an RTX 4000 SFF Ada (sm_89, 20 GB) + CUDA toolkit
+12.4 — builds and parity runs happen here; the RTX 5060 Ti (sm_120) numbers are the
+user's to measure. Kernels stay arch-neutral (floor sm_80).
+
 ## Engine core (`gpu/c3_gpu_engine.{hpp,cu}`)
 
-- [ ] Add `C3GpuBlas::gemm_bf16(w, X, Y, rows, cols, n)` — clone of `gemv_bf16` with token
+- [~] Add `C3GpuBlas::gemm_bf16(w, X, Y, rows, cols, n)` — clone of `gemv_bf16` with token
       count `n` (same `cublasGemmEx` mapping, `cublasSetStream` per call, FP32 out).
 - [ ] Add `kC3GpuPrefillMaxTokens = 256` and the per-token scratch accounting; compute
       `max_chunk_` in `init()` from the scratch budget; store the effective chunk cap and
