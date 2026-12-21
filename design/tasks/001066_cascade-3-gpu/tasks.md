@@ -12,11 +12,11 @@
 
 ## C++ — GPU engine
 
-- [ ] `gpu/c3_gpu_engine.hpp`: extend `decode_step(..., bool need_logits = true, bool want_logits_host = false)`; add pinned `h_logits_` member and `const float* host_logits() const`; update the class comment (greedy = on-card argmax; `temperature > 0` = host sample from the copied row).
-- [ ] `gpu/c3_gpu_engine.cu`: `init()` allocates `h_logits_` via `cudaHostAlloc` (`kC3GpuVocab * sizeof(float)`, counted in `pinned_bytes_`); `destroy()` frees it; `decode_step` with `want_logits_host=true` skips the argmax kernels, D2H-copies `d_logits_` → `h_logits_`, syncs, advances `kv_pos_`, sets `*out_token = 0`.
-- [ ] `c3_gpu_bridge.hpp`/`.cu`: add `c3_gpu_bridge_decode_step_sample(engine, slot, token, stream)` and `c3_gpu_bridge_host_logits(engine)` (keep `c3_gpu_bridge_decode_step_ex`'s signature unchanged).
-- [ ] `c3_main.cpp` `GpuEngine`: add `rng_`/`prob_`/`order_` members; new `sample_next_(slot, token, req, next_id, err)` helper (bridge sample-decode + `c3_gpu_sample_token` on `host_logits()`); restructure `step()` — remove the `gpu_greedy_only` rejection, seed `rng_` at the request's prefill, route the last prefill token and each continuation step through `sample_next_` when `req.temperature > 0.0f`, else keep `decode_tok_` exactly as today.
-- [ ] `c3_main.cpp` comments/log/usage: header comment (L59-64 area), `usage()` `--backend cuda` text, and the startup log line now saying `ERR gpu_greedy_only` — all describe the supported sampling (greedy stays on-card argmax; `temperature <= 0` ignores `top_k`/`top_p`, matching the CPU engine).
+- [x] `gpu/c3_gpu_engine.hpp`: extend `decode_step(..., bool need_logits = true, bool want_logits_host = false)`; add pinned `h_logits_` member and `const float* host_logits() const`; update the class comment (greedy = on-card argmax; `temperature > 0` = host sample from the copied row).
+- [x] `gpu/c3_gpu_engine.cu`: `init()` allocates `h_logits_` via `cudaHostAlloc` (`kC3GpuVocab * sizeof(float)`, counted in `pinned_bytes_`); `destroy()` frees it; `decode_step` with `want_logits_host=true` skips the argmax kernels, D2H-copies `d_logits_` → `h_logits_`, syncs, advances `kv_pos_`, sets `*out_token = 0`.
+- [x] `c3_gpu_bridge.hpp`/`.cu`: add `c3_gpu_bridge_decode_step_sample(engine, slot, token, stream)` and `c3_gpu_bridge_host_logits(engine)` (keep `c3_gpu_bridge_decode_step_ex`'s signature unchanged).
+- [x] `c3_main.cpp` `GpuEngine`: add `rng_`/`prob_`/`order_` members; new `sample_next_(slot, token, req, next_id, err)` helper (bridge sample-decode + `c3_gpu_sample_token` on `host_logits()`); restructure `step()` — remove the `gpu_greedy_only` rejection, seed `rng_` at the request's prefill, route the last prefill token and each continuation step through `sample_next_` when `req.temperature > 0.0f`, else keep `decode_tok_` exactly as today.
+- [x] `c3_main.cpp` comments/log/usage: header comment (L59-64 area), `usage()` `--backend cuda` text, and the startup log line now saying `ERR gpu_greedy_only` — all describe the supported sampling (greedy stays on-card argmax; `temperature <= 0` ignores `top_k`/`top_p`, matching the CPU engine).
 
 ## Python — serve wiring
 
