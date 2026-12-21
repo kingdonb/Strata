@@ -2,18 +2,18 @@
 
 ## Pure logic + test (no GPU needed)
 
-- [~] Add `engine/src/cascade3/c3_host_snap_cache.hpp`: `C3HostSnap`/`C3HostSnapCache`,
+- [x] Add `engine/src/cascade3/c3_host_snap_cache.hpp`: `C3HostSnap`/`C3HostSnapCache`,
       `c3_host_snap_kv_bytes` (`KV_BYTES_PER_TOKEN × kv_pos`), `c3_host_snap_try_save`
       (drift guard `tokens.size() == kv_pos`, `kv_pos > 0`, budget + 4-entry caps, LRU
       eviction, skip-oversize, identical-token refresh) and `c3_host_snap_lookup` (longest
       strict-prefix match; misses on shorter/equal/divergent prompts); document the 24-chunk
       KV host layout (plane order from `c3_attn_kv_plane_base`, `kv_pos × 256` B per chunk).
-- [ ] Add `engine/src/cascade3/c3_host_snap_cache_test.cpp` (standalone g++ style like
+- [x] Add `engine/src/cascade3/c3_host_snap_cache_test.cpp` (standalone g++ style like
       `c3_prefix_cache_test.cpp`) covering: bytes math (6,144 B/token, 24 chunks, chunk order
       vs `c3_attn_kv_plane_base`), lookup hit/miss shapes, drift guard, LRU + budget eviction,
       oversize skip, and a simulated save/restore over a fake plane buffer asserting no byte
-      past `reuse` changes.
-- [ ] Register the test in `engine/src/cascade3/CMakeLists.txt` (executable + `add_test`,
+      past `reuse` changes.  163 checks, 0 failures standalone.
+- [x] Register the test in `engine/src/cascade3/CMakeLists.txt` (executable + `add_test`,
       beside `c3_prefix_cache_test`).
 
 ## Bridge + engine helpers (CUDA)
