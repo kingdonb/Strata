@@ -1,7 +1,7 @@
 """kingdonb fork: the release train's policy (strata_control/train_policy.py, tools/fork/trains/wolf.policy.json).
 
-A Terminal of the Wolf train offers, sets up, downloads and starts Inkling-2-Mini (Thinking Machines) and NemoChonk-Nano-95B-A7B
-(Mistral AI), and nothing else. The tree itself carries no policy: `tools/fork/fork_release.py bake . --train wolf` copies the policy
+A Terminal of the Wolf train offers, sets up, downloads and starts Inkling-2-Mini (Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI)
+and Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA), and nothing else. The tree itself carries no policy: `tools/fork/fork_release.py bake . --train wolf` copies the policy
 file beside the module and writes one hook line into each file of train_policy.HOOK_SITES, in the build's checkout only. So there are
 three things to show here:
 
@@ -41,11 +41,11 @@ sys.path.insert(0, str(REPO / "tools" / "fork"))
 
 import fork_release  # noqa: E402
 from serve import inkling_kind, nemochonk_kind, qwen4_kind  # noqa: E402
-from strata_control import inkling_family, nemochonk_family, netpolicy  # noqa: E402
+from strata_control import cascade3_family, inkling_family, nemochonk_family, netpolicy  # noqa: E402
 
 MODULE = ROOT / "strata_control" / "train_policy.py"
 WOLF_POLICY = REPO / "tools" / "fork" / "trains" / "wolf.policy.json"
-INKLING, NEMOCHONK = "inkling-2-mini", "nemochonk"
+INKLING, NEMOCHONK, CASCADE = "inkling-2-mini", "nemochonk", "cascade-3"
 #: Inkling-2-Mini's DFlash 2 drafter comes from two repositories of its own, and the Wolf policy lists both (the owner's ruling, 2026-12-19): upstream's
 #: re-quantised copy, and the original of Inco AI, Inc. (a US company), whose model card names thinkingmachines/Inkling-2-Mini as the base model
 DRAFTER_REPOS = ["strata-engine/Inkling-2-Mini-DFlash2", "incoai/Inkling-2-Mini-DFlash2"]
@@ -178,8 +178,8 @@ class PolicyFile(PolicyCase):
         tp = self.tp
         self.assertTrue(tp.active())
         self.assertEqual((tp.name(), tp.title()), ("wolf", "Wolf"))
-        self.assertEqual(tp.families(), (INKLING, NEMOCHONK))
-        self.assertEqual(tp.recommend_order(), (INKLING, NEMOCHONK))
+        self.assertEqual(tp.families(), (INKLING, NEMOCHONK, CASCADE))
+        self.assertEqual(tp.recommend_order(), (INKLING, NEMOCHONK, CASCADE))
         self.assertEqual(tp.offer_words(), "Inkling-2-Mini (Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI) and Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA)")
         policy = tp.load()
         self.assertEqual(policy["start_excluded"], "refuse")
@@ -192,18 +192,24 @@ class PolicyFile(PolicyCase):
         self.assertEqual(tp.family(NEMOCHONK)["arch"], (nemochonk_family.ARCH,))
         self.assertEqual(tp.family(NEMOCHONK)["programs"], (nemochonk_family.COMPONENT, nemochonk_family.METAL_EXE))
         self.assertEqual(tp.family(NEMOCHONK)["shape"], nemochonk_family.SHAPE)
-        self.assertEqual((INKLING, NEMOCHONK), (inkling_family.FAMILY, nemochonk_family.FAMILY))
+        self.assertEqual(tp.family(CASCADE)["arch"], (cascade3_family.ARCH,))
+        self.assertEqual(tp.family(CASCADE)["programs"], (cascade3_family.COMPONENT,))
+        self.assertEqual(tp.family(CASCADE)["shape"], cascade3_family.SHAPE)
+        self.assertEqual((INKLING, NEMOCHONK, CASCADE), (inkling_family.FAMILY, nemochonk_family.FAMILY, cascade3_family.FAMILY))
         for repo in (inkling_family.STRATA_REPO, inkling_family.GSQ_REPO, inkling_family.UNSLOTH_REPO):
             self.assertIn(repo.lower(), tp.family(INKLING)["repos"])
         for repo in (nemochonk_family.HF_REPO, nemochonk_family.ORIGINAL_REPO):
             self.assertIn(repo.lower(), tp.family(NEMOCHONK)["repos"])
+        for repo in (cascade3_family.HF_REPO, cascade3_family.ORIGINAL_REPO):
+            self.assertIn(repo.lower(), tp.family(CASCADE)["repos"])
         for repo in DRAFTER_REPOS:                      # the model's DFlash 2 drafter: included (the owner's ruling, 2026-12-19)
             self.assertIn(repo.lower(), tp.family(INKLING)["repos"])
         self.assertEqual(set(DRAFTER_REPOS), {inkling_family.DFLASH2_REPO, "/".join(inkling_family.DFLASH2_URL.split("/")[3:5])})
-        # and no other repository of those two owners: the list is exactly this (a Qwen, Hy4 or Ling repository of strata-engine or incoai is not the train's)
-        listed = sorted(repo for fam in (INKLING, NEMOCHONK) for repo in tp.family(fam)["repos_as_written"])
+        # and no other repository of those three owners: the list is exactly this (a Qwen, Hy4 or Ling repository of strata-engine or incoai is not the train's)
+        listed = sorted(repo for fam in (INKLING, NEMOCHONK, CASCADE) for repo in tp.family(fam)["repos_as_written"])
         self.assertEqual(listed, sorted([inkling_family.STRATA_REPO, inkling_family.GSQ_REPO, inkling_family.UNSLOTH_REPO, "thinkingmachines/Inkling-2-Mini",
-                                         *DRAFTER_REPOS, nemochonk_family.HF_REPO, nemochonk_family.ORIGINAL_REPO]))
+                                         *DRAFTER_REPOS, nemochonk_family.HF_REPO, nemochonk_family.ORIGINAL_REPO,
+                                         cascade3_family.HF_REPO, cascade3_family.ORIGINAL_REPO]))
         self.assertEqual([repo for repo in listed if repo.lower().startswith("incoai/")], ["incoai/Inkling-2-Mini-DFlash2"])
         self.assertEqual(wolf_without_drafter()["families"][0]["repos"], [repo for repo in wolf()["families"][0]["repos"] if repo not in DRAFTER_REPOS])
 
@@ -1036,7 +1042,7 @@ class Hooks(PolicyCase):
         self.assertEqual(r.title(None, None), "This model")
         self.assertTrue(r.title(None, self.tmp / f"strata-{r.TAG}-ud-q8_k_xl.json").startswith("DeepSeek-V4.1-Flash"))
         said = r.refusal(RunConfigs.REFUSED[0][1], r.title(RunConfigs.REFUSED[0][1], qwen))
-        self.assertTrue(said.startswith("qwen3.8-flash-next-q2_0 is not a model of this Strata. This is the Wolf release, which runs only Inkling-2-Mini (Thinking Machines) "
+        self.assertTrue(said.startswith("qwen3.8-flash-next-q2_0 is not a model of this Strata. This is the Wolf release, which runs only Inkling-2-Mini (Thinking Machines), "
                                         "NemoChonk-Nano-95B-A7B (Mistral AI) and Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA), so it was not started."), said)
         self.assertNotIn("DeepSeek", said)
         self.assertEqual(r.NOT_OFFERED, self.tp.sentences()["NOT_OFFERED"])
@@ -2100,22 +2106,23 @@ class BakedCopy(unittest.TestCase):
             self.assertIn(words, done.stdout)
 
     # ---- 3. what the Terminal offers
-    def test_3_the_catalog_lists_exactly_the_two_families(self):
+    def test_3_the_catalog_lists_exactly_the_three_families(self):
         baked = self.baked
-        self.assertEqual(baked["families"], [INKLING, NEMOCHONK])
-        self.assertEqual(baked["own_families"], [INKLING, NEMOCHONK])
-        self.assertEqual(sorted({f for table in baked["tables"].values() for f in table}), [INKLING, NEMOCHONK])       # setup.py's and tools/strata_mcp.py's tables
-        self.assertEqual(sorted(k for k, v in baked["tables"].items() if v), ["strata_setup_for_mcp.INKLING_FAMILIES", "strata_setup_for_mcp.NEMOCHONK_FAMILIES"])
+        self.assertEqual(baked["families"], sorted([INKLING, NEMOCHONK, CASCADE]))
+        self.assertEqual(baked["own_families"], sorted([INKLING, NEMOCHONK, CASCADE]))
+        self.assertEqual(sorted({f for table in baked["tables"].values() for f in table}), sorted([INKLING, NEMOCHONK, CASCADE]))       # setup.py's and tools/strata_mcp.py's tables
+        self.assertEqual(sorted(k for k, v in baked["tables"].items() if v), ["strata_setup_for_mcp.CASCADE3_FAMILIES", "strata_setup_for_mcp.INKLING_FAMILIES", "strata_setup_for_mcp.NEMOCHONK_FAMILIES"])
         self.assertEqual(baked["sizes"][NEMOCHONK], ["Ultra", "Compact"])
         self.assertEqual(baked["sizes"][INKLING], list(inkling_family.BUILD_ABOUT))
-        self.assertEqual(baked["visible"], ["inkling_visible", "nemochonk_visible"])
-        self.assertLessEqual(set(baked["scan"]), {INKLING, NEMOCHONK})
+        self.assertEqual(baked["sizes"][CASCADE], list(cascade3_family.BUILD_ABOUT))
+        self.assertEqual(baked["visible"], ["cascade3_visible", "inkling_visible", "nemochonk_visible"])
+        self.assertLessEqual(set(baked["scan"]), {INKLING, NEMOCHONK, CASCADE})
         for label, rec in baked["recommend"].items():
-            self.assertEqual(rec["listed"], [INKLING, NEMOCHONK], label)
-            self.assertEqual(rec["rows"], [INKLING, NEMOCHONK], label)
+            self.assertEqual(rec["listed"], sorted([INKLING, NEMOCHONK, CASCADE]), label)
+            self.assertEqual(rec["rows"], sorted([INKLING, NEMOCHONK, CASCADE]), label)
         self.assertEqual(sorted(baked["applied"]), APPLIED_IN_BAKED)            # (the hooks of the modules this child loaded)
         # the size table too: an unknown --model, "did you mean" and the install tool's choices are made from it
-        mine = set(baked["sizes"][INKLING]) | set(baked["sizes"][NEMOCHONK])
+        mine = set(baked["sizes"][INKLING]) | set(baked["sizes"][NEMOCHONK]) | set(baked["sizes"][CASCADE])
         self.assertEqual(baked["size_table"], [])                                # upstream's size table holds the sizes of its main engine's families: none is the train's
         for model, said in baked["unknown"].items():
             self.assertIsInstance(said, str, model)                              # no such model
@@ -2260,8 +2267,8 @@ class BakedCopy(unittest.TestCase):
         self.assertEqual(self.program["pruned"], {})
 
     CHECK_STOP = ("The list of sizes that setup would show here (they are sizes of other models) is not part of the Wolf release of Strata. It offers only Inkling-2-Mini "
-                  "(Thinking Machines) and NemoChonk-Nano-95B-A7B (Mistral AI). Run `strata launch --plan` to see which sizes of this release's models fit this computer; "
-                  "nothing is changed by it.")
+                  "(Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI) and Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA). Run `strata launch --plan` to see which sizes of "
+                  "this release's models fit this computer; nothing is changed by it.")
 
     #: upstream's RAM lines on a PC with 8 GB of RAM, word for word (setup.py's main(), v0.2.35): the warning before its question, the stop and its hint, and
     #: the line that `--check` and a setup that goes on say ("low": what main() adds to it when its low-RAM mode fits). "pieces": how main() holds them
@@ -2418,7 +2425,7 @@ class BakedCopy(unittest.TestCase):
         finally:
             self.policy_file.write_bytes(kept)
         ram = self.UPSTREAMS_RAM
-        self.assertEqual(got["offered"], ["inkling-2-mini", "nemochonk", "qwen"])
+        self.assertEqual(got["offered"], ["cascade-3", "inkling-2-mini", "nemochonk", "qwen"])
         self.assertEqual(got["stop"].splitlines(), ["  [!]  " + ram["warning"].replace(" (the Coder)", ""), "", "  [X]  " + ram["stop"].replace(" (the Coder)", ""),
                                                     "       " + ram["hint"], "", self.SETUP_STOPPED, "exit 1"])
         self.assertEqual(got["less"], "  [!]  " + ram["less"] + "\n")
@@ -2496,7 +2503,7 @@ class BakedCopy(unittest.TestCase):
         return answers
 
     def install_sizes(self) -> list:
-        return [size for fam in (INKLING, NEMOCHONK) for size in self.baked["sizes"][fam]]
+        return [size for fam in (INKLING, NEMOCHONK, CASCADE) for size in self.baked["sizes"][fam]]
 
     def test_6_the_mcp_server_starts_as_a_program_and_refuses_another_family(self):
         helped = self.child(str(self.copy / "tools" / "strata_mcp.py"), "--help")
@@ -2515,7 +2522,7 @@ class BakedCopy(unittest.TestCase):
 
     def test_6_what_the_mcp_server_tells_an_assistant_names_the_trains_models_and_no_other(self):
         """An assistant reads the server's instructions and its tool list before it does anything. Upstream's name Qwen3.8-Flash-Next, its makers and
-        its sizes in both; a Wolf server names its two models, and the choices of the install tool are theirs."""
+        its sizes in both; a Wolf server names its three models, and the choices of the install tool are theirs."""
         answers = self.mcp([{"id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}},
                             {"id": 2, "method": "tools/list"}])
         told = answers[1]["result"]["instructions"]
@@ -2526,14 +2533,15 @@ class BakedCopy(unittest.TestCase):
         for word in ("unsloth", "gyro", "nvfp4", "ISTA-DASLab", "Q2_0", "IQ3_XXS"):
             self.assertNotIn(word.lower(), json.dumps(answers[2]["result"]).lower(), word)
         install = tools["strata_install"]["inputSchema"]["properties"]
-        self.assertEqual(install["family"]["enum"], [INKLING, NEMOCHONK])
+        self.assertEqual(install["family"]["enum"], [INKLING, NEMOCHONK, CASCADE])
         self.assertIn("Inkling-2-Mini (Thinking Machines)", install["family"]["description"])
         self.assertIn("NemoChonk-Nano-95B-A7B (Mistral AI)", install["family"]["description"])
+        self.assertIn("Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA)", install["family"]["description"])
         self.assertEqual(install["model"]["enum"], self.install_sizes())
         for tool in tools.values():
             for key, prop in tool["inputSchema"].get("properties", {}).items():
                 if key == "family" and "enum" in prop:
-                    self.assertLessEqual(set(prop["enum"]), {INKLING, NEMOCHONK}, tool["name"])
+                    self.assertLessEqual(set(prop["enum"]), {INKLING, NEMOCHONK, CASCADE}, tool["name"])
                 if key == "model" and "enum" in prop:
                     self.assertLessEqual(set(prop["enum"]), set(self.install_sizes()), tool["name"])
 
@@ -2623,7 +2631,7 @@ class BakedCopy(unittest.TestCase):
             for command in ("plan", "fetch"):
                 done = self.child(strata, "drafting", command, "--family", family)
                 self.assertEqual((done.returncode, done.stdout), (2, ""), (family, command, done.stderr[-1500:]))
-                self.assertEqual(done.stderr.strip(), "strata: The drafter of that model is not part of the Wolf release of Strata. It offers only Inkling-2-Mini (Thinking Machines) "
+                self.assertEqual(done.stderr.strip(), "strata: The drafter of that model is not part of the Wolf release of Strata. It offers only Inkling-2-Mini (Thinking Machines), "
                                                       "NemoChonk-Nano-95B-A7B (Mistral AI) and Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA).", (family, command))
 
     def test_7_one_familys_commands_stop_with_the_trains_sentence(self):

@@ -1791,20 +1791,22 @@ class Notes(Release):
 
 TAG_PUSH = "${{ github.event_name == 'push' && github.ref_type == 'tag' }}"
 NOT_TAG_PUSH = "${{ !(github.event_name == 'push' && github.ref_type == 'tag') }}"
-SHARED_STEPS = ("Upstream's signed feed for the base release", "Carry the train's engines from upstream's feed", "Lay out the release folder", "Sign the feed",
+SHARED_STEPS = ("Upstream's signed feed for the base release", "Carry the train's engines from upstream's feed", "Lay out the release folder",
                 "Check the feed and the release folder", "The packed Terminal accepts the feed", "Write the release notes")
+PUBLISH_SIGN = "Sign and pack Cascade-3 engine, then sign the feed"            # a release packs the Cascade-3 engine first; a rehearsal builds none and keeps the old name
 #: every action of the workflow, pinned to a full commit id with its version in a comment (the lead looked them up with git ls-remote on 2026-12-19)
 ACTIONS = {"actions/checkout": ("11d5960a326750d5838078e36cf38b85af677262", "v4.4.0"),
            "actions/setup-python": ("a26af69be951a213d495a4c3e4e4022e16d87065", "v5.6.0"),
            "actions/download-artifact": ("d3f86a106a0bac45b974a628896c90dbdf5c8093", "v4.3.0"),
-           "actions/upload-artifact": ("ea165f8d65b6e75b540449e92b4886f43607fa02", "v4.6.2")}
+           "actions/upload-artifact": ("ea165f8d65b6e75b540449e92b4886f43607fa02", "v4.6.2"),
+           "astral-sh/setup-uv": ("36300bab3f61b84e19f32b6bd26b7897f3c7e951", "v10.4.2")}
 #: the one way a step asks GitHub which releases exist: the whole list, drafts too. A call that fails stops the step; nothing reads an error text.
 LIST_RELEASES = "gh release list --limit 1000 --json tagName,isDraft,isLatest --jq '.[] | [.tagName, .isDraft, .isLatest] | @tsv' > "
 GUARD, ROLLING_EXISTS, PUBLISH_TAG = "The rolling release is not newer than this release", "The rolling release exists", "Publish the release of this tag"
 RECHECK, ROLLING_UPDATE = "The files for the rolling release pass the checks", "Bring the rolling release up to date"
 READ_BACK, NOT_LATEST = "The rolling address serves what was built", "The repository's latest release is not a Wolf release"
 ON_MAIN = "The tagged commit is on main"
-SIX_FILES = "strata-control-*.tar.gz install-manifest.txt install.sh install.ps1 strata-feed.json strata-feed.json.sig"
+SEVEN_FILES = "strata-control-*.tar.gz strata-cascade3-*.tar.gz install-manifest.txt install.sh install.ps1 strata-feed.json strata-feed.json.sig"
 
 
 def talks_to_github(step: dict) -> bool:
@@ -1851,7 +1853,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual((tag["default"], tag["required"]), ("", False))
         self.assertIn("It must end in -wolf.0", tag["description"])                    # the plan refuses another N for a rehearsal (fork_release.plan)
         self.assertIn("never publishes", tag["description"])
-        self.assertEqual(sorted(self.jobs), ["control", "plan", "publish", "rehearse", "tests"])
+        self.assertEqual(sorted(self.jobs), ["cascade3", "control", "plan", "publish", "rehearse", "tests"])
         other = (WORKFLOW.parent / "fork-release-build.yml").read_text(encoding="utf-8")
         self.assertNotIn("wolf", other.lower())                                       # the other train's workflow knows nothing of this one
         self.assertNotIn("tags:", other)
@@ -1889,15 +1891,17 @@ class Workflow(unittest.TestCase):
     def test_what_runs_when(self):
         self.assertEqual(self.jobs["publish"]["if"], TAG_PUSH)
         self.assertEqual(self.jobs["rehearse"]["if"], NOT_TAG_PUSH)
-        self.assertEqual(self.jobs["publish"]["needs"], ["plan", "tests", "control"])   # a release waits for the tests as well as for the build
+        self.assertEqual(self.jobs["publish"]["needs"], ["plan", "tests", "control", "cascade3"])   # a release waits for the tests, the build and the Cascade-3 engine
         self.assertEqual(self.jobs["rehearse"]["needs"], ["plan", "control"])
         self.assertEqual(self.jobs["control"]["needs"], "plan")
-        self.assertEqual(self.jobs["tests"]["needs"], "plan")
-        for job in ("plan", "control", "tests"):
+        self.assertEqual(self.jobs["cascade3"]["needs"], "plan")
+        for job in ("plan", "control", "tests", "cascade3"):
             self.assertNotIn("if", self.jobs[job])
+        for job in ("plan", "tests", "publish", "rehearse", "cascade3"):
+            self.assertEqual(self.jobs[job]["runs-on"], "ubuntu-24.04")              # never the owner's own runner near a key
         for job in ("plan", "tests", "publish", "rehearse"):
-            self.assertEqual(self.jobs[job]["runs-on"], "ubuntu-24.04")               # never the owner's own runner near a key
-        self.assertNotIn("self-hosted", self.text)
+            self.assertNotIn("self-hosted", json.dumps(self.jobs[job]))
+        self.assertIn("vars.WOLF_MAC_RUNNER == 'self'", self.jobs["control"]["runs-on"])   # the Mac Control package alone may run on the owner's runner (docs/MAC_RUNNER.md)
 
     def test_the_trains_tests_run_in_a_checkout_that_is_not_baked_and_hold_nothing(self):
         tests = self.jobs["tests"]
@@ -1911,8 +1915,8 @@ class Workflow(unittest.TestCase):
         self.assertEqual(len(run), 1)
         self.assertTrue(run[0].startswith("python -m pytest -q -p no:cacheprovider "), run[0])
         files = run[0].split()[6:]
-        self.assertEqual(sorted(files), ["terminal/tests/terminal/test_fork_train_policy.py", "terminal/tests/terminal/test_fork_wolf_e2e.py",
-                                         "terminal/tests/terminal/test_fork_wolf_release.py"])
+        self.assertEqual(sorted(files), ["terminal/tests/terminal/test_cascade3_control.py", "terminal/tests/terminal/test_fork_train_policy.py",
+                                         "terminal/tests/terminal/test_fork_wolf_e2e.py", "terminal/tests/terminal/test_fork_wolf_release.py"])
         for rel in files:
             self.assertTrue((REPO / rel).is_file(), rel)
         self.assertIn("pip install -r terminal/requirements.txt -r terminal/requirements-dev.txt", scripts)
@@ -1923,14 +1927,15 @@ class Workflow(unittest.TestCase):
         control = self.jobs["control"]
         self.assertEqual(control["strategy"]["matrix"], {"include": "${{ fromJSON(needs.plan.outputs.control_matrix) }}"})
         self.assertIs(control["strategy"]["fail-fast"], False)
-        self.assertEqual(control["runs-on"], "${{ matrix.os }}")
+        self.assertEqual(control["runs-on"], "${{ (matrix.platform == 'macos-arm64' && vars.WOLF_MAC_RUNNER == 'self') && fromJSON('[\"self-hosted\", \"macOS\", \"ARM64\", \"strata-fork-mac\"]') || matrix.os }}")
         self.assertEqual(self.jobs["plan"]["outputs"]["control_matrix"], "${{ steps.plan.outputs.control_matrix }}")
         plan = self.step("plan", "Read the tag and decide what this run does")
         self.assertEqual(plan["id"], "plan")
         self.assertIn('--input-mac "$INPUT_MAC"', plan["run"])
         self.assertEqual(plan["env"]["INPUT_MAC"], "${{ inputs.mac }}")
         code = "\n".join(line for line in self.text.splitlines() if not line.lstrip().startswith("#") and "description:" not in line)
-        self.assertNotIn("macos", code)                                               # no Mac runner is named here: the rows are fork_release.plan's (tested above)
+        for line in (l for l in code.splitlines() if "macos" in l.lower()):         # the fork's own Mac runner, gated by the repository variable (docs/MAC_RUNNER.md); the rows are fork_release.plan's (tested above)
+            self.assertIn("WOLF_MAC_RUNNER", line)
 
     def test_every_output_of_the_plan_that_a_job_reads_is_one_the_plan_writes(self):
         outputs = self.jobs["plan"]["outputs"]
@@ -1989,21 +1994,24 @@ class Workflow(unittest.TestCase):
         self.assertIn('>> "$GITHUB_OUTPUT"', plan["run"])
 
     def test_the_commit_has_one_source(self):
-        """The Terminal's COMMIT file, the notes and the rolling release all name the commit of the checkout. GITHUB_SHA is not read anywhere."""
+        """The Terminal's COMMIT file, the notes and the rolling release all name the commit of the checkout. GITHUB_SHA is not read anywhere. The
+        Cascade-3 build names the same commit in short form, for the engine's BUILD file."""
         naming = []
         for job, step in self.runs():
             self.assertNotIn("GITHUB_SHA", step["run"], step.get("name"))
             lines = commands(step["run"])
             for line in lines:
                 if "git rev-parse" in line and "origin/main" not in line:
-                    self.assertEqual(line, "commit=$(git rev-parse 'HEAD^{commit}')")   # a line of its own: when git fails, the step stops there
+                    self.assertIn(line, ("commit=$(git rev-parse 'HEAD^{commit}')", "commit=$(git rev-parse --short 'HEAD^{commit}')"))   # a line of its own: when git fails, the step stops there
+            read = next((line for line in ("commit=$(git rev-parse 'HEAD^{commit}')", "commit=$(git rev-parse --short 'HEAD^{commit}')") if line in lines), None)
             if any("$commit" in line for line in lines):
-                self.assertIn("commit=$(git rev-parse 'HEAD^{commit}')", lines)
-                self.assertLess(lines.index("commit=$(git rev-parse 'HEAD^{commit}')"), min(i for i, line in enumerate(lines) if "$commit" in line))
-                self.assertFalse([line for line in lines[:lines.index("commit=$(git rev-parse 'HEAD^{commit}')")] if line.startswith("cd ")])   # read in the checkout
+                self.assertIsNotNone(read, step.get("name"))
+                self.assertLess(lines.index(read), min(i for i, line in enumerate(lines) if "$commit" in line))
+                self.assertFalse([line for line in lines[:lines.index(read)] if line.startswith("cd ")])   # read in the checkout
                 naming.append((job, step["name"]))
-        self.assertEqual(naming, [("plan", ON_MAIN), ("control", "Build the Terminal"), ("publish", "Write the release notes"), ("publish", ROLLING_EXISTS),
-                                  ("publish", ROLLING_UPDATE), ("rehearse", "Write the release notes")])
+        self.assertEqual(naming, [("plan", ON_MAIN), ("control", "Build the Terminal"), ("cascade3", "Build and verify strata-cascade3 inside CUDA 13 container"),
+                                  ("publish", "Write the release notes"), ("publish", ROLLING_EXISTS), ("publish", ROLLING_UPDATE),
+                                  ("rehearse", "Write the release notes")])
         self.assertNotIn("github.sha", self.text)
         self.assertIn('--commit "$commit"', self.step("control", "Build the Terminal")["run"])
         self.assertIn('--commit "$commit"', self.step("publish", "Write the release notes")["run"])
@@ -2059,7 +2067,7 @@ class Workflow(unittest.TestCase):
                     elif line.startswith("if "):
                         self.assertEqual(line, 'if gh release upload "$ROLLING" "$file" --clobber; then')   # the three tries of an upload
                     elif "||" in line:
-                        self.assertEqual(line, 'strata-control-*) [ -f "$name" ] || gh release delete-asset "$ROLLING" "$name" --yes ;;')
+                        self.assertEqual(line, 'strata-control-*|strata-cascade3-*) [ -f "$name" ] || gh release delete-asset "$ROLLING" "$name" --yes ;;')
                     else:
                         self.assertRegex(line, r"^gh release (view|download|create|upload|edit) ")
                         self.assertNotIn("||", line)
@@ -2073,7 +2081,7 @@ class Workflow(unittest.TestCase):
 
     def test_the_key_is_written_outside_the_checkout_and_removed_whatever_happens(self):
         names = [s.get("name") for s in self.steps("publish")]
-        write, sign, remove = names.index("Write the signing key"), names.index("Sign the feed"), names.index("Remove the signing key")
+        write, sign, remove = names.index("Write the signing key"), names.index(PUBLISH_SIGN), names.index("Remove the signing key")
         self.assertEqual((sign, remove), (write + 1, write + 2))
         key = self.steps("publish")[write]
         self.assertEqual(key["env"]["WOLF_FEED_KEY"], "${{ secrets.WOLF_FEED_KEY }}")
@@ -2155,11 +2163,11 @@ class Workflow(unittest.TestCase):
         self.assertEqual((done.returncode, done.stderr), (0, ""))
         with self.assertRaises(signing.SignatureError):
             signing.sign_bytes(feed_tool._load_key(path), b"a feed")
-        self.assertIn("build-feed", self.step("publish", "Sign the feed")["run"])     # the next step signs with that file, through sign_bytes
+        self.assertIn("build-feed", self.step("publish", PUBLISH_SIGN)["run"])       # the next step signs with that file, through sign_bytes
 
     def test_the_feed_is_built_with_control_and_shape_engines_only(self):
-        for job in ("publish", "rehearse"):
-            run = self.step(job, "Sign the feed")["run"]
+        for job, sign in (("publish", PUBLISH_SIGN), ("rehearse", "Sign the feed")):
+            run = self.step(job, sign)["run"]
             for flag in ("build-feed", "--channel wolf", '--sequence "$sequence"', "--shapes ", "--control ", "--no-dsv41-carry", '--key "$KEY"'):
                 self.assertIn(flag, run)
             for flag in ("--engine", "--drafters", "--models", "--expires-days", "--carry-dsv41 ", "--app-json"):
@@ -2174,6 +2182,13 @@ class Workflow(unittest.TestCase):
             self.assertIn("https://github.com/Niko1221/Strata/releases/download/$UPSTREAM_TAG/$name", feed["run"])
             self.assertIn("--connect-timeout 15 --max-time 120", feed["run"])
             self.assertEqual(list(feed["env"]), ["UPSTREAM_TAG"])                     # no token goes to upstream's repository
+        # a release packs the Cascade-3 engine (its own shape) into the carry folder and the release folder before the feed is built; a rehearsal builds none
+        pack = self.step("publish", PUBLISH_SIGN)["run"]
+        self.assertIn("sign-package", pack)
+        self.assertIn('pack-engine "$c3_dir" --out "$RUNNER_TEMP/carry/shapes"', pack)
+        self.assertIn("--prefix strata-cascade3", pack)
+        self.assertIn('cp "$RUNNER_TEMP"/carry/shapes/strata-cascade3-*.tar.gz "$RUNNER_TEMP/release/"', pack)
+        self.assertNotIn("pack-engine", self.step("rehearse", "Sign the feed")["run"])
         self.assertEqual(self.step("publish", "Check the feed and the release folder")["env"]["PUB"], "${{ needs.plan.outputs.public_key }}")
         self.assertEqual(self.step("rehearse", "Check the feed and the release folder")["env"]["PUB"], "${{ runner.temp }}/rehearsal-key/feed-key.pub.json")
 
@@ -2182,6 +2197,8 @@ class Workflow(unittest.TestCase):
             with self.subTest(step=name):
                 self.assertEqual(self.step("rehearse", name)["run"], self.step("publish", name)["run"])
         self.assertFalse([s.get("name") for s in self.steps("rehearse") if talks_to_github(s)])
+        release, rehearsal = self.step("publish", PUBLISH_SIGN)["run"], self.step("rehearse", "Sign the feed")["run"]
+        self.assertEqual(release[release.index("sequence="):], rehearsal)             # the feed build is the rehearsal's, after the Cascade-3 packaging that only a release does
         self.assertEqual(self.step("rehearse", "Sign the feed")["env"]["KEY"], "${{ runner.temp }}/rehearsal-key/feed-key.json")
         names = [s.get("name") for s in self.steps("rehearse")]                       # the folder is kept before the last check, so it is there when that check fails
         self.assertLess(names.index("Keep the notes beside the release folder"), names.index("The packed Terminal accepts the feed"))
@@ -2201,7 +2218,7 @@ class Workflow(unittest.TestCase):
         kept = {s["with"]["name"]: (s["with"]["retention-days"], s.get("if")) for job in ("plan", "rehearse") for s in self.steps(job) if s.get("uses", "").startswith("actions/upload-artifact@")}
         self.assertEqual(kept, {"wolf-rehearsal-pub": (1, NOT_TAG_PUSH), "wolf-rehearsal-key": (1, NOT_TAG_PUSH), "wolf-rehearsal-release": (1, None)})
         downloads = [s["with"].get("name") or s["with"]["pattern"] for s in self.steps("publish") if s.get("uses", "").startswith("actions/download-artifact@")]
-        self.assertEqual(downloads, ["wolf-control-*"])                               # a release takes nothing a rehearsal made: no throwaway key, no rehearsal package
+        self.assertEqual(downloads, ["wolf-control-*", "wolf-cascade3-linux-x86_64"])  # a release takes nothing a rehearsal made: no throwaway key, no rehearsal package
 
     def test_nothing_is_published_before_the_checks_and_the_feed_goes_up_last(self):
         steps = self.steps("publish")
@@ -2227,9 +2244,9 @@ class Workflow(unittest.TestCase):
 
         # the tag's own release: made as a draft, filled, published; one that is published already is the record and is taken, not changed
         tagged = self.step("publish", PUBLISH_TAG)["run"]
-        self.assertIn(f'gh release upload "$TAG" --clobber {SIX_FILES}\n', tagged)
-        self.assertIn(f"rm -f {SIX_FILES}\n", tagged)
-        self.assertIn('gh release download "$TAG" --dir . --pattern \'strata-control-*.tar.gz\' --pattern install-manifest.txt --pattern install.sh --pattern install.ps1 '
+        self.assertIn(f'gh release upload "$TAG" --clobber {SEVEN_FILES}\n', tagged)
+        self.assertIn(f"rm -f {SEVEN_FILES}\n", tagged)
+        self.assertIn('gh release download "$TAG" --dir . --pattern \'strata-control-*.tar.gz\' --pattern \'strata-cascade3-*.tar.gz\' --pattern install-manifest.txt --pattern install.sh --pattern install.ps1 '
                       "--pattern strata-feed.json --pattern strata-feed.json.sig\n", tagged)
         self.assertIn('gh release view "$TAG" --json body --jq .body > "$RUNNER_TEMP/notes.md"', tagged)
         self.assertLess(tagged.index("gh release upload"), tagged.index('gh release edit "$TAG" --draft=false --latest=false'))
@@ -2244,7 +2261,7 @@ class Workflow(unittest.TestCase):
 
         # the rolling release: every file tried three times, the feed and its signature last, then the title, then the tag, whose move may be refused
         rolling = self.step("publish", ROLLING_UPDATE)["run"]
-        self.assertIn(f"for file in {SIX_FILES}; do", rolling)
+        self.assertIn(f"for file in {SEVEN_FILES}; do", rolling)
         self.assertIn('for try in 1 2 3; do\n    if gh release upload "$ROLLING" "$file" --clobber; then\n      break\n    fi\n    if [ "$try" = 3 ]; then\n', rolling)
         self.assertIn("run this job again", rolling)
         self.assertIn("commit=$(git rev-parse 'HEAD^{commit}')\ncd ", rolling)        # (read before the step leaves the checkout)
@@ -2723,10 +2740,12 @@ class PublishSteps(unittest.TestCase):
 
     @staticmethod
     def built(sequence: int, run: str, version: str = "0.2.35") -> dict:
-        """The seven files of a release folder, as the steps before left them. `run` tells two builds of one release apart: a feed signed again
-        has another time in it, and an archive packed again has other bytes."""
+        """The eight files of a release folder, as the steps before left them (the Control packages, the Cascade-3 engine the cascade3 job built,
+        the installers and the signed feed). `run` tells two builds of one release apart: a feed signed again has another time in it, and an
+        archive packed again has other bytes."""
         return {f"strata-control-{version}-linux-x86_64.tar.gz": f"the Linux archive of {sequence}, built in run {run}".encode(),
                 f"strata-control-{version}-macos-arm64.tar.gz": f"the Mac archive of {sequence}, built in run {run}".encode(),
+                f"strata-cascade3-0.9.9-linux-x86_64-cuda-cuda13.tar.gz": f"the Cascade-3 engine of {sequence}, built in run {run}".encode(),
                 "install-manifest.txt": f"the manifest of {sequence}, run {run}\n".encode(), "install.sh": b"#!/bin/sh\n", "install.ps1": b"# the installer\r\n",
                 "strata-feed.json": json.dumps({"sequence": sequence, "generated_at": run}).encode(), "strata-feed.json.sig": f"signed in run {run}".encode()}
 
