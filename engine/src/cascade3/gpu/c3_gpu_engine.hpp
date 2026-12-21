@@ -567,10 +567,14 @@ __global__ void c3_gpu_gated_norm_batch_kernel(const float* __restrict__ ip,
 __global__ void c3_gpu_kv_append_chunk_kernel(__nv_bfloat16* __restrict__ cache, int slot, int layer,
                                               int pos, int capacity, const float* __restrict__ k,
                                               const float* __restrict__ v, int n_tokens);
-__global__ void c3_gpu_attn_prefill_kernel(const __nv_bfloat16* __restrict__ cache,
-                                           const float* __restrict__ q, float* __restrict__ out,
-                                           int capacity, int pos, int slot, int layer, float scale,
-                                           int n_tokens);
+// The chunked prefill's attention launcher (the tile kernel's definitions live in the .cu:
+// c3_gpu_attn_prefill_tiled_kernel<kQTile>, compiled for 4 and 8, kC3GpuAttnPrefillBr ships).
+// One block per (KV head, Br-token query tile), 16 warps = the KV group's 16 Q heads - the
+// .cu's comment has the shape and the traffic argument.  The parity test drives this entry
+// directly on a synthetic cache, the way the sampled decode's parity test drives its entry.
+cudaError_t c3_gpu_launch_attn_prefill(const __nv_bfloat16* cache, const float* q, float* out,
+                                       int capacity, int pos, int slot, int layer, float scale,
+                                       int n_tokens, cudaStream_t stream);
 __global__ void c3_gpu_moe_gather_rows_kernel(const __nv_bfloat16* __restrict__ x,
                                               const int* __restrict__ perm,
                                               __nv_bfloat16* __restrict__ xg, int cols, int top_k,
