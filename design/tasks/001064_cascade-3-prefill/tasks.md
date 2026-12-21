@@ -7,7 +7,7 @@ Branch from `main` (`1a24be6b4`). Files touched: `engine/src/cascade3/serve/c3_s
 
 ## Engine: protocol header (`serve/c3_serve_proto.hpp`)
 
-- [ ] Add `inline constexpr size_t kC3PrefillChunk = 64;` and
+- [~] Add `inline constexpr size_t kC3PrefillChunk = 64;` and
       `inline constexpr const char* kC3StoppedErr = "stopped";` in
       `namespace strata::cascade3::serve`.
 - [ ] Add the pure format helpers `c3_pp_line(done, total, ms, tok_s)` →
