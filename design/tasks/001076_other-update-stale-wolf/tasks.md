@@ -1,0 +1,24 @@
+# Implementation Tasks: Update Stale Wolf Tests for the Cascade-3 Family
+
+- [ ] Create a working branch from `main` in `/home/retro/work/Strata` (never touch upstream Niko1221/Strata; the eventual PR title must start with `[Other]`)
+- [ ] `terminal/tests/terminal/test_fork_train_policy.py`: add `CASCADE = "cascade-3"` beside `INKLING`/`NEMOCHONK` and import `cascade3_family`
+- [ ] `test_the_wolf_file`: `tp.families()`/`tp.recommend_order()` → `(INKLING, NEMOCHONK, CASCADE)`; extend the family-constants tuple with `cascade3_family.FAMILY`; assert the cascade repos (`HF_REPO`, `ORIGINAL_REPO`); make `listed` iterate all three families and add the two cascade repos to the expected list
+- [ ] `Hooks::test_retired_refuses_what_the_train_leaves_out_and_still_refuses_deepseek` (~L1039): insert the comma after `(Thinking Machines)` so the concatenated string matches `offer_words()`
+- [ ] Rename `BakedCopy::test_3_the_catalog_lists_exactly_the_two_families` → `test_3_the_catalog_lists_exactly_the_three_families`; update `families`/`own_families`/tables (add `strata_setup_for_mcp.CASCADE3_FAMILIES`)/`visible`/`scan`/`listed`/`rows`/`mine`; add `baked["sizes"][CASCADE] == ["Q4G32"]` (mind the child's sorted output order)
+- [ ] Update the shared `CHECK_STOP` constant (~L2262) to the runtime 3-family wording with the comma (fixes the three `test_4_*` setup-stop tests)
+- [ ] `test_4_a_train_that_offers_a_size_of_the_main_engine_keeps_upstreams_ram_lines` (~L2421): `got["offered"]` → the 3 families plus the synthetic `qwen`
+- [ ] `test_6_what_the_mcp_server_tells_an_assistant...`: `install_sizes()` helper and `install["family"]["enum"]` gain CASCADE; the family-enum subset checks gain CASCADE; fix the "two models" docstring
+- [ ] `test_7_strata_drafting_names_sizes_and_fetches_no_drafter_of_another_model` (~L2626): insert the comma after `(Thinking Machines)`
+- [ ] Run `python -m pytest terminal/tests/terminal/test_fork_train_policy.py -q` → 0 failures
+- [ ] `terminal/tests/terminal/test_fork_wolf_release.py`, Workflow tests: `sorted(self.jobs)` gains `cascade3`; `publish.needs` gains `cascade3`; the pytest file list gains `test_cascade3_control.py`; `control["runs-on"]` matches the new `WOLF_MAC_RUNNER` expression and the `assertNotIn("macos", ...)`/`assertNotIn("self-hosted", ...)` assertions are dropped or re-scoped (docs/MAC_RUNNER.md); `git rev-parse --short 'HEAD^{commit}'` accepted for the cascade3 job only; the delete-asset case line gains `strata-cascade3-*`; the step-name lookups use `Sign and pack Cascade-3 engine, then sign the feed` for publish (rehearse keeps `Sign the feed`); `SHARED_STEPS` no longer compares the two sign steps word for word (assert them explicitly); `ACTIONS` gains `astral-sh/setup-uv`; the publish download-artifact list gains `wolf-cascade3-linux-x86_64`
+- [ ] `terminal/tests/terminal/test_fork_wolf_release.py`, PublishSteps: `SIX_FILES` → `SEVEN_FILES` with `strata-cascade3-*.tar.gz`; the download-patterns expectation gains `--pattern 'strata-cascade3-*.tar.gz'`; `built()` gains one `strata-cascade3-0.9.9-linux-x86_64-cuda-cuda13.tar.gz` file (update its "seven files" docstring)
+- [ ] Run `python -m pytest terminal/tests/terminal/test_fork_wolf_release.py -q` → 0 failures (also check the subtest summary line for SUBFAIL entries)
+- [ ] `terminal/tests/terminal/test_fork_wolf_e2e.py`: add `CASCADE = "cascade-3"`; rename `test_the_catalog_offers_the_two_families_and_recommends_one_of_them_or_nothing` to say three families and update its family/tables/listed/rows/recommend checks
+- [ ] `test_what_the_mcp_server_gives_an_assistant...`: both `sizes` helpers and every family/model enum and table-family assertion gain CASCADE
+- [ ] `test_a_left_over_build_of_another_model_is_not_planned...`: the `sizes` list gains CASCADE (Q4G32) and the docstring says three families
+- [ ] Fixture: write one cascade3 shape entry into the e2e carry `shapes` folder (use the module's `engine_entry("cascade3", "strata-cascade3", "linux-x86_64", "cuda", "cuda13", "0.9.9", absolute=False)` helper → flat url), so `got["shapes"]` becomes the sorted `["cascade3", "inkling2", "nemochonk"]`; fix the expected literal to that sorted order
+- [ ] Update the latent stale `NAME_THE_MODEL` constant (~L76) to the 3-family wording with the comma
+- [ ] Run `python -m pytest terminal/tests/terminal/test_fork_wolf_e2e.py -q` → 0 failures
+- [ ] Verify test-only diff: `git diff --stat` lists only the three test files
+- [ ] Grep for leftovers: no `two families` in the three test files, no 2-family `offer_words` literals missing the comma
+- [ ] Open the PR against the kingdonb/Strata fork with title starting `[Other]`, filling `.github/pull_request_template.md` in order
