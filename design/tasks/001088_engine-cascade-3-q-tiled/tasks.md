@@ -2,7 +2,7 @@
 
 ## Code (fork working tree — kingdonb/Strata only, never upstream)
 
-- [ ] Branch from the fork's main. In `engine/src/cascade3/gpu/c3_gpu_engine.cu`, replace
+- [~] Branch from the fork's main. In `engine/src/cascade3/gpu/c3_gpu_engine.cu`, replace
       `c3_gpu_attn_prefill_kernel` with `c3_gpu_attn_prefill_tiled_kernel<kQTile>` (grid
       `(kNKVHeads, ceil(n_tokens/kQTile))`; per-warp `q/m/l/a` arrays for Br rows with
       `#pragma unroll` row loops; 16-token KV tile loaded once per CTA; per-row clamped KV
