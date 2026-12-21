@@ -21,7 +21,7 @@
       blocking `run_experts` = `start_async` + `wait`, spin-then-park
       (~2000 `_mm_pause`/`yield` then condition variable) for wake, barrier, and done
       waits, destructor joins everything.
-- [ ] Create `engine/src/cascade3/gpu/c3_cpu_moe_pool_test.cpp`: parity vs the serial
+- [~] Create `engine/src/cascade3/gpu/c3_cpu_moe_pool_test.cpp`: parity vs the serial
       scalar chain (1e-4) across n_jobs 1..6 x threads {1,2,4,6}; bitwise-identical
       outputs across thread counts and 100+ consecutive epochs (small dims) + full-dims
       spot-checks; dormant (0-thread) lifecycle; blocking vs async equality; clean
