@@ -237,8 +237,10 @@ The steps of a release `vX-mbp.rtx.N`:
 - **Release order and when to cut Wolf (owner policy, 2026-12-21):** publish and live-verify the native `mbp.rtx.N`
   release on `chudmax` first. **Do not automatically cut a matching `vX-wolf.N` tag** — only ship a Wolf release when
   there is a substantive improvement for Wolf users (measurable speedup on Inkling/NemoChonk/Cascade-3, a new Wolf
-  model, a user-facing feature, or an important fix), and include plain-language (ELI5 / high-level) release notes
-  stating clearly what changed for the user — or stating frankly when a release is incremental
+  model, a user-facing feature, or an important fix), **aim to average no more than two Wolf releases per week** (batch
+  even substantive improvements instead of shipping daily so each release is genuinely stunning), and include
+  plain-language (ELI5 / high-level) release notes stating clearly what changed for the user — or stating frankly when
+  a release is incremental
   ([WOLF.md](WOLF.md#when-to-cut-a-wolf-release-owner-policy-2026-12-21)).
 - **Local signing key path:** the owner keeps the `mbp.rtx` private key at `~/STRATA-KEYDIR/feed-key.json` (never read
   or touch it from an agent; emit ready-to-run command blocks referencing `$HOME/STRATA-KEYDIR/feed-key.json`).
