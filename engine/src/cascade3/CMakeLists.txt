@@ -123,6 +123,13 @@ target_include_directories(c3_e2e_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 add_executable(c3_prefix_cache_test c3_prefix_cache_test.cpp)
 target_include_directories(c3_prefix_cache_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
+# The host-RAM conversation snapshot cache test: the byte math, the KV chunk layout's agreement
+# with the device planes' c3_attn_kv_plane_base enumeration, the save guards, the LRU + budget
+# eviction, the longest-strict-prefix lookup and the slice-bound property (a restore writes
+# nothing past reuse).  CPU only.
+add_executable(c3_host_snap_cache_test c3_host_snap_cache_test.cpp)
+target_include_directories(c3_host_snap_cache_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
 # The real-weights parity check: a real checkpoint's BF16 shards + Step 1 reference .npy files in, a
 # per-layer hidden-state and logits comparison out.  A tool, not a test: it needs files on disk (no
 # model and no references exist in CI), so it registers no ctest entry and the eight tests above stay
@@ -175,5 +182,6 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR OR STRATA_BUILD_TESTS)
   add_test(NAME c3_cpu_miss_policy_test COMMAND c3_cpu_miss_policy_test)
   add_test(NAME c3_e2e_test COMMAND c3_e2e_test)
   add_test(NAME c3_prefix_cache_test COMMAND c3_prefix_cache_test)
+  add_test(NAME c3_host_snap_cache_test COMMAND c3_host_snap_cache_test)
   set_tests_properties(c3_cpu_moe_pool_test PROPERTIES TIMEOUT 300)
 endif()
