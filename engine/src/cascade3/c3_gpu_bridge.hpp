@@ -119,6 +119,12 @@ int c3_gpu_bridge_resident_experts(C3GpuBridge engine);
 // this, never the (0 at start) resident count beside it.
 int c3_gpu_bridge_pool_slots(C3GpuBridge engine);
 
+// The decode-side CPU-miss MoE's activation state: 1 when init activated the pool (the
+// startup log prints its worker line), 0 when it is dormant; the worker count when active
+// (0 when dormant).
+int c3_gpu_bridge_cpu_miss_active(C3GpuBridge engine);
+int c3_gpu_bridge_cpu_miss_threads(C3GpuBridge engine);
+
 // The step counters (C3GpuPerfStats: the routed-expert acquires' outcome and the bytes
 // the misses streamed host -> device) and their reset - the serving side's per-request
 // perf line reads one window, the request's prefill clears it.

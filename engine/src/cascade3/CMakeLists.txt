@@ -81,6 +81,14 @@ target_compile_options(c3_cpu_moe_pool_test PRIVATE
     $<$<CXX_COMPILER_ID:MSVC>:/W4>)
 target_link_libraries(c3_cpu_moe_pool_test PRIVATE Threads::Threads)
 
+# The decode-side CPU-miss MoE's activation policy (c3_gpu_engine.hpp's CPU part): the env
+# contract, the Auto worker count and the dormancy matrix.  No GPU, no toolkit, no threads.
+add_executable(c3_cpu_miss_policy_test gpu/c3_cpu_miss_policy_test.cpp)
+target_include_directories(c3_cpu_miss_policy_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(c3_cpu_miss_policy_test PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
+    $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+
 # The six merged subdirs, in merge order.  No target name collides: each subdir's test target is unique
 # (c3_mamba2_ref_test, c3_attn_ref_test, c3_moe_ref_test, c3_weights_spec_test, c3_memory_plan_test,
 # c3_forward_test), and the optional CUDA side of mamba2/, attn/ and moe/ adds c3_<name>_cuda only when CUDA is
@@ -164,6 +172,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR OR STRATA_BUILD_TESTS)
   add_test(NAME c3_config_test COMMAND c3_config_test)
   add_test(NAME c3_gpu_sampling_test COMMAND c3_gpu_sampling_test)
   add_test(NAME c3_cpu_moe_pool_test COMMAND c3_cpu_moe_pool_test)
+  add_test(NAME c3_cpu_miss_policy_test COMMAND c3_cpu_miss_policy_test)
   add_test(NAME c3_e2e_test COMMAND c3_e2e_test)
   add_test(NAME c3_prefix_cache_test COMMAND c3_prefix_cache_test)
   set_tests_properties(c3_cpu_moe_pool_test PROPERTIES TIMEOUT 300)

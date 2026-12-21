@@ -60,11 +60,14 @@
 #include "../quant/c3_q4g32.hpp"        // the .c3q row format and the Q4G32 expert byte sizes
 #include "c3_gpu_sampling.hpp"          // C3SampleParams (the shared sampling knobs; plain C++)
 
+#include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <iterator>
 #include <list>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -72,6 +75,7 @@
 #include <cublas_v2.h>
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
+#include "c3_cpu_moe_pool.hpp"  // the CPU-miss MoE's worker pool (Part 1; Part 2 drives it)
 #endif
 
 namespace strata::cascade3::gpu {
@@ -277,9 +281,88 @@ private:
 // so the bridge hands the struct across the C++/CUDA boundary unchanged.
 struct C3GpuPerfStats {
     uint64_t expert_hits = 0;    // acquires that found the expert resident (no copy)
-    uint64_t expert_misses = 0;  // acquires that had to stream the expert up
-    uint64_t h2d_bytes = 0;      // the bytes the misses streamed host -> device
+    uint64_t expert_misses = 0;  // acquires that found the expert absent (CPU-miss mode runs some on the host)
+    uint64_t h2d_bytes = 0;      // the bytes the GPU-path misses streamed host -> device
+    uint64_t cpu_expert_runs = 0;  // the absent-expert acquires the CPU pool computed (no PCIe stream)
 };
+
+// ---- the STRATA_CPU_EXPERTS policy (the decode-side CPU-miss MoE's activation) ----
+//
+// The env contract strata::core::parse_cpu_experts_env ships for the other engines,
+// reimplemented here because the cascade3 tree links no core library: unset/''/auto/default
+// is Auto, 0/off/false/no is Off, an integer N is Fixed, anything else is Auto.  The
+// Cascade-3 worker cap is 16 (core's is 256); a Fixed count over it clamps.  Dormancy (the
+// activation predicate below) keeps a dormant engine at today's decode path byte for byte:
+// no worker threads, no pinned staging, no counters.
+enum class C3CpuExpertsMode { Auto, Off, Fixed };
+
+struct C3CpuExpertsEnv {
+    C3CpuExpertsMode mode = C3CpuExpertsMode::Auto;
+    int threads = 0;  // Fixed only; always > 0 (the cap is 16)
+};
+
+inline bool c3_cpu_experts_eq_icase(const char* a, const char* b) noexcept {
+    if (a == nullptr || b == nullptr) return false;
+    while (*a && *b) {
+        if (std::tolower((unsigned char)*a) != std::tolower((unsigned char)*b)) return false;
+        ++a;
+        ++b;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+inline C3CpuExpertsEnv c3_parse_cpu_experts_env(const char* env) noexcept {
+    C3CpuExpertsEnv cfg{};
+    if (env == nullptr) return cfg;
+    while (*env && std::isspace((unsigned char)*env)) ++env;
+    if (*env == '\0' || c3_cpu_experts_eq_icase(env, "auto") ||
+        c3_cpu_experts_eq_icase(env, "default"))
+        return cfg;
+    if (c3_cpu_experts_eq_icase(env, "0") || c3_cpu_experts_eq_icase(env, "off") ||
+        c3_cpu_experts_eq_icase(env, "false") || c3_cpu_experts_eq_icase(env, "no")) {
+        cfg.mode = C3CpuExpertsMode::Off;
+        return cfg;
+    }
+    char* end = nullptr;
+    const long val = std::strtol(env, &end, 10);
+    if (end != env) {
+        while (*end && std::isspace((unsigned char)*end)) ++end;
+        if (*end == '\0') {
+            if (val <= 0)
+                cfg.mode = C3CpuExpertsMode::Off;
+            else {
+                cfg.mode = C3CpuExpertsMode::Fixed;
+                cfg.threads = val > 16 ? 16 : (int)val;
+            }
+            return cfg;
+        }
+    }
+    return cfg;  // garbage: Auto
+}
+
+// The Auto worker count when the CPU-miss MoE activates: min(cores, 8), with a 1 floor so
+// an unknown hardware_concurrency() cannot silently leave the pool with no worker.
+inline int c3_cpu_miss_default_threads() {
+    const unsigned hw = std::thread::hardware_concurrency();
+    const int n = hw > 0 ? (int)hw : 1;
+    return n > 8 ? 8 : n;
+}
+
+// Zero-overhead dormancy: the decode-side CPU-miss MoE runs only when the card cannot hold
+// every expert, the routed experts are Q4G32 (the pool's format), the env allows it and the
+// VRAM pool is at least top-k deep (a shallower pool keeps the inline decode path).
+inline bool c3_cpu_miss_active(const C3CpuExpertsEnv& env, int resident_slots, int total_experts,
+                               C3GpuExpertDtype dtype, int pool_slots) {
+    if (env.mode == C3CpuExpertsMode::Off) return false;
+    if (dtype != C3GpuExpertDtype::Q4G32) return false;
+    if (total_experts <= 0 || resident_slots >= total_experts) return false;
+    return pool_slots >= C3MoeDims::kTopK;
+}
+
+// A non-resident expert runs on the CPU pool for its first three consecutive misses and
+// promotes through the GPU H2D overlap path on the fourth - one-off misses never pay a
+// 5.35 MiB PCIe copy, a shifted hot set still lands in VRAM.
+inline constexpr int kC3CpuMissPromoteThreshold = 4;
 
 #if defined(__CUDACC__)
 
@@ -691,6 +774,11 @@ public:
     C3GpuPerfStats perf_stats() const { return perf_; }
     void reset_perf_stats() { perf_ = C3GpuPerfStats{}; }
 
+    // The decode-side CPU-miss MoE's activation state (the startup log reads it): false
+    // (dormant) means the decode path is exactly the pre-CPU-miss one.
+    bool cpu_miss_active() const { return cpu_miss_active_; }
+    int cpu_miss_threads() const { return cpu_miss_threads_; }
+
 private:
     static int kExpertsPerBlock() { return C3MoeDims::kNExperts; }
 
@@ -722,6 +810,18 @@ private:
     C3GpuBlas blas_;
     C3GpuExpertLru lru_;
     C3GpuPerfStats perf_;
+
+    // The decode-side CPU-miss MoE (Part 2): dormant unless c3_cpu_miss_active says
+    // otherwise at init; when active, each MoE block dispatches its 0..6 missed experts
+    // into the pool while the GPU runs the hits, the shared expert and the promote-path
+    // misses.  The pinned staging is tiny (one x_norm row + kTopK output rows) and
+    // init-allocated only when active; miss_count_ is the promote threshold's counters.
+    C3CpuMoePool cpu_pool_;
+    float* h_x_norm_ = nullptr;       // pinned [d_model], the D2H piggyback's landing zone
+    float* h_cpu_moe_out_ = nullptr;  // pinned [kTopK * d_model], the pool's per-slot outputs
+    std::vector<uint16_t> miss_count_;  // [total_experts_], the promote threshold's consecutive-miss counters
+    bool cpu_miss_active_ = false;
+    int cpu_miss_threads_ = 0;
 
     int n_blocks_ = 0;
     int n_mamba_ = 0;
