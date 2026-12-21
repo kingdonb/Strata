@@ -197,9 +197,51 @@ The steps of a release `vX-mbp.rtx.N`:
    ```
 
 4. Tag the commit `vX-mbp.rtx.N` and publish a normal (not pre-release) GitHub release on `kingdonb/Strata` with
-   `strata-feed.json`, `strata-feed.json.sig`, `install-manifest.txt`, `install.sh`, `install.ps1` and the two
-   Control archives as flat assets. The one-line installers and `strata update` read `releases/latest/download`.
+   `strata-feed.json`, `strata-feed.json.sig`, `install-manifest.txt`, `install.sh`, `install.ps1`, the two
+   Control archives, and any fork-built shape engine archive (e.g. `strata-cascade3-<ver>-linux-x86_64-cuda-cuda13.tar.gz`)
+   as flat assets. The one-line installers and `strata update` read `releases/latest/download`.
 5. On a PC: `curl -fsSL https://github.com/kingdonb/Strata/releases/latest/download/install.sh -o install.sh && sh install.sh`.
+
+### Release runbook and lessons learned (2026-12-20/21)
+
+- **`gh` authentication:** if `GITHUB_TOKEN` is set in the shell to a fine-grained PAT lacking write scopes, prefix
+  every `gh` command with `env -u GITHUB_TOKEN` so `gh` uses the keyring OAuth token (full `repo` scope for PRs,
+  releases, Actions runners, and repo variables).
+- **Upstream tag vs `PRODUCT_VERSION`:** upstream point fixes can land inside an existing release tag (for example,
+  upstream tag `v0.2.36.1` / NemoChonk `0.1.88` shipped inside GitHub release `v0.2.36`, with `PRODUCT_VERSION = "0.2.36"`).
+  Fork release tags must match `PRODUCT_VERSION` (`v0.2.36-mbp.rtx.N`, `v0.2.36-wolf.N`), or `fork_release.py plan` refuses them.
+- **Shipping a fork-built shape engine (`strata-cascade3`) in `mbp.rtx`:** build inside
+  `docker.io/nvidia/cuda:13.0.2-devel-ubuntu24.04` on `chudmax` via `tools/fork/cascade3_release.sh` (multi-arch
+  `sm_75;80;86;89;120`, `$ORIGIN` RPATH, verified by `package_engine.py --verify` and `binary_deps.py`). Pull the
+  output folder into `RELEASE/shapes/cascade3/`, remove any stale `strata-cascade3-*.tar.gz*` from `RELEASE/shapes/`,
+  then run before `build-feed`:
+  ```sh
+  python3 tools/packaging/feed_tool.py sign-package "$C3DIR" --key "$KEYDIR/feed-key.json"
+  python3 tools/packaging/feed_tool.py pack-engine "$C3DIR" --out "$RELEASE/shapes" \
+    --format tar.gz --url-prefix="" --prefix strata-cascade3
+  ```
+  Upload `$RELEASE/shapes/strata-cascade3-<ver>-linux-x86_64-cuda-cuda13.tar.gz` as a flat asset in `gh release create`.
+- **Bump the 4th version part when updating an engine on the same upstream base:** `strata launch` and `strata update`
+  skip downloading an engine whose version number matches what is already installed in
+  `~/.local/share/strata/components/shapes/<shape>/`. Releasing `strata-cascade3 0.1.88.1` (instead of reusing `0.1.88`)
+  made existing machines upgrade automatically without deleting the old engine directory.
+- **Verify `strata launch` end-to-end before tagging, not just `server.py` directly:** before cutting a release, run a
+  live rehearsal on `chudmax` confirming that:
+  1. `setup.py` writes the run config into `home()` (`STRATA_INSTALL_DIR`, e.g. `~/.local/share/strata/install/`),
+     never into `Strata-data/`;
+  2. `strata launch --plan` finds existing weights on disk (0 GB to download) and selects the right shape engine
+     (`Runner.model_shape()`);
+  3. `Runner.derive_config()` injects no unsupported Flash-Next flags (`--mtp`, `--prompt-cache-spread`);
+  4. `strata-cascade3 --serve` emits `INFO` / `READY` / `PP` lines, passes `--prefill-parity`, and answers multi-turn
+     `/v1/chat/completions` requests with sampling (`temperature > 0`) and prefix-cache hits.
+- **Release order:** publish and live-verify the native `mbp.rtx.N` release on `chudmax` first; only tag `vX-wolf.N`
+  after the native release is confirmed working.
+- **Cleaning up a broken release:** deleting a published GitHub release does not rewind the feed sequence on any
+  machine that already read it (or on the rolling `wolf` release). Always advance `N` to the next unused number, and
+  restore the last good `vX-mbp.rtx.<good>` with `gh release edit ... --latest` whenever deleting a broken `mbp.rtx` release.
+- **Keep the Actions queue clear:** pushing PRs, `fork-release/**` branches, and tags also triggers non-release
+  workflows (`Checks`, `Minimal serving runtime`, `Portable monitor client`, `Backend compile checks`, `Config snapshot`).
+  Cancel redundant runs so release jobs do not starve for hosted runners.
 
 The desktop app is not part of a fork release yet: it would need a Tauri updater key and its own addresses
 (`app/desktop/src-tauri/tauri.conf.json`, `app/host/server/updates.mjs`).
@@ -270,6 +312,10 @@ never "latest") and its own feed channel, so neither train's machines accept the
   source is out, because weights can hide a behaviour that a trigger in the input wakes. The fork has never trained
   a model. It brings up Nemotron-Labs-Cascade-3 (NVIDIA) without waiting for upstream, as it did Qwen3.6
   ([CASCADE3.md](CASCADE3.md)).
+- 2026-12-21: `v0.2.36-mbp.rtx.8` and `v0.2.36-wolf.12` ship `strata-cascade3 0.1.88.1` (multi-arch CUDA 13
+  `sm_75;80;86;89;120`) and the owner's public Q4G32 pack (`kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata`,
+  quantized from NVIDIA's BF16 safetensors with `c3_quantize --keep-bf16-trunk`, zero `ggml`). Four-part version
+  `0.1.88.1` follows the 2026-11-22 Inkling precedent so existing `0.1.88` installs upgrade automatically.
 - 2026-10-25: a small bugfix rides along with the story that touches it; there is no separate patch release per fix.
   Each concern still gets its own commit and a line in the pull request, and the review of a mixed pull request lands
   as a docs file in the same branch (see [PR24_REVIEW.md](PR24_REVIEW.md)).

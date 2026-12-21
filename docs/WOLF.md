@@ -1,8 +1,8 @@
 # The Wolf release train
 
 Wolf is a second release train of this fork (kingdonb/Strata). A Terminal installed from it offers, downloads and
-starts only models of Western origin. Today that is two families: **Inkling-2-Mini** (Thinking Machines) and
-**NemoChonk-Nano-95B-A7B** (Mistral AI).
+starts only models of Western origin. Today that is three families: **Inkling-2-Mini** (Thinking Machines),
+**NemoChonk-Nano-95B-A7B** (Mistral AI), and **Nemotron-Labs-Cascade-3-30B-A3B** (NVIDIA, Linux CUDA 13).
 
 The train is named after the Wolf Amendment, the United States rule that bars NASA from bilateral work with China.
 The owner's rule for this train uses the same words: **no bilateral coordination**. It is the owner's rule for this
@@ -47,7 +47,7 @@ third parties.
 | `inkling-2-mini` (every build: Strata's `.strata` packs, ISTA-DASLab's and Unsloth's GGUF) | Thinking Machines, United States | **in** | |
 | Inkling's DFlash 2 drafter | Inco AI, Inc., United States (its founders name UC San Diego and NVIDIA on the company's own page); trained for Inkling-2-Mini | **in** | Owner, 2026-12-19 |
 | `nemochonk` (Ultra, Compact, the picture reader, the DMTP5 drafter) | Mistral AI, France | **in** | Hugging Face only: the two ModelScope mirrors are dropped |
-| Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA's own weights; which quant, and whose, is still open) | NVIDIA, United States | **in**, not offered yet | Owner, 2026-12-20. Needs an engine first; work on branch `wolf/cascade-3` ([CASCADE3.md](CASCADE3.md)) |
+| `cascade-3` (Nemotron-Labs-Cascade-3-30B-A3B Q4G32 `.c3q` pack quantized from NVIDIA's BF16 weights at `kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata`) | NVIDIA, United States | **in** (Linux CUDA 13) | Owner, 2026-12-20/21. Fork-built sibling engine `strata-cascade3` (`feed.fork_shapes: ["cascade3"]`, [CASCADE3.md](CASCADE3.md)) |
 | `qwen`, `swift`, `coder`, `unsloth`, `gyro`, `nvfp4` | all built on Qwen3.8-Flash-Next (Qwen team, Alibaba Cloud) | out | Chinese base, whoever made the build |
 | `qwen36`, `qwen4-35b-a3b` | Qwen | out | |
 | `ornith` | Ornith AI | out | Derived from Qwen (owner, 2026-12-19) |
@@ -174,14 +174,19 @@ The workflow "Fork Wolf release" (`.github/workflows/fork-wolf-release.yml`) the
 1. **Plan.** Reads the tag. Stops when the tagged commit is not on `main` or when the Wolf public key file is not
    in the tree.
 2. **Tests.** Runs the train's three test files in a checkout that is not baked. A release waits for them.
-3. **Control**, per system (Linux x86_64 and macOS arm64): bakes the checkout for the train, runs the policy's
-   self-test, builds and smoke-tests the Terminal, packs it as a Control package, and runs the self-test again
-   inside the packed archive.
+3. **Control & Cascade-3 engine**, in parallel:
+   - Control (Linux x86_64 and macOS arm64): bakes the checkout for the train, runs the policy's self-test, builds and
+     smoke-tests the Terminal, packs it as a Control package, and runs the self-test again inside the packed archive.
+     When GitHub's `macos-15` runners are out of capacity, set repo variable `WOLF_MAC_RUNNER=self` and stand up the
+     ephemeral self-hosted Mac runner ([MAC_RUNNER.md](MAC_RUNNER.md)).
+   - `Engine / cascade3 (linux-x86_64 CUDA 13)`: builds `strata-cascade3` inside `nvidia/cuda:13.0.2-devel-ubuntu24.04`
+     via `tools/fork/cascade3_release.sh` (multi-arch `sm_75;80;86;89;120`), verifies with `package_engine.py --verify`
+     and `binary_deps.py`, and uploads the engine artifact.
 4. **Sign and publish.** It checks upstream's signed feed of the same version against upstream's key and copies the
-   entries of the two engine shapes. It signs the feed with the Wolf key and removes the key file. A packed
-   Terminal must accept the feed. Then the audit reads the release folder: channel, sequence, key, every address
-   and name, each engine entry against upstream's signed feed, and inside each Control archive the trusted keys,
-   the policy file and module, the hook line of every hooked file, the data files and the guides' commands.
+   carried engine shapes (`inkling2`, `nemochonk`), signs and packs the fork's `cascade3` engine with the Wolf key,
+   signs the feed, and removes the key file. A packed Terminal must accept the feed, and `fork_release.py audit`
+   checks channel, sequence, key, every address and name, carried entries, `feed.fork_shapes`, and the baked Control
+   archives.
 5. Only then it publishes: the rolling release `wolf` is made if it is missing, the tag's own release is
    published, and the rolling release is brought up to date, the feed and its signature last.
 6. The last step fails if GitHub shows a Wolf release as the repository's latest.
@@ -190,6 +195,12 @@ More to know:
 
 - A Wolf release is never marked "latest". The mbp.rtx installers and `strata update` read the repository's latest
   release, and those machines do not trust the Wolf key.
+- **Rolling `wolf` timestamp on GitHub Releases:** GitHub sorts and displays releases by their immutable `published_at`
+  timestamp, so in-place asset updates (`gh release upload --clobber` + `gh release edit`) leave `wolf` with its original
+  creation date in the UI. Deleting the `wolf` release before pushing a new `vX-wolf.N` tag is safe (`The rolling
+  release exists` recreates it automatically with a fresh timestamp). A future workflow improvement can automate this
+  with sub-second cutover by uploading assets into a new draft, deleting the old `wolf` release, and flipping the draft
+  to `--draft=false --latest=false --tag wolf`.
 - **The tag's own release is the record.** Once it is published, a later run for the same tag changes nothing in
   it: the run takes the record's files, checks them again and puts them on the rolling release. A fix needs the
   next N.
