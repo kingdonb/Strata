@@ -7,25 +7,25 @@
 
 ## Env knob, policy, and engine state
 
-- [ ] Add `kC3CpuPrefillMaxTokensDefault = 2` and `c3_parse_cpu_prefill_max_env()` to `engine/src/cascade3/gpu/c3_gpu_engine.hpp` (unset/empty → 2; `0` → 0; 1–8 → value; negative, > 8, or non-numeric → 2), next to the existing `STRATA_CPU_EXPERTS` helpers.
-- [ ] Add to `C3GpuEngine` (hpp): `cpu_prefill_max_tokens_`, `cpu_prefill_rows_` (bound `min(max_chunk × top_k, kNExperts × T)`), staging pointers `h_cpu_prefill_xn_`/`h_cpu_prefill_out_` (pinned), `d_moe_xg_cpu_`/`d_moe_light_perm_` (device), `ev_cpu_xn_`, and a `cpu_prefill_max_tokens()` getter.
-- [ ] Extend `engine/src/cascade3/gpu/c3_cpu_miss_policy_test.cpp` with the new env parse matrix (unset → 2, "0" → 0, "1"/"3"/"8" pass through, "9"/"-1"/"nonsense"/"2x" → 2).
-- [ ] `C3GpuEngine::init` (cu): parse the env; when `cpu_miss_active_ && T > 0`, `cudaHostAlloc` the two pinned stages, `cudaMalloc`-style-alloc the two device stages, create `ev_cpu_xn_`; count pinned bytes as the existing stages do. Dormant engines allocate nothing.
-- [ ] `C3GpuEngine::destroy` (cu): free the new pinned/device stages and destroy `ev_cpu_xn_`; reset the new members.
+- [x] Add `kC3CpuPrefillMaxTokensDefault = 2` and `c3_parse_cpu_prefill_max_env()` to `engine/src/cascade3/gpu/c3_gpu_engine.hpp` (unset/empty → 2; `0` → 0; 1–8 → value; negative, > 8, or non-numeric → 2), next to the existing `STRATA_CPU_EXPERTS` helpers.
+- [x] Add to `C3GpuEngine` (hpp): `cpu_prefill_max_tokens_`, `cpu_prefill_rows_` (bound `min(max_chunk × top_k, kNExperts × T)`), staging pointers `h_cpu_prefill_xn_`/`h_cpu_prefill_out_` (pinned), `d_moe_xg_cpu_`/`d_moe_light_perm_` (device), `ev_cpu_xn_`, and a `cpu_prefill_max_tokens()` getter.
+- [x] Extend `engine/src/cascade3/gpu/c3_cpu_miss_policy_test.cpp` with the new env parse matrix (unset → 2, "0" → 0, "1"/"3"/"8" pass through, "9"/"-1"/"nonsense"/"2x" → 2).
+- [x] `C3GpuEngine::init` (cu): parse the env; when `cpu_miss_active_ && T > 0`, `cudaHostAlloc` the two pinned stages, `cudaMalloc`-style-alloc the two device stages, create `ev_cpu_xn_`; count pinned bytes as the existing stages do. Dormant engines allocate nothing.
+- [x] `C3GpuEngine::destroy` (cu): free the new pinned/device stages and destroy `ev_cpu_xn_`; reset the new members.
 
 ## Prefill wiring (`c3_gpu_engine.cu`)
 
-- [ ] Add `c3_gpu_moe_gather_rows_f32_kernel` + `c3_gpu_launch_moe_gather_rows_f32(src, perm, dst, d_model, top_k, n_rows, stream)` beside the existing BF16 gather (same perm convention: row = `perm[p] / top_k`).
-- [ ] In `prefill_chunk()`'s MOE block, after the existing warm-fill split: partition `cold_groups` into `heavy_groups` and a light list by `group_count <= cpu_prefill_max_tokens_` (skipped entirely when dormant or T == 0, leaving today's behavior bit-for-bit).
-- [ ] Light staging: build `light_perm[]` (flat slot ids from the light groups' contiguous perm ranges) and `light_row[]` (obuf perm rows); H2D `light_perm`, run the FP32 gather from `d_x_norm_chunk_` into `d_moe_xg_cpu_`, D2H into `h_cpu_prefill_xn_`, record `ev_cpu_xn_` on `stream`.
-- [ ] Re-feed the existing cold prefetch + ping-pong loops with `heavy_groups` (mechanical rename; counters unchanged).
-- [ ] After the shared expert: `cudaEventSynchronize(ev_cpu_xn_)`; build one `C3CpuExpertJob` per light slot (x = staged row, expert = `h_expert_store_ + gid * expert_bytes_`, out = `h_cpu_prefill_out_` row); `cpu_pool_.start_async`.
-- [ ] Before the combine: `cpu_pool_.wait()`, then one H2D copy per light slot into `d_moe_obuf_chunk_ + light_row[c] * d_model` on `stream`.
-- [ ] Perf counters: per light group `++perf_.expert_misses` and `perf_.cpu_expert_runs += count`, no `h2d_bytes`; verify heavy/resident accounting is untouched.
+- [x] Add `c3_gpu_moe_gather_rows_f32_kernel` + `c3_gpu_launch_moe_gather_rows_f32(src, perm, dst, d_model, top_k, n_rows, stream)` beside the existing BF16 gather (same perm convention: row = `perm[p] / top_k`).
+- [x] In `prefill_chunk()`'s MOE block, after the existing warm-fill split: partition `cold_groups` into `heavy_groups` and a light list by `group_count <= cpu_prefill_max_tokens_` (skipped entirely when dormant or T == 0, leaving today's behavior bit-for-bit).
+- [x] Light staging: build `light_perm[]` (flat slot ids from the light groups' contiguous perm ranges) and `light_row[]` (obuf perm rows); H2D `light_perm`, run the FP32 gather from `d_x_norm_chunk_` into `d_moe_xg_cpu_`, D2H into `h_cpu_prefill_xn_`, record `ev_cpu_xn_` on `stream`.
+- [x] Re-feed the existing cold prefetch + ping-pong loops with `heavy_groups` (mechanical rename; counters unchanged).
+- [x] After the shared expert: `cudaEventSynchronize(ev_cpu_xn_)`; build one `C3CpuExpertJob` per light slot (x = staged row, expert = `h_expert_store_ + gid * expert_bytes_`, out = `h_cpu_prefill_out_` row); `cpu_pool_.start_async`.
+- [x] Before the combine: `cpu_pool_.wait()`, then one H2D copy per light slot into `d_moe_obuf_chunk_ + light_row[c] * d_model` on `stream`.
+- [x] Perf counters: per light group `++perf_.expert_misses` and `perf_.cpu_expert_runs += count`, no `h2d_bytes`; verify heavy/resident accounting is untouched.
 
 ## Bridge, log, docs
 
-- [ ] Add `c3_gpu_bridge_cpu_prefill_max_tokens()` to `engine/src/cascade3/c3_gpu_bridge.{hpp,cu}`; extend the startup cpu-miss log line in `c3_main.cpp` (`run_serve_gpu`) to mention the prefill threshold when the path is active.
+- [x] Add `c3_gpu_bridge_cpu_prefill_max_tokens()` to `engine/src/cascade3/c3_gpu_bridge.{hpp,cu}`; extend the startup cpu-miss log line in `c3_main.cpp` (`run_serve_gpu`) to mention the prefill threshold when the path is active.
 
 ## Validation (per project guidelines — skip `tools/check --only py-tests`)
 
