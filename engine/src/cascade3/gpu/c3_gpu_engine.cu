@@ -32,8 +32,12 @@
 //        the shared expert the same way into its own buffer, always BF16/cuBLAS; the
 //        combine kernel sums the six rows in selection order and adds the shared output
 //        last;
-//   2. the final norm_f, cuBLAS lm_head ([131072 x 2688]) and the two-kernel argmax;
-//      the token id comes back through the pinned stage and the stream is synchronized.
+//   2. the final norm_f, cuBLAS lm_head ([131072 x 2688]), then one of three tails: the
+//      two-kernel greedy argmax (the token id comes back through the pinned stage and the
+//      stream is synchronized), the sampled path's full-row staging (want_logits_host), or
+//      the on-card sampled decode (decode_step_sample_gpu): three small kernels sample
+//      temperature / top-k / top-p from the row and copy back 4 bytes, with the exact host
+//      sampler (gpu/c3_gpu_sampling.hpp) answering the -1 rows the card cannot.
 //
 // Every launch, every memcpy and every cuBLAS call names a stream - the caller's for
 // compute, the engine's H2D stream for the expert copies that run underneath it (prefill's
@@ -64,6 +68,7 @@
 #include "c3_gpu_engine.hpp"
 
 #include <algorithm>
+#include <climits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -394,6 +399,208 @@ __global__ void c3_gpu_argmax_final_kernel(const C3GpuArgmaxPartial* __restrict_
         // nothing-won case answers token 0, the CPU's answer for an empty best.
         out[0] = best_i < 0 ? 0 : best_i;
     }
+}
+
+// ---- the sampled decode (temperature / top-k / top-p on the card) ----
+//
+// The card answers a sampled step from the lm_head row d_logits_ already holds and
+// copies back 4 bytes (the greedy readback's slot): a global max, an exact global
+// exp-sum that also collects the candidates past the cutoff, then one block sorts the
+// candidates and draws.  A distribution the scratch cannot answer exactly (more than
+// kC3SampleMaxCand candidates, or a nucleus reaching past the cutoff) writes -1 and the
+// caller re-asks the exact host sampler with the same draw.  Mirror of
+// c3_gpu_sample_token (gpu/c3_gpu_sampling.hpp): same knobs, same branch order, same
+// tie rules - the GPU path differs from the host's floats only where a parallel reduce
+// does, and never where that could move the pick (the guard sends those to the host).
+
+// K1b: the exp-sum's anchor - the row max, reduced from the argmax partials' values (the
+// same shape the greedy final kernel runs, keeping the float).
+__global__ void c3_gpu_sample_max_final_kernel(const C3GpuArgmaxPartial* __restrict__ partials,
+                                               C3GpuSampleState* __restrict__ state,
+                                               int n_partials) {
+    __shared__ float s_v[kC3GpuMaxArgmaxBlocks];
+    const int tid = threadIdx.x;
+    float best = __int_as_float(0xff800000);  // -inf
+    if (tid < n_partials) best = partials[tid].v;
+    s_v[tid] = best;
+    __syncthreads();
+    if (tid == 0) {
+        for (int p = 1; p < n_partials; ++p)
+            if (s_v[p] > best) best = s_v[p];
+        state->zmax = best;
+    }
+}
+
+// K2: the exact global exp-sum and the candidate collect.  131072 / (128*256) = 4
+// elements per thread; each block reduces its exp terms in double and atomicAdds once,
+// while the threads whose exp term passed the cutoff claim a candidate slot.  The count
+// keeps growing past the cap even where the store is dropped - the pick kernel reads a
+// count above kC3SampleMaxCand as the clean overflow flag.
+__global__ void c3_gpu_sample_sum_kernel(const float* __restrict__ logits,
+                                         C3GpuSampleState* __restrict__ state,
+                                         C3GpuSampleCand* __restrict__ cand, float inv_t, int n) {
+    __shared__ double s_sum[8];  // 256 threads = 8 warps
+    const int tid = threadIdx.x;
+    const float zmax = state->zmax;
+    double sum = 0.0;
+    const int stride = gridDim.x * blockDim.x;
+    for (int i = blockIdx.x * blockDim.x + tid; i < n; i += stride) {
+        const float s = (logits[i] - zmax) * inv_t;
+        const double e = static_cast<double>(expf(s));
+        sum += e;
+        if (s > kC3SampleLogitCutoff) {
+            const int slot = atomicAdd(&state->count, 1);
+            if (slot < kC3SampleMaxCand) cand[slot] = C3GpuSampleCand{static_cast<float>(e), i};
+        }
+    }
+#pragma unroll
+    for (int off = 16; off > 0; off >>= 1) sum += __shfl_down_sync(0xffffffffu, sum, off);
+    const int lane = tid & 31;
+    const int warp = tid >> 5;
+    if (lane == 0) s_sum[warp] = sum;
+    __syncthreads();
+    if (warp == 0) {
+        double b = lane < 8 ? s_sum[lane] : 0.0;
+#pragma unroll
+        for (int off = 4; off > 0; off >>= 1) b += __shfl_down_sync(0xffu, b, off);
+        if (lane == 0) atomicAdd(&state->sum, b);
+    }
+}
+
+// K3: one block sorts the candidates and draws.  Shared memory holds up to
+// kC3SampleMaxCand pairs (8 KiB); 256 threads run the bitonic network, thread 0 runs the
+// cutoffs and the draw (sequential cum, the host sampler's shape).
+__global__ void c3_gpu_sample_pick_kernel(C3GpuSampleState* __restrict__ state,
+                                          C3GpuSampleCand* __restrict__ cand, float top_p,
+                                          int top_k, float u, int* __restrict__ out) {
+    __shared__ C3GpuSampleCand s_cand[kC3SampleMaxCand];
+    __shared__ int s_count;
+    __shared__ double s_sum;
+    __shared__ double s_cum[8];
+    const int tid = threadIdx.x;
+    if (tid == 0) {
+        s_count = state->count;
+        s_sum = state->sum;
+    }
+    __syncthreads();
+    const int count = s_count;
+    const double sum_exp = s_sum;
+    if (count <= 0 || count > kC3SampleMaxCand) {
+        // Nothing passed the filter, or the overflow the sum kernel flagged: only the
+        // exact host sampler can answer this row.
+        if (tid == 0) *out = -1;
+        return;
+    }
+    int padded = 1;
+    while (padded < count) padded <<= 1;
+    for (int i = tid; i < padded; i += blockDim.x) {
+        s_cand[i] = i < count ? cand[i] : C3GpuSampleCand{-1.0f, INT_MAX};  // pads sort last
+    }
+    __syncthreads();
+    // In-place bitonic sort, descending by p, ties to the lower id - a total order, so
+    // the sum kernel's atomic collection order cannot move the answer (and the lower-id
+    // tie rule is what the host sampler's argmax/fallback contract keeps).
+    for (int k = 2; k <= padded; k <<= 1) {
+        for (int j = k >> 1; j > 0; j >>= 1) {
+            __syncthreads();
+            for (int i = tid; i < padded; i += blockDim.x) {
+                const int l = i ^ j;
+                if (l > i) {
+                    const C3GpuSampleCand a = s_cand[i];
+                    const C3GpuSampleCand b = s_cand[l];
+                    const bool a_first = a.p > b.p || (a.p == b.p && a.id < b.id);
+                    const bool desc = (i & k) == 0;  // flipped directions: the array ends descending
+                    if (a_first != desc) {
+                        s_cand[i] = b;
+                        s_cand[l] = a;
+                    }
+                }
+            }
+            __syncthreads();
+        }
+    }
+    // Normalize (the host sampler divides by the same (float) sum) and reduce the
+    // all-candidate mass the guard reads.
+    double local = 0.0;
+    for (int i = tid; i < count; i += blockDim.x) {
+        const float pj = s_cand[i].p / static_cast<float>(sum_exp);
+        s_cand[i].p = pj;
+        local += pj;
+    }
+#pragma unroll
+    for (int off = 16; off > 0; off >>= 1) local += __shfl_down_sync(0xffffffffu, local, off);
+    const int lane = tid & 31;
+    const int warp = tid >> 5;
+    if (lane == 0) s_cum[warp] = local;
+    __syncthreads();
+    if (tid != 0) return;
+    double cand_cum = 0.0;
+    for (int w = 0; w < 8; ++w) cand_cum += s_cum[w];
+    // top-k, then top-p (the crossing token kept, at least one) - the CPU branch order.
+    int kept = (top_k > 0 && count < top_k) ? count : (top_k > 0 ? top_k : count);
+    bool crossed = false;
+    if (top_p < 1.0f) {
+        double cum = 0.0;
+        int i = 0;
+        for (; i < kept; ++i) {
+            cum += s_cand[i].p;
+            if (cum >= static_cast<double>(top_p)) {
+                ++i;
+                crossed = true;
+                break;
+            }
+        }
+        kept = kept < i ? kept : (i > 0 ? i : 1);
+    }
+    // The correctness guard: the nucleus reaches past the collected candidates (or the
+    // no-cutoff path would draw over a tail the cutoff dropped) - only the exact host
+    // sampler can answer, so the caller is sent the sentinel.
+    const bool guard = (top_p < 1.0f && !crossed && (top_k <= 0 || count < top_k)) ||
+                       (top_p >= 1.0f && top_k <= 0 && cand_cum < 1.0 - 1e-3);
+    if (guard) {
+        *out = -1;
+        return;
+    }
+    double kept_sum = 0.0;
+    for (int i = 0; i < kept; ++i) kept_sum += s_cand[i].p;
+    const double target = static_cast<double>(u) * kept_sum;
+    double acc = 0.0;
+    int pick = s_cand[kept - 1].id;
+    for (int i = 0; i < kept; ++i) {
+        acc += s_cand[i].p;
+        if (target < acc) {
+            pick = s_cand[i].id;
+            break;
+        }
+    }
+    *out = pick;
+}
+
+// The three sampled-decode kernels in stream order: the state's reset (one 16-byte
+// memset), the row max off the argmax partial kernel, the exp-sum + candidate collect,
+// then the sort + draw.  The parity test drives this exact production entry on synthetic
+// rows; decode_step_sample_gpu wraps it after the trunk.
+cudaError_t c3_gpu_run_sample_kernels(const float* logits, int n, const C3SampleParams& p, float u,
+                                      C3GpuArgmaxPartial* partials, int n_blocks,
+                                      C3GpuSampleState* state, C3GpuSampleCand* cand, int* out,
+                                      cudaStream_t stream) {
+    if (logits == nullptr || partials == nullptr || state == nullptr || cand == nullptr ||
+        out == nullptr || stream == nullptr || n <= 0 || n_blocks <= 0 ||
+        n_blocks > kC3GpuMaxArgmaxBlocks)
+        return cudaErrorInvalidValue;
+    if (p.temperature <= 0.0f) return cudaErrorInvalidValue;  // greedy never takes this road
+    C3_GPU_CUDA_CHECK(cudaMemsetAsync(state, 0, sizeof(C3GpuSampleState), stream));
+    c3_gpu_argmax_partial_kernel<<<dim3((unsigned)n_blocks), dim3(256), 0, stream>>>(logits, partials, n);
+    C3_GPU_CUDA_CHECK(cudaGetLastError());
+    c3_gpu_sample_max_final_kernel<<<dim3(1), dim3((unsigned)n_blocks), 0, stream>>>(partials, state,
+                                                                                     n_blocks);
+    C3_GPU_CUDA_CHECK(cudaGetLastError());
+    c3_gpu_sample_sum_kernel<<<dim3(kC3SampleBlocks), dim3(256), 0, stream>>>(
+        logits, state, cand, 1.0f / p.temperature, n);
+    C3_GPU_CUDA_CHECK(cudaGetLastError());
+    c3_gpu_sample_pick_kernel<<<dim3(1), dim3(256), 0, stream>>>(state, cand, p.top_p, p.top_k, u,
+                                                                 out);
+    return cudaGetLastError();
 }
 
 // ---- the chunked prefill's kernels ----
@@ -971,6 +1178,11 @@ cudaError_t C3GpuEngine::init(const C3GpuConfig& cfg, int resident_expert_slots,
         C3_GPU_CUDA_CHECK(alloc_dev_((void**)&d_argmax_partials_,
                                      (size_t)argmax_blocks_ * sizeof(C3GpuArgmaxPartial)));
         C3_GPU_CUDA_CHECK(alloc_dev_((void**)&d_argmax_out_, sizeof(int)));
+        // The sampled decode's scratch: one 16-byte state struct (sum / count / zmax - a
+        // step resets it with one memset) and the candidate pairs past the cutoff.
+        C3_GPU_CUDA_CHECK(alloc_dev_((void**)&d_sample_state_, sizeof(C3GpuSampleState)));
+        C3_GPU_CUDA_CHECK(
+            alloc_dev_((void**)&d_sample_cand_, (size_t)kC3SampleMaxCand * sizeof(C3GpuSampleCand)));
         C3_GPU_CUDA_CHECK(alloc_dev_((void**)&d_mamba_conv_,
                                      slots * (size_t)n_mamba_ * (size_t)D::kConvStatePerSlot *
                                          sizeof(float)));
@@ -1157,6 +1369,7 @@ void C3GpuEngine::destroy() {
                         d_attn_v_,     d_gate_logits_, d_gate_scores_, d_expert_ids_,
                         d_expert_weights_, d_moe_obuf_,    d_moe_h_,      d_moe_h_bf16_,
                         d_logits_,     (void*)d_argmax_partials_, d_argmax_out_, d_mamba_conv_,
+                        (void*)d_sample_state_, (void*)d_sample_cand_,
                         d_mamba_ssm_,  (void*)d_kv_, (void*)d_expert_pool_,
                         (void*)d_tok_chunk_, (void*)d_x_chunk_, (void*)d_x_norm_chunk_,
                         (void*)d_x_bf16_chunk_, (void*)d_ip_chunk_, (void*)d_conv_out_chunk_,
@@ -1193,6 +1406,8 @@ void C3GpuEngine::destroy() {
     d_logits_ = nullptr;
     d_argmax_partials_ = nullptr;
     d_argmax_out_ = nullptr;
+    d_sample_state_ = nullptr;
+    d_sample_cand_ = nullptr;
     d_mamba_conv_ = nullptr;
     d_mamba_ssm_ = nullptr;
     d_kv_ = nullptr;
@@ -1346,8 +1561,14 @@ void C3GpuEngine::set_kv_pos(int slot, int pos) {
     kv_pos_[(size_t)slot] = pos;
 }
 
-cudaError_t C3GpuEngine::decode_step(int slot, int token, int* out_token, cudaStream_t stream,
-                                    bool need_logits, bool want_logits_host) {
+// The tail of a decode step, after the lm_head GEMV: the greedy argmax (decode_step's
+// default), the sampled path's full-row staging (want_logits_host), or the on-card
+// sampled decode (decode_step_sample_gpu).
+enum class C3DecodeTail { Argmax, LogitsHost, SampleGpu };
+
+cudaError_t C3GpuEngine::decode_step_impl_(int slot, int token, int* out_token, cudaStream_t stream,
+                                           bool need_logits, C3DecodeTail tail,
+                                           const C3SampleParams* params, float u) {
     using D = C3Mamba2Dims;
     using A = C3AttnDims;
     using E = C3MoeDims;
@@ -1618,14 +1839,14 @@ cudaError_t C3GpuEngine::decode_step(int slot, int token, int* out_token, cudaSt
         return cudaSuccess;
     }
 
-    // The final norm_f, then the lm_head GEMV; the greedy argmax or the sampled path's
-    // logits readback brings the step to a close.
+    // The final norm_f, then the lm_head GEMV; the tail (the greedy argmax, the sampled
+    // row staging, or the on-card sampled decode) brings the step to a close.
     C3_GPU_CUDA_CHECK(
         c3_gpu_launch_rmsnorm(d_x_, weights_.final_norm, d_x_norm_, d_model, C3Mamba2Dims::kRmsEps, stream));
     C3_GPU_CUDA_CHECK(c3_gpu_launch_f32_to_bf16(d_x_norm_, d_x_bf16_, d_model, stream));
     C3_GPU_CUDA_CHECK(c3_gpu_cublas_rc(
         blas_.gemv_bf16(weights_.lm_head, d_x_bf16_, d_logits_, kC3GpuVocab, d_model, stream)));
-    if (want_logits_host) {
+    if (tail == C3DecodeTail::LogitsHost) {
         // The sampled path: the whole row comes back (512 KiB into the pinned stage), the
         // argmax kernels are skipped - the caller reads host_logits() and samples on the
         // host (temperature / top_k / top_p / seed, gpu/c3_gpu_sampling.hpp).  *out_token
@@ -1638,6 +1859,29 @@ cudaError_t C3GpuEngine::decode_step(int slot, int token, int* out_token, cudaSt
         kv_pos_[(size_t)slot] = pos + 1;
         return cudaSuccess;
     }
+    if (tail == C3DecodeTail::SampleGpu) {
+        // The on-card sampled decode: three small kernels answer from d_logits_ and 4
+        // bytes come back (the greedy readback's slot).  A -1 means the card's candidate
+        // set could not answer exactly (an overflow past kC3SampleMaxCand, or a nucleus
+        // reaching past the cutoff) - the row is then staged into h_logits_ and the
+        // caller samples exactly on the host with the SAME draw u.
+        C3_GPU_CUDA_CHECK(c3_gpu_run_sample_kernels(d_logits_, kC3GpuVocab, *params, u,
+                                                    d_argmax_partials_, argmax_blocks_,
+                                                    d_sample_state_, d_sample_cand_, d_argmax_out_,
+                                                    stream));
+        C3_GPU_CUDA_CHECK(cudaMemcpyAsync(h_stage_ + E::kTopK, d_argmax_out_, sizeof(int),
+                                          cudaMemcpyDeviceToHost, stream));
+        C3_GPU_CUDA_CHECK(cudaStreamSynchronize(stream));
+        *out_token = h_stage_[E::kTopK];
+        if (*out_token < 0) {
+            C3_GPU_CUDA_CHECK(cudaMemcpyAsync(h_logits_, d_logits_,
+                                              sizeof(float) * (size_t)kC3GpuVocab,
+                                              cudaMemcpyDeviceToHost, stream));
+            C3_GPU_CUDA_CHECK(cudaStreamSynchronize(stream));
+        }
+        kv_pos_[(size_t)slot] = pos + 1;
+        return cudaSuccess;
+    }
     C3_GPU_CUDA_CHECK(c3_gpu_launch_argmax(d_logits_, kC3GpuVocab, d_argmax_partials_, argmax_blocks_,
                                            d_argmax_out_, stream));
     C3_GPU_CUDA_CHECK(cudaMemcpyAsync(h_stage_ + E::kTopK, d_argmax_out_, sizeof(int),
@@ -1646,6 +1890,20 @@ cudaError_t C3GpuEngine::decode_step(int slot, int token, int* out_token, cudaSt
     *out_token = h_stage_[E::kTopK];
     kv_pos_[(size_t)slot] = pos + 1;
     return cudaSuccess;
+}
+
+cudaError_t C3GpuEngine::decode_step(int slot, int token, int* out_token, cudaStream_t stream,
+                                     bool need_logits, bool want_logits_host) {
+    return decode_step_impl_(slot, token, out_token, stream, need_logits,
+                             want_logits_host ? C3DecodeTail::LogitsHost : C3DecodeTail::Argmax,
+                             nullptr, 0.0f);
+}
+
+cudaError_t C3GpuEngine::decode_step_sample_gpu(int slot, int token, const C3SampleParams& params,
+                                                float u, int* out_token, cudaStream_t stream) {
+    if (params.temperature <= 0.0f) return cudaErrorInvalidValue;  // greedy rides decode_step
+    return decode_step_impl_(slot, token, out_token, stream, true, C3DecodeTail::SampleGpu,
+                             &params, u);
 }
 
 // ---- the chunked prefill ----

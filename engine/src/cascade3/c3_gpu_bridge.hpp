@@ -191,6 +191,21 @@ int c3_gpu_bridge_debug_read_states(C3GpuBridge engine, int slot, float* conv_ho
 // c3_gpu_bridge_host_logits and samples on the host (gpu/c3_gpu_sampling.hpp).
 int c3_gpu_bridge_decode_step_sample(C3GpuBridge engine, int slot, int token, void* stream);
 
+// The sampled path's fast form (decode_step_sample_gpu): the same trunk and lm_head GEMV,
+// then the card's sampled-decode kernels answer from the row the GEMV leaves on the card
+// and ONLY 4 bytes come back - no 512 KiB staging, no host sort.  `params` carries the
+// request's temperature / top_p / top_k, `u` the host draw (c3_gpu_draw01 off the
+// request's splitmix64 stream: drawn exactly once per sampled step).  *out_token is the
+// picked id, or -1: the card's candidate set could not answer exactly (an overflow past
+// its 1024-candidate scratch, or a nucleus reaching past the cutoff) and the full row has
+// been staged into c3_gpu_bridge_host_logits - the caller then samples exactly on the
+// host with the SAME u (c3_gpu_sample_token_u), no second draw, keeping the splitmix64
+// progression at one draw per step.  A temperature <= 0 is a caller bug (greedy rides
+// decode_step).
+int c3_gpu_bridge_decode_step_sample_gpu(C3GpuBridge engine, int slot, int token,
+                                         const C3SampleParams& params, float u, int* out_token,
+                                         void* stream);
+
 // The pinned logits row c3_gpu_bridge_decode_step_sample staged: the lm_head row of the
 // token just decoded, kC3GpuVocab floats.  Null when the engine is not inited.
 const float* c3_gpu_bridge_host_logits(C3GpuBridge engine);

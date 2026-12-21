@@ -15,6 +15,15 @@
 // reproducible.  Everything is deterministic: same (logits, seed, temperature, top_k,
 // top_p) -> the same token.
 //
+// Cascade-3's GPU engine samples on the card (gpu/c3_gpu_engine.cu, three small kernels,
+// a 4-byte readback): the host draws u = c3_gpu_draw01(rng) once per sampled step - the
+// splitmix64 progression is the same one draw it always was - and hands (temperature,
+// top_p, top_k, (float)u) to the card.  When the card's candidate set cannot answer
+// exactly (an overflow past the 1024-candidate scratch, or a nucleus reaching past the
+// candidate cutoff), it answers the sentinel -1 and the caller re-asks this header's
+// c3_gpu_sample_token_u with the SAME u - no second draw, so the fallback's token is
+// exactly what the pure-host path would have produced and the RNG state moves once.
+//
 // Includes ../runtime/c3_forward.hpp for c3_argmax (greedy pick and the CDF-tail
 // fallback; ties go to the lower index).  Takes plain parameters, not C3GenRequest, so
 // gpu/ keeps no dependency on serve/.
@@ -54,18 +63,17 @@ inline double c3_gpu_draw01(uint64_t& rng) {
     return static_cast<double>(c3_gpu_splitmix64(rng) >> 11) * (1.0 / 9007199254740992.0);
 }
 
-// One sample from *logits (n floats).  `prob` and `order` are the caller's scratch
-// (sized >= n when needed, reused across steps so nothing allocates per token); `rng`
-// is the request's splitmix64 state, advanced only on the non-greedy paths.  Returns
-// the token id in [0, n).
-inline int c3_gpu_sample_token(const float* logits, int n, const C3SampleParams& p,
-                               uint64_t& rng, std::vector<float>& prob,
-                               std::vector<int>& order) {
+// The sampler's body with the draw taken out: `u` is the raw [0, 1) draw the caller
+// already took off the request's splitmix64 stream (c3_gpu_sample_token wraps this), so
+// the GPU sampled path and its exact host fallback can share one draw.  Greedy answers
+// the argmax and leaves `u` unused (and the caller's stream untouched).
+inline int c3_gpu_sample_token_u(const float* logits, int n, const C3SampleParams& p, double u,
+                                 std::vector<float>& prob, std::vector<int>& order) {
     assert(n > 0 && logits != nullptr);
     assert(prob.size() >= static_cast<size_t>(n));  // the caller's scratch, reused across steps
     if (p.temperature <= 0.0f) return runtime::c3_argmax(logits, n);
-    // Temperature sampling, then the top-k / top-p cutoffs on the sorted list, then one
-    // draw off the request's seed.  Everything FP32; the seed makes a request replay.
+    // Temperature sampling, then the top-k / top-p cutoffs on the sorted list, then the
+    // caller's draw `u`.  Everything FP32; the seed behind `u` makes a request replay.
     const float inv_t = 1.0f / p.temperature;
     float zmax = -std::numeric_limits<float>::infinity();
     for (int i = 0; i < n; ++i) {
@@ -103,21 +111,32 @@ inline int c3_gpu_sample_token(const float* logits, int n, const C3SampleParams&
         }
         double kept = 0.0;
         for (size_t i = 0; i < kept_n; ++i) kept += prob[static_cast<size_t>(order[i])];
-        const double u = c3_gpu_draw01(rng) * kept;
+        const double target = u * kept;
         double acc2 = 0.0;
         for (size_t i = 0; i < kept_n; ++i) {
             acc2 += prob[static_cast<size_t>(order[i])];
-            if (u < acc2) return order[i];
+            if (target < acc2) return order[i];
         }
         return order[kept_n - 1];
     }
-    const double u = c3_gpu_draw01(rng);
     double acc2 = 0.0;
     for (int i = 0; i < n; ++i) {
         acc2 += prob[static_cast<size_t>(i)];
         if (u < acc2) return i;
     }
     return runtime::c3_argmax(logits, n);  // float dust at the CDF's tail
+}
+
+// One sample from *logits (n floats).  `prob` and `order` are the caller's scratch
+// (sized >= n when needed, reused across steps so nothing allocates per token); `rng`
+// is the request's splitmix64 state, advanced exactly one draw on every non-greedy
+// call, never on a greedy one.  Returns the token id in [0, n).
+inline int c3_gpu_sample_token(const float* logits, int n, const C3SampleParams& p,
+                               uint64_t& rng, std::vector<float>& prob,
+                               std::vector<int>& order) {
+    if (p.temperature <= 0.0f) return runtime::c3_argmax(logits, n);  // greedy draws nothing
+    const double u = c3_gpu_draw01(rng);
+    return c3_gpu_sample_token_u(logits, n, p, u, prob, order);
 }
 
 }  // namespace strata::cascade3::gpu

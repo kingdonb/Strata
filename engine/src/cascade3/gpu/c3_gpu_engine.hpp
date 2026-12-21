@@ -58,6 +58,7 @@
 #include "../attn/c3_attn_ref.hpp"      // C3AttnDims, the KV plane layout, BF16 helpers
 #include "../moe/c3_moe_ref.hpp"        // C3MoeDims (the MoE tensor layout)
 #include "../quant/c3_q4g32.hpp"        // the .c3q row format and the Q4G32 expert byte sizes
+#include "c3_gpu_sampling.hpp"          // C3SampleParams (the shared sampling knobs; plain C++)
 
 #include <cstddef>
 #include <cstdint>
@@ -354,6 +355,44 @@ struct C3GpuArgmaxPartial {
 // block of the same size).
 inline constexpr int kC3GpuMaxArgmaxBlocks = 512;
 
+// ---- the on-card sampled decode (temperature / top-k / top-p; see decode_step_sample_gpu) ----
+//
+// The card samples with three small kernels over the lm_head row d_logits_ already holds
+// after the GEMV, then copies back 4 bytes through d_argmax_out_ (the greedy readback's
+// slot).  The candidate scratch is a fixed 1024 pairs; a distribution that sends more
+// than that past the cutoff (or a nucleus the cutoff cannot see) answers the sentinel -1
+// and the caller falls back to the exact host sampler (c3_gpu_sampling.hpp) with the same
+// draw u.
+inline constexpr int kC3SampleMaxCand = 1024;
+
+// A token passes the candidate filter while (logits[i] - zmax) / T > this: e^-14 ≈
+// 8.3e-7 of the max term.  The argmax always passes (its s is 0).
+inline constexpr float kC3SampleLogitCutoff = -14.0f;
+
+// The exp-sum kernel's grid (x 256 threads; 131072 / (128*256) = 4 elements per thread).
+inline constexpr int kC3SampleBlocks = 128;
+
+// One collected candidate: the unnormalized exp term and its token id.  The pick kernel
+// sorts these by (p desc, id asc) - a total order, so the atomic collection order of the
+// sum kernel cannot move the answer.
+struct C3GpuSampleCand {
+    float p;
+    int id;
+};
+
+// One sampled step's scalars: the exact global sum of exp terms (double, like the host
+// sampler's), how many tokens passed the cutoff, and the row max (the exp's anchor).
+// One 16-byte allocation, so a step's reset is one memset.
+struct C3GpuSampleState {
+    double sum;
+    int count;
+    float zmax;
+};
+
+// The tail of a decode step, after the lm_head GEMV (file-internal; see decode_step and
+// decode_step_sample_gpu for the public forms).
+enum class C3DecodeTail { Argmax, LogitsHost, SampleGpu };
+
 // ---- the chunked prefill's shape ----
 
 // prefill_chunk's token ceiling: the largest chunk the scratch is sized for.  The caller
@@ -393,6 +432,27 @@ __global__ void c3_gpu_moe_combine_kernel(const float* obuf, const float* shared
                                           float* out, int d_model, int top_k);
 __global__ void c3_gpu_argmax_partial_kernel(const float* logits, C3GpuArgmaxPartial* partials, int n);
 __global__ void c3_gpu_argmax_final_kernel(const C3GpuArgmaxPartial* partials, int* out, int n_partials);
+
+// ---- the sampled decode's kernels (definitions in c3_gpu_engine.cu) ----
+
+__global__ void c3_gpu_sample_max_final_kernel(const C3GpuArgmaxPartial* partials,
+                                               C3GpuSampleState* state, int n_partials);
+__global__ void c3_gpu_sample_sum_kernel(const float* __restrict__ logits,
+                                         C3GpuSampleState* __restrict__ state,
+                                         C3GpuSampleCand* __restrict__ cand, float inv_t,
+                                         int n);
+__global__ void c3_gpu_sample_pick_kernel(C3GpuSampleState* __restrict__ state,
+                                          C3GpuSampleCand* __restrict__ cand, float top_p,
+                                          int top_k, float u, int* __restrict__ out);
+
+// The three sampled-decode kernels in stream order (state memset -> max -> exp-sum +
+// candidate collect -> sort + draw), on `logits`'s row.  The parity test drives this
+// exact production entry on synthetic rows; decode_step_sample_gpu wraps it after the
+// trunk.  `u` is the host draw, `p` the request's knobs; the token (or -1 = the exact
+// host fallback must answer) lands in *out.
+cudaError_t c3_gpu_run_sample_kernels(const float* logits, const C3SampleParams& p, float u,
+                                      C3GpuSampleState* state, C3GpuSampleCand* cand, int* out,
+                                      cudaStream_t stream);
 
 // ---- the chunked prefill's kernels (definitions in c3_gpu_engine.cu) ----
 
@@ -573,6 +633,20 @@ public:
     cudaError_t decode_step(int slot, int token, int* out_token, cudaStream_t stream,
                             bool need_logits = true, bool want_logits_host = false);
 
+    // One decode whose sampling runs on the card (the sampled path's fast form; see the
+    // class comment): the trunk and the lm_head GEMV run exactly as decode_step's, then
+    // the three sampled-decode kernels answer from d_logits_ and ONLY 4 bytes come back
+    // (the greedy readback's slot).  `params` carries the request's temperature / top_p /
+    // top_k, `u` the host draw (c3_gpu_draw01 off the request's splitmix64 stream - the
+    // caller draws exactly once and reuses it on the fallback).  *out_token is the picked
+    // id, or -1: the card's candidate set could not answer exactly (an overflow past
+    // kC3SampleMaxCand, or a nucleus reaching past the candidate cutoff) and the row has
+    // been staged into host_logits() - the caller must then sample exactly on the host
+    // with the SAME u (c3_gpu_sample_token_u) and no second draw.  The KV position
+    // advances on every path, like decode_step's.
+    cudaError_t decode_step_sample_gpu(int slot, int token, const C3SampleParams& params, float u,
+                                       int* out_token, cudaStream_t stream);
+
     // The chunked prefill: n_tokens tokens (1..prefill_chunk_max()) through the whole
     // trunk for one slot, in order, on the caller's stream - what n_tokens sequential
     // decode_step calls compute, with the dense projections batched as GEMMs and each
@@ -620,6 +694,13 @@ private:
 
     // One cudaMalloc tracked into vram_bytes_; a 0-byte request lands as nullptr.
     cudaError_t alloc_dev_(void** dst, size_t bytes);
+
+    // decode_step and decode_step_sample_gpu's shared body: the whole trunk, then the
+    // tail the mode names.  The public wrappers keep every existing signature and
+    // behavior; the SampleGpu tail is the only new road.
+    cudaError_t decode_step_impl_(int slot, int token, int* out_token, cudaStream_t stream,
+                                  bool need_logits, C3DecodeTail tail, const C3SampleParams* params,
+                                  float u);
 
     // A slot's state slices - the pool is [slot][mamba_idx][...], the layout the sibling
     // kernels' conv/ssm state pointers expect (c3_mamba2_ref.hpp's per-slot layout).
@@ -676,6 +757,12 @@ private:
     float* d_logits_ = nullptr;              // [kC3GpuVocab]
     C3GpuArgmaxPartial* d_argmax_partials_ = nullptr;  // [argmax_blocks_]
     int* d_argmax_out_ = nullptr;            // [1]
+
+    // The sampled decode's scratch (the on-card sampler, decode_step_sample_gpu): the
+    // step's scalars (one 16-byte struct: sum / count / zmax - the reset is one memset)
+    // and the candidate pairs that passed the cutoff.
+    C3GpuSampleState* d_sample_state_ = nullptr;  // [1]
+    C3GpuSampleCand* d_sample_cand_ = nullptr;    // [kC3SampleMaxCand]
 
     // The slot-indexed state pools.
     float* d_mamba_conv_ = nullptr;   // [n_slots * n_mamba * kConvStatePerSlot] floats
