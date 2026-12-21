@@ -2,7 +2,7 @@
 
 ## Kernel
 
-- [ ] In `engine/src/cascade3/mamba2/c3_mamba2_cuda.cuh`: replace the body of
+- [~] In `engine/src/cascade3/mamba2/c3_mamba2_cuda.cuh`: replace the body of
       `c3_mamba2_ssm_decode_kernel` with the warp-per-row float4 version (128 threads/block
       = 4 rows, grid `kDInner / 4` = 1024; lane owns 4 consecutive state floats via float4;
       per-component `fmaf(dt_h * x, bv, dec * st)`; coalesced state load/store; warp-only
