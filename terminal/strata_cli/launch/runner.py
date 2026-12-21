@@ -284,7 +284,7 @@ def desc_matches(desc: dict, s: S.LaunchSettings, *, arch: str | None = None) ->
     if q36_kv is not None:
         if own_path_fit.kv_format(desc.get("kv")) != q36_kv:
             return False
-    elif s.family not in ("hy4-flash", "inkling-2-mini", "ling-3.2-air", "nemochonk", "qwen4-35b-a3b"):
+    elif s.family not in ("hy4-flash", "inkling-2-mini", "ling-3.2-air", "nemochonk", "qwen4-35b-a3b", "cascade-3"):
         want_kv = s.kv or ("int8" if (s.context or 32768) > 8192 else "fp16")
         if desc.get("kv") not in (None, want_kv) and (s.context or 32768) > 8192:
             return False
@@ -294,7 +294,7 @@ def desc_matches(desc: dict, s: S.LaunchSettings, *, arch: str | None = None) ->
     want_off = s.vision in ("off", "no")
     if want_off != (images == "off"):
         return False
-    if s.family not in ("hy4-flash", "inkling-2-mini", "ling-3.2-air", "nemochonk", "qwen4-35b-a3b") and s.vision in ("gpu", "cpu") and images != s.vision:
+    if s.family not in ("hy4-flash", "inkling-2-mini", "ling-3.2-air", "nemochonk", "qwen4-35b-a3b", "cascade-3") and s.vision in ("gpu", "cpu") and images != s.vision:
         return False
     return True
 
@@ -439,6 +439,12 @@ def apply_choices(cfg: dict, s: S.LaunchSettings) -> dict:
 
     if s.family in ("nemochonk",) or str(cfg.get("arch") or "").lower() == "nemochonk":     # NemoChonk-Nano-95B-A7B: --ctx (a pack: ncx, nemochonk_fit.PACK_ENGINE_FLAGS; a GGUF: the PR engine, --kv bf16|q8_0|q4_0), --dmtp5 FILE on opt-in, --vision FILE --vision-mode
         return apply_nemochonk_choices(cfg, args, s)
+    if s.family == "cascade-3" or str(cfg.get("arch") or "").lower() in ("nemotron_h_moe", "nemotron_h"):
+        from strata_control import cascade3_family as _c3
+        if s.context:
+            put("--ctx", str(max(4096, min(int(s.context), _c3.MAX_CONTEXT))))
+        cfg["args"] = args
+        return cfg
     if s.family in ("ling-3.2-air", "qwen4-35b-a3b") or str(cfg.get("arch") or "").lower() in ("ling32", "qwen4exp_q4_lite"):     # Ling-3.2-Air and Qwen4-35B-A3B: `--ctx`, and the Vision shard (`--vision FILE`, the encoder's `--vision-device`)
         if str(cfg.get("arch") or "").lower() == "qwen4exp_q4_lite" or s.family == "qwen4-35b-a3b":        # Qwen4: the .strata builds take --max-ctx and no --kv, the GGUF build --max-context and --kv (qwen4_family.KV_CHOICES)
             from strata_control import qwen4_family as _q4
@@ -1000,7 +1006,8 @@ def derive_config(base: dict, s: S.LaunchSettings, *, bool_flags: frozenset[str]
                  or exe_low.startswith("strata-ling32") or s.family == "ling-3.2-air")
     is_qwen4 = (cfg.get("arch") == "qwen4exp_q4_lite" or str(cfg.get("exe") or "").split("/")[0] == "component:strata-q4-lite" or s.family == "qwen4-35b-a3b")
     is_nemochonk = (cfg.get("arch") == "nemochonk" or cfg.get("exe") == "component:strata-nemochonk" or exe_low.startswith("strata-nemochonk") or s.family == "nemochonk")
-    is_native_strata = is_inkling or is_hy4 or is_ling32 or is_qwen4 or is_nemochonk
+    is_cascade3 = (cfg.get("arch") in ("nemotron_h_moe", "nemotron_h") or cfg.get("exe") == "component:strata-cascade3" or exe_low.startswith("strata-cascade3") or s.family == "cascade-3")
+    is_native_strata = is_inkling or is_hy4 or is_ling32 or is_qwen4 or is_nemochonk or is_cascade3
     drafting_off = _drafting.normalize(chosen if chosen is not None else cfg.get("drafting")) == "off"
     if is_inkling and isinstance(cfg.get("args"), list):
         if drafting_off:
@@ -1028,7 +1035,7 @@ def derive_config(base: dict, s: S.LaunchSettings, *, bool_flags: frozenset[str]
                 else:
                     raw_args += ["--kv", eff_kv]
                 cfg["args"] = raw_args
-    elif is_ling32 or is_qwen4 or is_nemochonk:
+    elif is_ling32 or is_qwen4 or is_nemochonk or is_cascade3:
         pass                                                 # NemoChonk: its own DMTP5 shard (--dmtp5 FILE, the config key nemochonk_dmtp5) is set below.  No Flash-Next draft layer, no Qwen drafter: Ling-3.2-Air's and Qwen4-35B-A3B's own MTP sidecar is the config key ling32_mtp / qwen4_mtp (set below), not --mtp
     elif s.mtp == "off" or drafting_off:                     # no draft layer for this launch (serve/server.py applies "mtp": false at every start)
         from strata_control import draft_layer              # --drafting off: the written file carries no --mtp either (it was left in before)
@@ -1625,9 +1632,11 @@ class Runner:
 
     def model_shape(self) -> str | None:
         """The model shape whose own engine runs the chosen model (a feed model of a shape other than Flash-Next's: setup's FAMILIES entry has "shape"), or None."""
-        from strata_control import hy4_family, inkling_family, ling32_family, nemochonk_family, qwen4_family
+        from strata_control import cascade3_family, hy4_family, inkling_family, ling32_family, nemochonk_family, qwen4_family
         if S.is_hy4_gguf(self.s):
             return None
+        if getattr(self.s, "family", None) == cascade3_family.FAMILY:   # NVIDIA Nemotron-Labs-Cascade-3-30B-A3B: its engine is strata-cascade3 (shape "cascade3")
+            return cascade3_family.SHAPE
         if getattr(self.s, "family", None) == nemochonk_family.FAMILY:   # Mistral 5 NemoChonk-Nano-95B-A7B: its engine is strata-nemochonk (shape "nemochonk")
             return nemochonk_family.SHAPE
         if getattr(self.s, "family", None) == qwen4_family.FAMILY:   # Qwen Qwen4-35B-A3B: the shape engine strata-q4-lite (shape "q4_lite", a compile of the Strata engine)
@@ -1670,9 +1679,14 @@ class Runner:
         from strata_control import qwen4_family
         return self.s.family == qwen4_family.FAMILY
 
+    def is_cascade3(self) -> bool:
+        """The chosen model is NVIDIA Nemotron-Labs-Cascade-3-30B-A3B: native Q4G32 .c3q pack on strata-cascade3 (CUDA 13), one slot, 131K context."""
+        from strata_control import cascade3_family
+        return self.s.family == cascade3_family.FAMILY
+
     def is_native_strata_family(self) -> bool:
         """A custom native .strata engine family (Hy4-Flash, Inkling-2-Mini, Ling-3.2-Air or Qwen4-35B-A3B): built-in drafter and Vision shard, no external GGUF pack or Qwen tuner."""
-        return self.is_hy4() or self.is_inkling() or self.is_ling32() or self.is_nemochonk() or self.is_qwen4()
+        return self.is_hy4() or self.is_inkling() or self.is_ling32() or self.is_nemochonk() or self.is_qwen4() or self.is_cascade3()
 
     def model_title(self) -> str | None:
         """The chosen model's title ("Q4 Lite Shape"), which the lines about its engine name instead of the geometry's name; None when the table has none."""
@@ -1685,6 +1699,7 @@ class Runner:
                      or (getattr(mod, "LING32_FAMILIES", None) or {}).get(self.s.family)
                      or (getattr(mod, "QWEN4_FAMILIES", None) or {}).get(self.s.family)
                      or (getattr(mod, "NEMOCHONK_FAMILIES", None) or {}).get(self.s.family)
+                     or (getattr(mod, "CASCADE3_FAMILIES", None) or {}).get(self.s.family)
                      or {}).get("title")
             return title if isinstance(title, str) and title else None
         except Exception:                                    # noqa: BLE001
@@ -3246,7 +3261,7 @@ class Runner:
         from strata_control import profiles
         name = self.profile
         parallel = self.s.parallel if self.s.parallel else (getattr(self, "four_card_parallel", None) or self.catalog_parallel(config))
-        if self.is_hy4() or self.is_ling32():
+        if self.is_hy4() or self.is_ling32() or self.is_cascade3():
             parallel = None                                  # one request at a time (the engine has no slots)
         if self.is_qwen4():
             from strata_control import qwen4_family          # a .strata build: the profile carries a number of requests only where the engine takes one (STRATA_BUILD_FLAG_READY["parallel"]) and Loop is off
@@ -4395,6 +4410,8 @@ class Runner:
     def drafting_plan_line(self) -> str:
         """The drafting line of --plan: what drafts, or why not what was asked for. Nothing is changed or downloaded."""
         from strata_control import drafting
+        if self.is_cascade3():
+            return "Drafting: off (Cascade-3 runs without a drafter)"
         if self.is_qwen4() and str(self.s.drafting or "").strip().lower() != "dflash2":
             return self.intel_qwen4_plan_line() or "Drafting: MTP sidecar (on; --mtp off turns it off)"
         if self.is_ling32():
