@@ -185,6 +185,14 @@ int c3_gpu_bridge_decode_step_sample(C3GpuBridge engine, int slot, int token, vo
         slot, token, &unused, static_cast<cudaStream_t>(stream), true, true));
 }
 
+int c3_gpu_bridge_decode_step_sample_gpu(C3GpuBridge engine, int slot, int token,
+                                         const C3SampleParams& params, float u, int* out_token,
+                                         void* stream) {
+    if (engine == nullptr || out_token == nullptr) return cudaErrorInvalidValue;
+    return static_cast<int>(impl(engine).decode_step_sample_gpu(
+        slot, token, params, u, out_token, static_cast<cudaStream_t>(stream)));
+}
+
 const float* c3_gpu_bridge_host_logits(C3GpuBridge engine) {
     return engine == nullptr ? nullptr : impl(engine).host_logits();
 }

@@ -58,10 +58,11 @@
 //                        stream (cuBLAS GEMVs in BF16 with FP32 accumulate, the sibling
 //                        kernels, the expert pool as an LRU read cache over the pinned
 //                        store).  Sampling: greedy (temperature <= 0) keeps the on-card
-//                        argmax path; a GEN with temperature > 0 copies the lm_head logits
-//                        row to a pinned host buffer once per generated token and samples on
-//                        the host with the request's top-k/top-p and seed (the CPU engine's
-//                        sampler).  No card
+//                        argmax path; a GEN with temperature > 0 samples on the card (three
+//                        small kernels over the lm_head row, a 4-byte readback, the host's
+//                        one splitmix64 draw per token), and a row the card cannot answer
+//                        exactly (an overflow or a nucleus past its candidate cutoff) falls
+//                        back to the exact host sampler with the same draw.  No card
 //                        or driver, or a failed engine start: exit 2 with the reason, or
 //                        serve on the CPU references when --cpu-fallback asked for that.
 //   --expert-cache-mb N  the routed-expert LRU budget in MB (default 4096; a top-6 selection
@@ -266,7 +267,8 @@ void usage() {
         "                       the streaming routed-expert LRU cache.  cuda (a CUDA build): the\n"
         "                       GPU engine serves the trunk on the card in BF16/cuBLAS; greedy\n"
         "                       stays the on-card argmax, and temperature > 0 samples on the\n"
-        "                       host from the copied logits row (top-k/top-p/seed included); no card or\n"
+        "                       card too (top-k/top-p/seed included; an exact host sampler\n"
+        "                       answers the rare rows the card cannot); no card or\n"
         "                       driver exits 2 unless --cpu-fallback waived it\n"
         "  --expert-cache-mb N  the routed-expert LRU budget in MB (default 4096); a cpu-backend\n"
         "                       knob, the cuda backend pins the whole expert set instead\n"
@@ -1473,8 +1475,9 @@ int run_session_with_stop_reader(c3serve::C3ServeSession& session) {
 // runs the whole 52-block trunk on the card: one decode_step is one token through the
 // pre-norm -> mixer -> residual-add chain - cuBLAS GEMVs in BF16 with FP32 accumulate, the
 // sibling Mamba-2 / attention / MoE kernels, the final norm and the lm_head GEMV, closed by
-// the greedy argmax or (a sampled request) the full logits row staged back to pinned host
-// memory - all on the one stream this side hands it.  The bridge (c3_gpu_bridge.{hpp,cu}) is
+// the greedy argmax, (a sampled request) the on-card sampled decode's 4-byte readback, or
+// the full logits row staged back to pinned host memory - all on the one stream this side
+// hands it.  The bridge (c3_gpu_bridge.{hpp,cu}) is
 // the C++-linkable facade: this file is compiled by the C++ compiler and the engine class
 // only exists under nvcc.
 //
@@ -1506,9 +1509,10 @@ int run_session_with_stop_reader(c3serve::C3ServeSession& session) {
 // error through the warmup (every routed-expert step would fail) with the reason in the line.
 //
 // Sampling: greedy (temperature <= 0) keeps the on-card argmax path; a GEN with temperature > 0
-// copies the lm_head logits row to a pinned host buffer once per generated token and samples on
-// the host with the request's top-k/top-p and seed - the same sampler the CPU engine uses
-// (gpu/c3_gpu_sampling.hpp).  Everything else about a request (the prefill, the slot round-robin and
+// samples on the card (decode_step_sample_gpu: three small kernels over the lm_head row, a
+// 4-byte readback, the host's one draw per step) and falls back to the exact host sampler
+// (gpu/c3_gpu_sampling.hpp) with the same draw for the rows the card cannot answer - the same
+// sampler the CPU engine uses.  Everything else about a request (the prefill, the slot round-robin and
 // reset, the length cap, EOS, STOP) is the same shape the CPU engine serves; the session's
 // own length cap keeps every write inside the KV planes it sized.
 
@@ -2098,7 +2102,7 @@ public:
     // prefills the whole prompt (chunked expert-grouped prefill on the uncached suffix;
     // prefix cache reuses exact Mamba-2/KV checkpoints across turns) and every later call
     // feeds the last generated token.  Greedy (temperature <= 0) keeps the on-card argmax
-    // path; temperature > 0 samples on the host from the pinned logits row.
+    // path; temperature > 0 samples on the card (the exact host sampler answers the -1 rows).
     bool step(const c3serve::C3GenRequest& req, const std::vector<int>& generated, int& next_id,
               std::string& err) {
         if (!loaded_) {
@@ -2220,9 +2224,14 @@ public:
         return true;
     }
 
-    // One decode on the sampled path: the token goes through the whole trunk, the full
-    // logits row comes back into the engine's pinned stage (the argmax is skipped), and
-    // the host samples from it with the request's temperature / top_k / top_p off rng_.
+    // One decode on the sampled path: the token goes through the whole trunk and the
+    // card samples it - three small kernels answer from the lm_head row and ONLY 4 bytes
+    // come back (no 512 KiB staging, no host sort).  The draw u is taken here, once, off
+    // rng_; when the card's candidate set cannot answer exactly (the -1 sentinel: an
+    // overflow past the 1024-candidate scratch, or a nucleus reaching past the cutoff)
+    // the full row has been staged into the engine's pinned buffer and the host samples
+    // exactly with the SAME u - one draw per step, whatever road answers, so the request
+    // still replays from its seed.
     bool sample_next_(int slot, int token, const c3serve::C3GenRequest& req, int& out,
                       std::string& err) {
         if (token < 0 || static_cast<long long>(token) >= static_cast<long long>(cfg_.vocab_size)) {
@@ -2233,7 +2242,12 @@ public:
             err = "gpu decode_step: the slot's KV planes are full";
             return false;
         }
-        const int rc = gpu::bridge::c3_gpu_bridge_decode_step_sample(eng_, slot, token, stream_);
+        const gpu::C3SampleParams p{req.temperature, req.top_p, req.top_k};
+        const double u = gpu::c3_gpu_draw01(rng_);  // the one draw this step spends
+        int tok = -1;
+        const int rc = gpu::bridge::c3_gpu_bridge_decode_step_sample_gpu(eng_, slot, token, p,
+                                                                         static_cast<float>(u),
+                                                                         &tok, stream_);
         if (rc != 0) {
             err = std::string("gpu decode_step: ") + cudaGetErrorString(static_cast<cudaError_t>(rc));
             if (pool_slots() == 0)
@@ -2241,10 +2255,14 @@ public:
                        "routed expert)";
             return false;
         }
+        if (tok >= 0) {
+            out = tok;
+            return true;
+        }
+        // The exact fallback: the row is staged; the same u answers it, no second draw.
         if (prob_.size() < static_cast<size_t>(cfg_.vocab_size)) prob_.resize(cfg_.vocab_size);
-        const gpu::C3SampleParams p{req.temperature, req.top_p, req.top_k};
-        out = gpu::c3_gpu_sample_token(gpu::bridge::c3_gpu_bridge_host_logits(eng_),
-                                       cfg_.vocab_size, p, rng_, prob_, order_);
+        out = gpu::c3_gpu_sample_token_u(gpu::bridge::c3_gpu_bridge_host_logits(eng_),
+                                         cfg_.vocab_size, p, u, prob_, order_);
         return true;
     }
 
@@ -3119,9 +3137,10 @@ private:
     gpu::C3GpuExpertDtype expert_dtype_ = gpu::C3GpuExpertDtype::BF16;  // BF16 or the pack's Q4G32
     bool pack_mode_ = false;
 
-    // The host sampler's state (the sampled path only): the request's splitmix64 stream
-    // (seeded from the GEN line's seed at the prefill, so a seed replays the request) and
-    // its scratch, reused across steps.  Greedy never touches any of it.
+    // The sampled path's RNG state: the request's splitmix64 stream (seeded from the GEN
+    // line's seed at the prefill, so a seed replays the request), one draw per sampled
+    // step handed to the card (and reused by the exact host fallback), plus the fallback's
+    // scratch, reused across steps.  Greedy never touches any of it.
     uint64_t rng_ = 0;
     std::vector<float> prob_;
     std::vector<int> order_;
@@ -3258,8 +3277,8 @@ int run_serve_gpu(const Args& a, const C3Config& cfg) {
         log_line("no --model-dir: the GPU engine is not started (init needs the weights; the pinned "
                  "expert store alone is the whole routed set); GEN answers ERR model_not_loaded");
     }
-    log_line("gpu: greedy decode = the on-card argmax; temperature > 0 samples on the host "
-             "from the copied logits row (top-k/top-p/seed included)");
+    log_line("gpu: greedy decode = the on-card argmax; temperature > 0 samples on the card "
+             "(the exact host sampler answers the overflow/tail rows)");
 
     c3serve::C3SessionOptions opts;
     opts.engine_name = "0.1.89.1";

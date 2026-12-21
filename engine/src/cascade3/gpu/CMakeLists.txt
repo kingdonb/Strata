@@ -52,6 +52,14 @@ if("CUDA" IN_LIST _c3_gpu_languages)
     add_library(c3_gpu_engine STATIC c3_gpu_engine.cu)
     target_include_directories(c3_gpu_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(c3_gpu_engine PUBLIC CUDA::cudart CUDA::cublas)
+    # The sampled decode's parity check: the on-card sampler must answer what the exact
+    # host sampler answers (same row, same draw), with the overflow / tail-guard rows
+    # coming back as the -1 sentinel the engine's sampled path falls back on.  Compiling
+    # needs the CUDA language (this block); RUNNING needs a card - the binary skips
+    # itself cleanly without one, so the ctest entry stays green on a CPU-only node.
+    add_executable(c3_gpu_sample_cuda_test c3_gpu_sample_cuda_test.cu)
+    target_link_libraries(c3_gpu_sample_cuda_test PRIVATE c3_gpu_engine)
+    add_test(NAME c3_gpu_sample_cuda_test COMMAND c3_gpu_sample_cuda_test)
     set(_c3_gpu_engine "on")
 endif()
 

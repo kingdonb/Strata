@@ -168,6 +168,41 @@ void test_full_vocab_cdf() {
     check(distinct > 0, "the full-vocab path really samples (not one token repeated)");
 }
 
+void test_u_core_and_draw_contract() {
+    // The GPU sampled path draws u once per step on the host and hands it to the card;
+    // the fallback re-asks the u-core with the same u.  Pin the contract: a sampled step
+    // is exactly one splitmix64 draw, the u-core answers the wrapper's token for that
+    // same draw, and the u-core is a pure function of its (logits, u) inputs.
+    const uint64_t kGolden = 0x9E3779B97F4A7C15ull;
+    const C3SampleParams matrix[] = {
+        C3SampleParams{0.7f, 0.95f, 0},   // the Web UI's default shape
+        C3SampleParams{0.7f, 1.0f, 0},    // the full-vocab CDF path
+        C3SampleParams{0.7f, 0.9f, 40},   // top-k and top-p together
+    };
+    for (const C3SampleParams& p : matrix) {
+        uint32_t st = 20261221u;
+        uint64_t rng = c3_gpu_splitmix_seed(42);
+        std::vector<float> row(static_cast<size_t>(kVocab));
+        std::vector<float> prob(static_cast<size_t>(kVocab));
+        std::vector<int> order;
+        for (int s = 0; s < kSteps; ++s) {
+            lcg_row(st, row.data());
+            const uint64_t before = rng;
+            const int t1 = c3_gpu_sample_token(row.data(), kVocab, p, rng, prob, order);
+            check_eq(static_cast<long long>(rng - before), static_cast<long long>(kGolden),
+                     "a sampled step is exactly one draw");
+            uint64_t rng2 = before;
+            const double u = c3_gpu_draw01(rng2);
+            const int t2 = c3_gpu_sample_token_u(row.data(), kVocab, p, u, prob, order);
+            check_eq(t1, t2, "the u-core answers the wrapper's token for the same draw");
+            check_eq(static_cast<long long>(rng2), static_cast<long long>(rng),
+                     "the u-core leaves the caller's stream alone");
+            const int t3 = c3_gpu_sample_token_u(row.data(), kVocab, p, u, prob, order);
+            check_eq(t2, t3, "the u-core is a pure function of its (logits, u) inputs");
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -177,6 +212,7 @@ int main() {
     test_top_k_one_is_greedy();
     test_top_p_cutoff();
     test_full_vocab_cdf();
+    test_u_core_and_draw_contract();
     std::printf("c3_gpu_sampling_test: %d checks, %d failure(s) - %s\n", checks, failures,
                 failures ? "FAIL" : "all checks passed");
     return failures ? 1 : 0;
