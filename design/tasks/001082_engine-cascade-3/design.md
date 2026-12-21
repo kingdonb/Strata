@@ -184,6 +184,43 @@ Then push the branch and propose the PR titled
 `[Engine] Cascade-3: AVX2+FMA+F16C Q4G32 dot_x4 kernel and CPU MoE worker pool`
 (kingdonb fork; PR body fills `.github/pull_request_template.md` in order).
 
+## Implementation Notes (added during implementation)
+
+- **Two concurrency bugs were found and fixed by stress tests, both worth remembering:**
+  1. *Missed phase notification*: any code path that flips `phase_` must notify under
+     `wake_mu_` - the lone-executor barrier arrival (`participants_ <= 1`) and the
+     invalid-dims early return originally stored the phase without notifying, so a
+     parked `wait()` slept forever. Rule adopted: **every `phase_` flip notifies under
+     the mutex; every notify takes the mutex first.**
+  2. *The epoch snapshot race*: the first design woke workers on a `wake_gen_` counter
+     each worker snapshotted (`seen`). A worker thread that started executing AFTER the
+     first dispatch's bump snapshotted the already-bumped value, treated the dispatch as
+     consumed, and parked forever. Fix: the wake rides on the phase itself
+     (`phase_ == kPhaseRun` = a dispatch is staged) - state, not a counter, so there is
+     no snapshot a late-starting worker can miss. `wake_gen_` was deleted.
+- **AVX2 kernel bug caught by the parity matrix before any test was written**: the first
+  version decoded the group's FP16 scale from `packed + g*18` (row 0's group) for all
+  four tile lanes. Every row carries its own scale every 18 bytes; only lane 0 was ever
+  right. The scale decode now sits inside the per-lane loop (4 F16C decodes per group;
+  the x load stays shared, which is the dot_x4 win). Lesson: make the probe data have
+  per-row-varying scales AND non-uniform nibbles, or tile bugs hide.
+- **Parity bounds in the tests follow the file's existing convention**: 1e-4 *absolute*
+  on realistic serving magnitudes (activations ~N(0, 0.05), weights ~N(0, 0.02) - the
+  FP32 reorder error scales with magnitude, so adversarial large data would need a
+  relative bound), 1e-4 *relative* on std-normal data (mirroring `test_dot_parity`),
+  and the fused-squ_relu comparison uses the composed bound
+  `|a^2-b^2| <= |a-b|*(|a|+|b|)` plus a bitwise check that the flag stores squ(raw) of
+  the same kernel exactly.
+- **Toolchain gotcha**: cmake/ninja/ctest are not on PATH in this sandbox - they live in
+  the project venv (`/home/retro/work/Strata/.venv/bin/cmake`); see `docs/ENVIRONMENT.md`
+  ("pytest, cmake, ninja, ctest ready"). The scratch build dirs live under `.scratch/`.
+- **`git push` of the code branch needs no extra credential steps**; the specs repo's
+  commit-msg hook enforces conventional commits (the code repo's hook accepts the
+  longer `feat(engine): ...` subjects with a <= 99 char warning).
+- Stress evidence for the final header: 6 thread counts x 200 epochs x 6 jobs, mixed
+  blocking/async dispatch, byte-exact vs the serial reference, clean under TSan (0
+  warnings) and ASan+UBSan.
+
 ## Learnings for future agents
 
 - Cascade-3's tree is deliberately standalone per subdirectory: `quant/` is not folded
@@ -193,6 +230,9 @@ Then push the branch and propose the PR titled
 - The scalar Q4G32 file is *the* numeric spec; every GPU/CPU fast path is judged against
   it with a 1e-4 absolute tolerance because fast paths legitimately reorder FP32 adds.
 - The NemoChonk SYCL pool (`ncsy_cpu_moe.hpp/.cpp`) is the reference spin-then-park
-  worker pool in this repo; copy its epoch/condvar shape rather than inventing a new one.
+  worker pool in this repo; copy its condvar shape (and its destructor's
+  lock-around-bump-before-notify) rather than inventing a new one - but note its `wait()`
+  is a pure spin; this pool's `wait()` spin-then-parks, and its wake signal is the phase
+  itself (see Implementation Notes for why an epoch counter could not work).
 - `tools/check_no_ggml.py --sources` passes with 0 problems at commit `48123043a`; keep
   new files free of ggml/llama wording so it stays that way.
