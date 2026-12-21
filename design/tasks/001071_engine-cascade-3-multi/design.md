@@ -118,9 +118,33 @@ check, per AGENTS.md) runs the same CPU tests plus host/docs checks; engine CUDA
 - The single-checkpoint hit/miss lines (`[c3] prefix_cache: hit %zu/%zu tokens`,
   `miss lcp=%zu/%zu tokens`) were introduced by spec 001067 / PR #121; log scrapers may exist, so
   only the miss line's LCP value semantics change (best-across-ring), never the line shapes.
-- `slot_ckpts_` is sized `n_slots` in both engine constructors; `--slots` defaults to 1 and a GEN
+- `slot_ckpts_` was sized `n_slots` in both engine constructors; `--slots` defaults to 1 and a GEN
   takes the next slot round-robin, so rings are per slot exactly like the old checkpoint.
 - The bridge's `restore_slot_states` never rewinds anything by itself — the caller sets kv_pos
   (`set_kv_pos` GPU / `cur_pos_` CPU) after the restore; keep that shape.
 - The header's `C3PrefixCheckpoint` must stay an aggregate of plain fields (existing tests set
   fields by name); add the ring as new types beside it rather than reshaping it.
+
+## Implementation notes (recorded during implementation)
+
+- The shipped header API grew one function past the design: `c3_ring_evict_lru`. The engines'
+  pools take a pair BEFORE the ring insert; without pre-eviction the pool would transiently grow
+  one pair past the ring capacity (eviction happens after the floats are written). Evicting in
+  `take_ckpt_pair_` keeps the pool at exactly `kC3PrefixRingCapacity` pairs per slot.
+- The engines' save order: take pair → write floats → `c3_ring_save(..., tag, &evicted)` →
+  recycle `evicted`. A GPU save failure returns its pair to the free list; the CPU save cannot
+  fail (host vectors). The miss-log LCP is computed with a small loop over `ring.entries` using
+  the unchanged `c3_prefix_lcp` (no new header API needed for it).
+- Prune runs on BOTH paths (hit and miss), after the hit/restore and before the prefill — the
+  hit lookup must see the full ring, and the prefill is what breaks non-prefix entries' KV
+  provenance, so prune goes between the two. A hit's pair is read out of
+  `ring.entries[entry_idx].tag` before prune (tags are pair indexes, not ring indexes, so the
+  erase in prune cannot invalidate it).
+- Test-authoring gotcha: in a multi-entry ring, a prompt equal in length to the LONGEST entry
+  can still legitimately hit a shorter entry (it is a strict prefix of the prompt). The only
+  true equal-length miss is a prompt matching an entry with nothing shorter below it.
+- Sandbox validation gotchas (docs/ENVIRONMENT.md): no `pip`/`ensurepip` on the system
+  interpreter and no `cmake` on PATH — bootstrap with `python3 -m venv --without-pip .venv` +
+  `get-pip.py` from bootstrap.pypa.io, then `.venv/bin/pip install cmake` (4.5.1 worked against
+  this CMakeLists' `cmake_minimum_required(VERSION 3.24)`); build dir `build-c3` was created and
+  is untracked (verify it is not committed before pushing).

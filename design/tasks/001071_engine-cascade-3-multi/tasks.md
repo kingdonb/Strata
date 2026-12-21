@@ -29,26 +29,29 @@
 
 ## CPU engine (`engine/src/cascade3/c3_main.cpp`, `CpuEngine`)
 
-- [ ] Replace `slot_ckpts_` (one per slot) with one `C3PrefixRing` per slot plus a per-slot host
+- [x] Replace `slot_ckpts_` (one per slot) with one `C3PrefixRing` per slot plus a per-slot host
   buffer-pair pool (`ckpt_conv_`/`ckpt_ssm_` style, lazily grown to ≤ capacity, free list fed by
   evictions/prunes).
-- [ ] Wire `step_impl`: ring hit → restore from the matched pair (`c3_mamba2_layer_restore`
+- [x] Wire `step_impl`: ring hit → restore from the matched pair (`c3_mamba2_layer_restore`
   loop, `cur_pos_ = reuse`) → prefill the suffix; prune non-prefix entries before the prefill;
   save the completed prompt after it (with eviction recycling).
-- [ ] Keep the stderr hit/miss lines; the miss line's `lcp=` becomes the best LCP across the
+- [x] Keep the stderr hit/miss lines; the miss line's `lcp=` becomes the best LCP across the
   ring's live entries. stdout stays byte-identical.
 
 ## GPU engine (`engine/src/cascade3/c3_main.cpp`, `GpuEngine`)
 
-- [ ] Same ring wiring with per-slot device buffer pairs (lazy `cudaMalloc` ≤ capacity, recycle
+- [x] Same ring wiring with per-slot device buffer pairs (lazy `cudaMalloc` ≤ capacity, recycle
   evicted/pruned pairs); save/restore through the existing
   `c3_gpu_bridge_save_slot_states`/`restore_slot_states` + `set_kv_pos` calls, unchanged.
-- [ ] A failed GPU save fails the request as today; the destructor frees every allocated pair.
+- [x] A failed GPU save fails the request as today (its pair returns to the free list); the
+  destructor frees every allocated pair.
 
 ## Validation
 
-- [ ] `cmake -S engine/src/cascade3 -B build-c3 && cmake --build build-c3 -j && ctest
-  --test-dir build-c3 --output-on-failure` → 10/10.
-- [ ] Report any CUDA-compile path or real-GPU serve run not exercised in the sandbox as
-  unconfirmed static analysis (CONTRIBUTING rules); do not claim parity/hardware results that
-  were not run.
+- [x] `cmake -S engine/src/cascade3 -B build-c3 && cmake --build build-c3 -j && ctest
+  --test-dir build-c3 --output-on-failure` → 10/10 (cmake 4.5.1 bootstrapped into `.venv` per
+  docs/ENVIRONMENT.md — the sandbox has no pip/cmake; GNU 15.2.0, CPU-only configure).
+- [x] CUDA-compile paths (`-DSTRATA_CASCADE3_CUDA=ON`, the engine CUDA presets) and any real-GPU
+  serve run were NOT exercised in the sandbox (no CUDA toolkit; verified `nvcc` absent) — the GPU
+  serve-path edits are unconfirmed static analysis per CONTRIBUTING rules; the CPU-only binary
+  and all ten CPU tests build and pass.
