@@ -18,29 +18,29 @@
 
 ## Bridge + engine helpers (CUDA)
 
-- [ ] `gpu/c3_gpu_engine.hpp/.cu`: add `save_slot_states_host`, `restore_slot_states_host`
+- [x] `gpu/c3_gpu_engine.hpp/.cu`: add `save_slot_states_host`, `restore_slot_states_host`
       (D2H/H2D of the slot's whole Mamba-2 conv+SSM, sync on return) and
       `save_slot_kv_prefix`, `restore_slot_kv_prefix` (24 per-plane `cudaMemcpyAsync` of the
       written slice `kv_pos × 256` B at `c3_attn_kv_plane_base(...)`, host-kind, sync on
       return; layout = plane-enumeration-order chunks).
-- [ ] `c3_gpu_bridge.hpp/.cu`: add the four `void*` forwarders
+- [x] `c3_gpu_bridge.hpp/.cu`: add the four `void*` forwarders
       (`c3_gpu_bridge_save_slot_states_host`, `c3_gpu_bridge_restore_slot_states_host`,
       `c3_gpu_bridge_save_slot_kv_prefix`, `c3_gpu_bridge_restore_slot_kv_prefix`) with the
       bridge's documented sync contract; no new device allocation anywhere (VRAM unchanged).
 
 ## GpuEngine wiring (`c3_main.cpp`)
 
-- [ ] Parse `STRATA_C3_HOST_SNAP_MB` (default 2048, 0 = off, invalid → default) and log the
+- [x] Parse `STRATA_C3_HOST_SNAP_MB` (default 2048, 0 = off, invalid → default) and log the
       host-snapshot state once at GPU-serve startup (on: budget/cap; off: note).
-- [ ] Track the per-slot live token stream: set `live_tokens_[slot] = req.prompt` on the
+- [x] Track the per-slot live token stream: set `live_tokens_[slot] = req.prompt` on the
       prefill path; append `generated.back()` after each successful later-call decode
       (greedy and sampled); keep the invariant
       `live_tokens_[slot].size() == c3_gpu_bridge_kv_pos(eng_, slot)`.
-- [ ] Add the host lookup on ring miss (ring hit path unchanged): restore KV `[0..reuse)` H2D
+- [x] Add the host lookup on ring miss (ring hit path unchanged): restore KV `[0..reuse)` H2D
       + Mamba-2 H2D, `set_kv_pos(reuse)`, `start = reuse`, log
       `[c3] prefix_cache: host_snap hit %zu/%zu (%.1f ms)`; on restore failure log the CUDA
       error and fall through to full prefill.
-- [ ] Add the stash hook in the miss branch before `reset_slot_` and before `c3_ring_prune`
+- [x] Add the stash hook in the miss branch before `reset_slot_` and before `c3_ring_prune`
       recycles pairs: stash the live state (pool Mamba-2 D2H + planes KV `[0..kv_pos)` D2H)
       and each ring entry the prune would drop (pair Mamba-2 D2H + its KV slice); log
       `[c3] prefix_cache: host_snap saved %zu tokens (%.1f MiB)`; skip silently when disabled,
