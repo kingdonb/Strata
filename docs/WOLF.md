@@ -195,12 +195,14 @@ More to know:
 
 - A Wolf release is never marked "latest". The mbp.rtx installers and `strata update` read the repository's latest
   release, and those machines do not trust the Wolf key.
-- **Rolling `wolf` timestamp on GitHub Releases:** GitHub sorts and displays releases by their immutable `published_at`
-  timestamp, so in-place asset updates (`gh release upload --clobber` + `gh release edit`) leave `wolf` with its original
-  creation date in the UI. Deleting the `wolf` release before pushing a new `vX-wolf.N` tag is safe (`The rolling
-  release exists` recreates it automatically with a fresh timestamp). A future workflow improvement can automate this
-  with sub-second cutover by uploading assets into a new draft, deleting the old `wolf` release, and flipping the draft
-  to `--draft=false --latest=false --tag wolf`.
+- **Rolling `wolf` ordering on GitHub Releases:** GitHub's Releases page does not sort by `published_at`. It sorts
+  first by `created_at` UTC calendar day descending (for a lightweight tag, `created_at` is the tagged commit's
+  timestamp), and within the same UTC day by `tag_name` — SemVer tags (`v0.2.36-*`) always appear above non-SemVer
+  tags like bare `wolf`, and prerelease suffixes sort alphabetically (`-wolf.3` above `-wolf.12` because `'3' > '1'`,
+  and `-wolf.*` above `-mbp.*`). Deleting and recreating the `wolf` release before pushing a new `vX-wolf.N` tag is
+  safe (`The rolling release exists` recreates it automatically) and refreshes its `"released X ago"` display, but
+  on the same day `wolf` will still sit below same-day `v0.2.36-*` SemVer releases in the sidebar. Regardless of
+  sidebar position, `https://github.com/kingdonb/Strata/releases/download/wolf` always serves the current files.
 - **The tag's own release is the record.** Once it is published, a later run for the same tag changes nothing in
   it: the run takes the record's files, checks them again and puts them on the rolling release. A fix needs the
   next N.
