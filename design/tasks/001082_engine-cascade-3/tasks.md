@@ -14,7 +14,7 @@
       (max_abs_diff < 1e-4) for cols=2688/rows=1856 and cols=1856/rows=2688, tail row
       counts 1/3/5/7, edge rows (all-zero scale, all-negative q, extreme FP16 scales),
       squ_relu on/off and negative-zeroing cases.
-- [ ] Create `engine/src/cascade3/gpu/c3_cpu_moe_pool.hpp`: `C3CpuExpertJob` +
+- [~] Create `engine/src/cascade3/gpu/c3_cpu_moe_pool.hpp`: `C3CpuExpertJob` +
       `C3CpuMoePool` (std-only, zero CUDA types), dormant-by-default `start(n_threads)`,
       two-pass dispatch over atomic 4-row chunk claims (pass 1 up + squ_relu into
       pool-owned scratch `h[job]`, generation barrier, pass 2 down into `job->out`),
