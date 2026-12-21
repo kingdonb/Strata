@@ -556,3 +556,106 @@ class BakedPreserveThinking(unittest.TestCase):
         template = ChatTemplate(Path(__file__).with_name("chat_template.jinja"))
         self.assertEqual(template.source, source)
         self.assertNotIn("preserve_thinking is defined and preserve_thinking is true", template.source)
+
+
+class TruncateHistoryThinkingBridge(unittest.TestCase):
+    """Cascade-3's template names the history switch the other way round (`truncate_history_thinking`, and it
+    truncates by default), so a client's or the shared settings' preserve_thinking did nothing there: the history's
+    thinking was cut and the prompt left the conversation cache every turn.  preserve_thinking now bridges into it
+    under the template's own name, only where the template names it; a request that names
+    truncate_history_thinking itself is never overridden."""
+
+    _TEMPLATE = (
+        "{%- for message in messages %}\n"
+        "{%- if message.role == \"assistant\" %}\n"
+        "{%- if truncate_history_thinking is defined and truncate_history_thinking is not true %}\n"
+        "{{- '<|im_start|>assistant\\n<smallthink>' + (message.reasoning_content or '') + '</smallthink>\\n' + (message.content or '') }}\n"
+        "{%- else %}\n"
+        "{{- '<|im_start|>assistant\\n' + (message.content or '') }}\n"
+        "{%- endif %}\n"
+        "{%- else %}\n"
+        "{{- '<|im_start|>' + message.role + '\\n' + (message.content or '') }}\n"
+        "{%- endif %}\n"
+        "{%- endfor %}\n"
+    )
+
+    HISTORY = [
+        {"role": "user", "content": "first question"},
+        {"role": "assistant", "content": "first answer", "reasoning_content": "OLD THINKING"},
+        {"role": "user", "content": "latest question"},
+    ]
+
+    def setUp(self):
+        d = TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        path = Path(d.name) / "chat_template.jinja"
+        path.write_text(self._TEMPLATE, encoding="utf-8")
+        self.template = ChatTemplate(path)
+
+    def render(self, **kwargs):
+        req = {"model": "m", "messages": copy.deepcopy(self.HISTORY)}
+        if kwargs:
+            req["chat_template_kwargs"] = kwargs
+        messages, tools, kw = openai_to_messages(req)
+        return self.template.render(messages, tools=tools, **kw), kw
+
+    def test_preserve_true_keeps_the_history_thinking(self):
+        prompt, kw = self.render(preserve_thinking=True)
+        self.assertIs(kw["preserve_thinking"], True)
+        self.assertIn("<smallthink>OLD THINKING</smallthink>", prompt)
+
+    def test_preserve_false_truncates_it(self):
+        prompt, _ = self.render(preserve_thinking=False)
+        self.assertNotIn("OLD THINKING", prompt)
+        self.assertIn("first answer", prompt)                     # the answer itself stays
+
+    def test_the_text_form_bridges_the_same(self):
+        prompt, kw = self.render(preserve_thinking="true")
+        self.assertIn("<smallthink>OLD THINKING</smallthink>", prompt)
+
+    def test_no_preserve_keeps_the_template_default(self):
+        prompt, kw = self.render()
+        self.assertNotIn("truncate_history_thinking", kw)
+        self.assertNotIn("OLD THINKING", prompt)
+
+    def test_an_explicit_switch_is_never_overridden(self):
+        prompt, kw = self.render(preserve_thinking=True, truncate_history_thinking=True)
+        self.assertIs(kw["truncate_history_thinking"], True)      # the caller's own word wins over the bridge
+        self.assertNotIn("OLD THINKING", prompt)
+        prompt, kw = self.render(truncate_history_thinking="false")
+        self.assertIs(kw["truncate_history_thinking"], False)
+        self.assertIn("<smallthink>OLD THINKING</smallthink>", prompt)
+
+    def test_the_anthropic_dialect_bridges_too(self):
+        history = [
+            {"role": "user", "content": "first question"},
+            {"role": "assistant", "content": [{"type": "thinking", "thinking": "OLD THINKING"},
+                                              {"type": "text", "text": "first answer"}]},
+            {"role": "user", "content": "latest question"},
+        ]
+        messages, tools, kw = anthropic_to_messages(
+            {"model": "m", "max_tokens": 8, "messages": history,
+             "chat_template_kwargs": {"preserve_reasoning": True}}, False)
+        self.assertIn("<smallthink>OLD THINKING</smallthink>", self.template.render(messages, tools=tools, **kw))
+
+    def test_the_bridge_is_applied_at_the_template_not_in_the_kwargs(self):
+        from serve.frontend import preserve_kwargs
+        self.assertEqual(preserve_kwargs({"preserve_thinking": True}),
+                         {"preserve_thinking": True, "preserve_reasoning": True})
+        self.assertEqual(preserve_kwargs({"preserve_thinking": False, "truncate_history_thinking": "true"}),
+                         {"preserve_thinking": False, "preserve_reasoning": False,
+                          "truncate_history_thinking": True})
+        self.assertEqual(preserve_kwargs({"truncate_history_thinking": "false"}),
+                         {"truncate_history_thinking": False})
+        self.assertEqual(preserve_kwargs(None), {})
+
+    def test_the_qwen_template_renders_as_before(self):
+        template = ChatTemplate(Path(__file__).with_name("chat_template.jinja"))
+        messages, tools, kw = openai_to_messages({"model": "m", "messages": copy.deepcopy(self.HISTORY),
+                                                  "chat_template_kwargs": {"preserve_thinking": False}})
+        self.assertNotIn("truncate_history_thinking", kw)         # the bridge never lands in the kwargs of a template that does not read the name
+        prompt = template.render(messages, tools=tools, **kw)
+        self.assertNotIn("OLD THINKING", prompt)                  # preserve_thinking=False still drops it (Qwen's own flag)
+        self.assertIn("first answer", prompt)
+        stray = template.render(messages, tools=tools, **{**kw, "truncate_history_thinking": True})
+        self.assertEqual(prompt, stray)                           # a name the template never reads changes nothing

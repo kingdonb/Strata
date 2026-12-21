@@ -104,6 +104,12 @@ class ChatTemplate:
 
     def render(self, messages: list[dict], tools: list[dict] | None = None, add_generation_prompt: bool = True,
                **kwargs) -> str:
+        # Cascade-3's template spells the history switch the other way round (`truncate_history_thinking`, and it
+        # truncates by default): a request that resolves preserve_thinking bridges into it under the template's own
+        # name, but only where the template names it - every other family renders exactly as before.
+        if "truncate_history_thinking" not in kwargs and "preserve_thinking" in kwargs \
+                and "truncate_history_thinking" in self.source:
+            kwargs["truncate_history_thinking"] = not _flag(kwargs["preserve_thinking"])
         messages = self._as_written(messages)
         # Do not use completed empty assistant turns as examples for the next reply. Keep the final message.
         # (#843.  STRATA_KEEP_EMPTY_TURNS=1 renders them as before.)
@@ -399,14 +405,22 @@ def preserve_kwargs(chat_template_kwargs) -> dict:
 
     False drops the reasoning of the turns BEFORE the current one and keeps the current turn's (the tool-call loop
     the model is in the middle of).  A request that says nothing gets the template's own default (preserve), which
-    is also the standard default, so this only ever narrows."""
+    is also the standard default, so this only ever narrows.
+
+    Cascade-3's template names the same switch inverted (`truncate_history_thinking`, truncating by default): a
+    request that names it gets it verbatim here, and ChatTemplate.render bridges `not keep` into it where the
+    template reads that name (the client's own word always wins over the bridge)."""
     if not isinstance(chat_template_kwargs, dict):
         return {}
+    out = {}
+    if "truncate_history_thinking" in chat_template_kwargs:
+        out["truncate_history_thinking"] = _flag(chat_template_kwargs["truncate_history_thinking"])
     for key in ("preserve_reasoning", "preserve_thinking"):
         if key in chat_template_kwargs:
             keep = _flag(chat_template_kwargs[key])
-            return {"preserve_thinking": keep, "preserve_reasoning": keep}
-    return {}
+            out.update({"preserve_thinking": keep, "preserve_reasoning": keep})
+            return out
+    return out
 
 
 def budget_effort(tokens) -> dict:
@@ -919,9 +933,10 @@ def _order_chat_tool_results(messages: list[dict]) -> None:
 
 
 # Names the renderer or the thinking-level mapping already own (a client's `chat_template_kwargs` may not set them directly),
-# and the two history switches that change what the model sees of earlier turns: those are #4932's (and #5346's) to add.
+# and the history switches that change what the model sees of earlier turns: those are #4932's (and #5346's) to add.
 _RESERVED_TEMPLATE_KWARGS = frozenset({"messages", "tools", "add_generation_prompt", "enable_thinking", "reasoning_effort",
-                                       "thinking_mode", "preserve_thinking", "preserve_reasoning"})
+                                       "thinking_mode", "preserve_thinking", "preserve_reasoning",
+                                       "truncate_history_thinking"})
 
 
 def custom_template_kwargs(ctk: dict) -> dict:
