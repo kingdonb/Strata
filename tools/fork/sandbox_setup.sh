@@ -163,6 +163,29 @@ else
     row "g++ (host sims)" "missing" "only sim work" FAIL
 fi
 
+# ---- 8. NVIDIA GPU passthrough (RTX 4000 SFF Ada in Helix sandboxes) --------
+if command -v nvidia-smi >/dev/null 2>&1; then
+    GPU_INFO=$(nvidia-smi --query-gpu=name,memory.total,compute_cap --format=csv,noheader 2>/dev/null | head -1 || true)
+    if [ -n "$GPU_INFO" ]; then
+        row "nvidia GPU" "$GPU_INFO" "only GPU parity" OK
+    else
+        row "nvidia GPU" "nvidia-smi present, no device" "only GPU parity" INFO
+    fi
+else
+    row "nvidia GPU" "absent" "only GPU parity" INFO
+fi
+
+# ---- 9. Docker (CUDA compiles via nvidia/cuda:13.0.2-devel-ubuntu24.04) -----
+if command -v docker >/dev/null 2>&1; then
+    if docker info >/dev/null 2>&1; then
+        row "docker (CUDA builds)" "daemon reachable (no host nvcc)" "only CUDA work" OK
+    else
+        row "docker (CUDA builds)" "cli present, daemon not ready" "only CUDA work" INFO
+    fi
+else
+    row "docker (CUDA builds)" "absent" "only CUDA work" INFO
+fi
+
 # ---- report ------------------------------------------------------------------
 rm -rf "$SCRATCH"
 echo ""
@@ -172,6 +195,8 @@ printf '%s' "$REPORT"
 echo ""
 echo "venv:      $VENV"
 echo "scratch:   $SCRATCH (deleted after this run)"
+echo "cascade3:  PATH=\"$VENV/bin:\$PATH\" $VENV/bin/cmake -S engine/src/cascade3 -B .scratch/build-c3 -G Ninja"
+echo "note:      skip 'tools/check --only py-tests' for C++/CUDA-only engine/src/cascade3/ PRs; wrap tests in 'timeout 30'"
 echo "details:   docs/ENVIRONMENT.md"
 echo "==============================================================================="
 
