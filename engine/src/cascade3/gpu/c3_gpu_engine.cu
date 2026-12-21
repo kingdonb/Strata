@@ -2,7 +2,8 @@
 // GPU execution engine (c3_gpu_engine.hpp carries the interface and the CPU-checkable
 // pieces; this file compiles the whole CUDA side).
 //
-// What one decode_step(slot, token, ...) enqueues, in order, all on the caller's stream:
+// What one decode_step(slot, token, ...) enqueues, in order, on the caller's stream (the
+// missed experts' H2D copies ride the engine's H2D stream underneath, see the 'E' bullet):
 //
 //   0. the token's embedding row (BF16) -> the residual stream (FP32);
 //   1. per block: the pre-norm RMSNorm kernel, then the mixer, then the residual add;
@@ -16,22 +17,30 @@
 //        ([2688 x 4096]);
 //      - 'E': cuBLAS gate ([128 x 2688]), the sigmoid kernel, the existing
 //        c3_moe_route_topk_kernel (the biased top-6; the ids come back to the host - the
-//        step's one sync per MoE block - to drive the expert cache), then per expert: an
-//        async H2D copy when the expert is not resident (the LRU pool slot it lands in is
-//        reused; experts are immutable so nothing is written back), then the up/down pair -
-//        cuBLAS GEMVs on the checkpoint's BF16 bytes (expert_dtype BF16), or the Q4G32
-//        warp-per-row GEMV straight over the pack's packed bytes with the FP32 inputs
-//        (expert_dtype Q4G32, no dequant scratch) - with the existing c3_moe_squ_relu
-//        kernel between them, and the down into the expert's row of the combine buffer; the
-//        shared expert the same way into its own buffer, always BF16/cuBLAS; the combine
-//        kernel sums the six rows in selection order and adds the shared output last;
+//        step's one sync per MoE block - to drive the expert cache), then the host splits
+//        the six distinct experts into resident hits and misses: a pool at least top-6
+//        deep seats every miss's LRU slot up front (this token's hits and in-flight miss
+//        slots pinned for the pass), starts the first two miss copies on the H2D stream
+//        and runs the hits and the shared expert on the caller's stream underneath, then
+//        each miss waits its copy's event and runs the up/down pair - cuBLAS GEMVs on the
+//        checkpoint's BF16 bytes (expert_dtype BF16), or the Q4G32 warp-per-row GEMV
+//        straight over the pack's packed bytes with the FP32 inputs (expert_dtype Q4G32,
+//        no dequant scratch) - with the existing c3_moe_squ_relu kernel between them, and
+//        the down into the expert's original row of the combine buffer (experts are
+//        immutable, so a reseat is a relabel, never a write-back); a shallower pool keeps
+//        the old inline path, a miss copying on the caller's stream right before its pair;
+//        the shared expert the same way into its own buffer, always BF16/cuBLAS; the
+//        combine kernel sums the six rows in selection order and adds the shared output
+//        last;
 //   2. the final norm_f, cuBLAS lm_head ([131072 x 2688]) and the two-kernel argmax;
 //      the token id comes back through the pinned stage and the stream is synchronized.
 //
-// Every launch, every memcpy and every cuBLAS call names the caller's stream - the GEMV
-// helper rebinds the handle per call (cublasSetStream), the helper launchers pass the
-// stream to every <<<...>>>, and the two host readbacks are cudaMemcpyAsync on the same
-// stream.  No default stream anywhere, no cudaDeviceSynchronize.
+// Every launch, every memcpy and every cuBLAS call names a stream - the caller's for
+// compute, the engine's H2D stream for the expert copies that run underneath it (prefill's
+// cold groups, decode's misses); the GEMV helper rebinds the handle per call
+// (cublasSetStream), the helper launchers pass the stream to every <<<...>>>, and the two
+// host readbacks are cudaMemcpyAsync on the caller's stream.  No default stream anywhere,
+// no cudaDeviceSynchronize.
 //
 // The FP32 reduction orders differ from the CPU reference's (tree over serial, cuBLAS
 // over the serial dot): the cuBLAS pieces and the RMSNorm/argmax kernels are parity by
@@ -1444,25 +1453,16 @@ cudaError_t C3GpuEngine::decode_step(int slot, int token, int* out_token, cudaSt
                 E::kNExperts, E::kTopK, E::kRoutedScale, 1);
             C3_GPU_CUDA_CHECK(cudaGetLastError());
             // The ids come back (the step's one sync per MoE block) so the engine can
-            // drive the expert cache; the routing weights stay on the card.
+            // drive the expert cache; the routing weights stay on the card.  The route
+            // kernel's chosen mask makes the six ids distinct, so each (k, gid) pair below
+            // is its expert's only claim this step.
             C3_GPU_CUDA_CHECK(cudaMemcpyAsync(h_stage_, d_expert_ids_,
                                               sizeof(int) * (size_t)E::kTopK, cudaMemcpyDeviceToHost,
                                               stream));
             C3_GPU_CUDA_CHECK(cudaStreamSynchronize(stream));
-            for (int k = 0; k < E::kTopK; ++k) {
-                const int gid = expert_gid(e_i - 1, h_stage_[k]);
-                const C3GpuExpertLru::Acquired acq = lru_.acquire(gid);
-                if (acq.slot < 0) return cudaErrorInvalidValue;  // every slot pinned: a caller bug
-                uint8_t* slot_base = d_expert_pool_ + (size_t)acq.slot * expert_bytes_;
-                if (acq.hit) {
-                    ++perf_.expert_hits;
-                } else {
-                    ++perf_.expert_misses;
-                    perf_.h2d_bytes += expert_bytes_;
-                    C3_GPU_CUDA_CHECK(cudaMemcpyAsync(slot_base,
-                                                      h_expert_store_ + (size_t)gid * expert_bytes_,
-                                                      expert_bytes_, cudaMemcpyHostToDevice, stream));
-                }
+            // One expert's up/relu2/down chain, into its own combine row (the original k -
+            // reordering the runs below changes no bits, only when each row is written).
+            auto run_expert_k = [&](const uint8_t* slot_base, int k) -> cudaError_t {
                 if (cfg_.expert_dtype == C3GpuExpertDtype::Q4G32) {
                     // The pack's Q4G32 bytes run through the warp-per-row quant GEMV: the
                     // packed rows are the only weight traffic (no dequant scratch, no cuBLAS),
@@ -1490,15 +1490,113 @@ cudaError_t C3GpuEngine::decode_step(int slot, int token, int* out_token, cudaSt
                                         d_moe_obuf_ + (size_t)k * (size_t)d_model, d_model,
                                         E::kMoeIntermediate, stream)));
                 }
-            }
+                return cudaSuccess;
+            };
             // The shared expert: always on, no routing weight.
-            C3_GPU_CUDA_CHECK(c3_gpu_cublas_rc(blas_.gemv_bf16(
-                eb.shared_up, d_x_bf16_, d_moe_h_, E::kSharedIntermediate, d_model, stream)));
-            C3_GPU_CUDA_CHECK(c3_moe_cuda_squ_relu(d_moe_h_, E::kSharedIntermediate, stream));
-            C3_GPU_CUDA_CHECK(
-                c3_gpu_launch_f32_to_bf16(d_moe_h_, d_moe_h_bf16_, E::kSharedIntermediate, stream));
-            C3_GPU_CUDA_CHECK(c3_gpu_cublas_rc(blas_.gemv_bf16(
-                eb.shared_down, d_moe_h_bf16_, d_moe_shared_, d_model, E::kSharedIntermediate, stream)));
+            auto run_shared_expert = [&]() -> cudaError_t {
+                C3_GPU_CUDA_CHECK(c3_gpu_cublas_rc(blas_.gemv_bf16(
+                    eb.shared_up, d_x_bf16_, d_moe_h_, E::kSharedIntermediate, d_model, stream)));
+                C3_GPU_CUDA_CHECK(c3_moe_cuda_squ_relu(d_moe_h_, E::kSharedIntermediate, stream));
+                C3_GPU_CUDA_CHECK(
+                    c3_gpu_launch_f32_to_bf16(d_moe_h_, d_moe_h_bf16_, E::kSharedIntermediate, stream));
+                C3_GPU_CUDA_CHECK(c3_gpu_cublas_rc(blas_.gemv_bf16(
+                    eb.shared_down, d_moe_h_bf16_, d_moe_shared_, d_model, E::kSharedIntermediate,
+                    stream)));
+                return cudaSuccess;
+            };
+            if (lru_.capacity() < E::kTopK) {
+                // A pool shallower than the token's top-k cannot seat this step's experts
+                // apart: the old inline path, each miss copying on the caller's stream right
+                // before its pair, so the stream order serializes every reseat behind the
+                // reads it replaces.
+                for (int k = 0; k < E::kTopK; ++k) {
+                    const int gid = expert_gid(e_i - 1, h_stage_[k]);
+                    const C3GpuExpertLru::Acquired acq = lru_.acquire(gid);
+                    if (acq.slot < 0) return cudaErrorInvalidValue;  // every slot pinned: a caller bug
+                    uint8_t* slot_base = d_expert_pool_ + (size_t)acq.slot * expert_bytes_;
+                    if (acq.hit) {
+                        ++perf_.expert_hits;
+                    } else {
+                        ++perf_.expert_misses;
+                        perf_.h2d_bytes += expert_bytes_;
+                        C3_GPU_CUDA_CHECK(cudaMemcpyAsync(slot_base,
+                                                          h_expert_store_ + (size_t)gid * expert_bytes_,
+                                                          expert_bytes_, cudaMemcpyHostToDevice, stream));
+                    }
+                    C3_GPU_CUDA_CHECK(run_expert_k(slot_base, k));
+                }
+                C3_GPU_CUDA_CHECK(run_shared_expert());
+            } else {
+                // The overlap: pin this token's hits and every in-flight miss slot while the
+                // pass seats the misses up front (a pool at least top-k deep always has a
+                // slot for each), then run the hits and the shared expert while h2d_stream_
+                // fetches, and run each miss only behind its own copy's event.  Every miss
+                // keeps its original combine row, so the combine is unchanged.
+                int gids[E::kTopK];
+                int hit_slot[E::kTopK];
+                int miss_k[E::kTopK];
+                int miss_slot[E::kTopK];
+                int n_miss = 0, n_pooled = 0, fail_m = -1;
+                for (int k = 0; k < E::kTopK; ++k) {
+                    gids[k] = expert_gid(e_i - 1, h_stage_[k]);
+                    hit_slot[k] = -1;
+                    if (lru_.slot_of(gids[k]) >= 0) {
+                        const C3GpuExpertLru::Acquired acq = lru_.acquire(gids[k]);
+                        hit_slot[k] = acq.slot;
+                        lru_.pin(gids[k]);  // a miss's seat must not take this token's hits
+                        ++perf_.expert_hits;
+                    } else {
+                        miss_k[n_miss++] = k;
+                    }
+                }
+                for (int m = 0; m < n_miss; ++m) {
+                    const int k = miss_k[m];
+                    const C3GpuExpertLru::Acquired acq = lru_.acquire(gids[k]);
+                    if (acq.slot < 0) {
+                        fail_m = m;  // unreachable at capacity >= kTopK; a caller bug's shape
+                        break;
+                    }
+                    miss_slot[m] = acq.slot;
+                    lru_.pin_slot(acq.slot);  // a later miss's seat must not relabel it mid-copy
+                    ++perf_.expert_misses;
+                    perf_.h2d_bytes += expert_bytes_;
+                    n_pooled = m + 1;
+                }
+                for (int k = 0; k < E::kTopK; ++k)
+                    if (hit_slot[k] >= 0) lru_.unpin(gids[k]);
+                for (int m = 0; m < n_pooled; ++m) lru_.unpin_slot(miss_slot[m]);
+                if (fail_m >= 0) return cudaErrorInvalidValue;  // every slot pinned: a caller bug
+                // The first two miss copies start now, so PCIe runs under the compute below.
+                for (int m = 0; m < n_miss && m < 2; ++m) {
+                    C3_GPU_CUDA_CHECK(cudaMemcpyAsync(
+                        d_expert_pool_ + (size_t)miss_slot[m] * expert_bytes_,
+                        h_expert_store_ + (size_t)gids[miss_k[m]] * expert_bytes_,
+                        expert_bytes_, cudaMemcpyHostToDevice, h2d_stream_));
+                    C3_GPU_CUDA_CHECK(cudaEventRecord(ev_copy_done_[m & 1], h2d_stream_));
+                }
+                // The resident hits need no copy ...
+                for (int k = 0; k < E::kTopK; ++k)
+                    if (hit_slot[k] >= 0)
+                        C3_GPU_CUDA_CHECK(run_expert_k(
+                            d_expert_pool_ + (size_t)hit_slot[k] * expert_bytes_, k));
+                // ... and the shared expert rides along while h2d_stream_ fetches.
+                C3_GPU_CUDA_CHECK(run_shared_expert());
+                // Each miss waits its own copy (the same-parity record for m + 2 is only
+                // enqueued after this wait, which is what keeps each wait on its own copy).
+                for (int m = 0; m < n_miss; ++m) {
+                    const int k = miss_k[m];
+                    C3_GPU_CUDA_CHECK(cudaStreamWaitEvent(stream, ev_copy_done_[m & 1], 0));
+                    C3_GPU_CUDA_CHECK(run_expert_k(
+                        d_expert_pool_ + (size_t)miss_slot[m] * expert_bytes_, k));
+                    if (m + 2 < n_miss) {
+                        C3_GPU_CUDA_CHECK(cudaMemcpyAsync(
+                            d_expert_pool_ + (size_t)miss_slot[m + 2] * expert_bytes_,
+                            h_expert_store_ + (size_t)gids[miss_k[m + 2]] * expert_bytes_,
+                            expert_bytes_, cudaMemcpyHostToDevice, h2d_stream_));
+                        C3_GPU_CUDA_CHECK(cudaEventRecord(ev_copy_done_[m & 1], h2d_stream_));
+                    }
+                }
+            }
             C3_GPU_CUDA_CHECK(c3_gpu_launch_moe_combine(d_moe_obuf_, d_moe_shared_, d_expert_weights_,
                                                         d_m_out_, d_model, E::kTopK, stream));
             break;
