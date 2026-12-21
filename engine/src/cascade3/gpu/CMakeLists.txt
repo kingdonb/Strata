@@ -60,6 +60,12 @@ if("CUDA" IN_LIST _c3_gpu_languages)
     add_executable(c3_gpu_sample_cuda_test c3_gpu_sample_cuda_test.cu)
     target_link_libraries(c3_gpu_sample_cuda_test PRIVATE c3_gpu_engine)
     add_test(NAME c3_gpu_sample_cuda_test COMMAND c3_gpu_sample_cuda_test)
+    # The chunked prefill attention's parity check: the Q-tiled kernel (the production
+    # launcher) must answer what the pre-tiling kernel's frozen copy answers from the same
+    # synthetic cache and queries.  Same skip-without-a-card shape as the sampler's test.
+    add_executable(c3_gpu_attn_prefill_cuda_test c3_gpu_attn_prefill_cuda_test.cu)
+    target_link_libraries(c3_gpu_attn_prefill_cuda_test PRIVATE c3_gpu_engine)
+    add_test(NAME c3_gpu_attn_prefill_cuda_test COMMAND c3_gpu_attn_prefill_cuda_test)
     set(_c3_gpu_engine "on")
 endif()
 

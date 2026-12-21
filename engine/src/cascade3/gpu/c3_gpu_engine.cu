@@ -196,21 +196,8 @@ cudaError_t c3_gpu_launch_kv_append_chunk(__nv_bfloat16* cache, int slot, int la
     return cudaGetLastError();
 }
 
-// The chunked attention: one block per (KV head, chunk token), 16 warps (512 threads) =
-// all kQPerKV=16 Q heads sharing one K/V head.  Each KV tile of 16 tokens loads once into
-// shared memory (16x fewer global KV reads and 16x fewer barriers than 1-block-per-Q-head).
-cudaError_t c3_gpu_launch_attn_prefill(const __nv_bfloat16* cache, const float* q, float* out,
-                                       int capacity, int pos, int slot, int layer, float scale,
-                                       int n_tokens, cudaStream_t stream) {
-    if (cache == nullptr || q == nullptr || out == nullptr || capacity <= 0 || n_tokens <= 0)
-        return cudaErrorInvalidValue;
-    if (slot < 0 || layer < 0 || layer >= C3AttnDims::kNLayers) return cudaErrorInvalidValue;
-    if (pos < 0 || pos + n_tokens > capacity) return cudaErrorInvalidValue;
-    const dim3 grid((unsigned)C3AttnDims::kNKVHeads, (unsigned)n_tokens);
-    c3_gpu_attn_prefill_kernel<<<grid, dim3((unsigned)(C3AttnDims::kQPerKV * 32)), 0, stream>>>(
-        cache, q, out, capacity, pos, slot, layer, scale, n_tokens);
-    return cudaGetLastError();
-}
+// (The chunked attention's launcher, c3_gpu_launch_attn_prefill, lives beside the tile
+// kernel it launches, after the kernels - declared in the hpp for the parity test.)
 
 cudaError_t c3_gpu_launch_moe_gather_rows(const __nv_bfloat16* x, const int* perm, __nv_bfloat16* xg,
                                           int cols, int top_k, int n_rows, cudaStream_t stream) {
@@ -840,34 +827,57 @@ __global__ void c3_gpu_kv_append_chunk_kernel(__nv_bfloat16* __restrict__ cache,
     }
 }
 
-// The chunked prefill attention (GQA-shared, KV-tiled): one block per (KV head, chunk
-// token), 16 warps (512 threads) = all 16 Q heads of the KV group, each lane holding 4
-// elements of head_dim=128 in registers.  Tiles of 16 KV positions load cooperatively into
-// shared memory once for all 16 Q heads (16x less KV VRAM bandwidth and 16x fewer barriers).
-__global__ void c3_gpu_attn_prefill_kernel(const __nv_bfloat16* __restrict__ cache,
-                                           const float* __restrict__ q, float* __restrict__ out,
-                                           int capacity, int pos, int slot, int layer, float scale,
-                                           int n_tokens) {
+// The chunked prefill attention (GQA-shared, KV-tiled, Q-tiled): one block per (KV head,
+// kQTile consecutive chunk tokens), 16 warps (512 threads) = all 16 Q heads of the KV group,
+// each lane holding 4 elements of head_dim=128 in registers.  Each warp carries its kQTile
+// query rows' q vectors and online-softmax accumulators entirely in registers - the row
+// loops unroll, so the per-row arrays index with immediate offsets and stay out of local
+// memory.  Tiles of 16 KV positions load cooperatively into shared memory once for the whole
+// block (the 16 Q heads AND all kQTile query rows score them there), so the KV prefix is
+// read from global VRAM kQTile times fewer times than the one-token-per-block shape this
+// replaces, whose 512 per-chunk blocks each re-read the whole [0..pos+t] prefix (the
+// long-context prefill drift: ~49 GiB of redundant KV reads per 512-token chunk at 16K
+// context).  Zero extra VRAM: the same two shared tiles, no scratch.
+//
+// The causal cut is applied by range, not by masked scores: row r (token t_base + r) walks
+// only [0, pos + t_base + r + 1), so every row's processed KV stream - values and op order -
+// is exactly the one-token-per-block kernel's, and the outputs match it bit for bit.  Rows
+// past the chunk's end (n_tokens % kQTile's leftover) load no q, score nothing, write
+// nothing.
+template <int kQTile>
+__global__ void c3_gpu_attn_prefill_tiled_kernel(const __nv_bfloat16* __restrict__ cache,
+                                                 const float* __restrict__ q,
+                                                 float* __restrict__ out, int capacity, int pos,
+                                                 int slot, int layer, float scale, int n_tokens) {
     using A = C3AttnDims;
     constexpr int kTile = 16;
     __shared__ __nv_bfloat16 s_k[kTile][A::kHeadDim];
     __shared__ __nv_bfloat16 s_v[kTile][A::kHeadDim];
 
     const int kvh = static_cast<int>(blockIdx.x);
-    const int t = static_cast<int>(blockIdx.y);
-    if (t >= n_tokens) return;
+    const int t_base = static_cast<int>(blockIdx.y) * kQTile;
+    if (t_base >= n_tokens) return;  // the grid is ceil-divided, so this never fires
 
     const int tid = static_cast<int>(threadIdx.x);
     const int warp = tid >> 5;   // 0..15 = Q head offset within this KV group
     const int lane = tid & 31;   // 0..31 = 4 elements per lane (lane + 0/32/64/96)
     const int h = kvh * A::kQPerKV + warp;
-    const int cache_pos = pos + t + 1;  // token t sees [0, cache_pos): itself included
 
-    const float* qh = q + (size_t)t * (size_t)A::kQDim + (size_t)h * (size_t)A::kHeadDim;
-    const float q0 = qh[lane];
-    const float q1 = qh[lane + 32];
-    const float q2 = qh[lane + 64];
-    const float q3 = qh[lane + 96];
+    int rows = n_tokens - t_base;  // the block's query rows that exist (> 0 by the grid)
+    if (rows > kQTile) rows = kQTile;
+
+    float qv[kQTile][4];
+#pragma unroll
+    for (int r = 0; r < kQTile; ++r) {
+        if (r < rows) {
+            const float* qh =
+                q + (size_t)(t_base + r) * (size_t)A::kQDim + (size_t)h * (size_t)A::kHeadDim;
+            qv[r][0] = qh[lane];
+            qv[r][1] = qh[lane + 32];
+            qv[r][2] = qh[lane + 64];
+            qv[r][3] = qh[lane + 96];
+        }
+    }
 
     const size_t k_base = c3_attn_kv_plane_base(slot, layer, 0, kvh, A::kNLayers, A::kNKVHeads,
                                                 capacity, A::kHeadDim);
@@ -875,12 +885,22 @@ __global__ void c3_gpu_attn_prefill_kernel(const __nv_bfloat16* __restrict__ cac
                                                 capacity, A::kHeadDim);
 
     const float neg_inf = __int_as_float(0xff800000);
-    float m = neg_inf;
-    float l = 0.0f;
-    float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+    float m[kQTile], l[kQTile], acc[kQTile][4];
+#pragma unroll
+    for (int r = 0; r < kQTile; ++r) {
+        m[r] = neg_inf;
+        l[r] = 0.0f;
+        acc[r][0] = 0.0f;
+        acc[r][1] = 0.0f;
+        acc[r][2] = 0.0f;
+        acc[r][3] = 0.0f;
+    }
 
-    for (int tile_start = 0; tile_start < cache_pos; tile_start += kTile) {
-        const int tile_len = (tile_start + kTile <= cache_pos) ? kTile : (cache_pos - tile_start);
+    // The block's tiles cover the group's largest visible prefix (the last active row's);
+    // row r's own scoring stops at its causal cut pos + t_base + r + 1.
+    const int kv_end = pos + t_base + rows;
+    for (int tile_start = 0; tile_start < kv_end; tile_start += kTile) {
+        const int tile_len = (tile_start + kTile <= kv_end) ? kTile : (kv_end - tile_start);
         const int elems = tile_len * A::kHeadDim;
         for (int i = tid; i < elems; i += 512) {
             const int tk = i / A::kHeadDim;
@@ -891,33 +911,93 @@ __global__ void c3_gpu_attn_prefill_kernel(const __nv_bfloat16* __restrict__ cac
         }
         __syncthreads();
 
-        for (int tk = 0; tk < tile_len; ++tk) {
-            float prod = q0 * __bfloat162float(s_k[tk][lane]) +
-                         q1 * __bfloat162float(s_k[tk][lane + 32]) +
-                         q2 * __bfloat162float(s_k[tk][lane + 64]) +
-                         q3 * __bfloat162float(s_k[tk][lane + 96]);
 #pragma unroll
-            for (int off = 16; off > 0; off >>= 1) prod += __shfl_down_sync(0xffffffffu, prod, off);
-            const float s = __shfl_sync(0xffffffffu, prod, 0) * scale;
-            const float m_new = fmaxf(m, s);
-            const float corr = expf(m - m_new);
-            const float p = expf(s - m_new);
-            l = l * corr + p;
-            m = m_new;
-            a0 = a0 * corr + p * __bfloat162float(s_v[tk][lane]);
-            a1 = a1 * corr + p * __bfloat162float(s_v[tk][lane + 32]);
-            a2 = a2 * corr + p * __bfloat162float(s_v[tk][lane + 64]);
-            a3 = a3 * corr + p * __bfloat162float(s_v[tk][lane + 96]);
+        for (int r = 0; r < kQTile; ++r) {
+            if (r >= rows) continue;
+            const int row_end = pos + t_base + r + 1;  // row r sees kv < row_end
+            const int kv_stop =
+                (tile_start + tile_len <= row_end) ? tile_len : (row_end - tile_start);
+            if (kv_stop <= 0) continue;  // this whole tile is past row r's cut
+            float mr = m[r], lr = l[r];
+            float a0 = acc[r][0], a1 = acc[r][1], a2 = acc[r][2], a3 = acc[r][3];
+            for (int tk = 0; tk < kv_stop; ++tk) {
+                float prod = qv[r][0] * __bfloat162float(s_k[tk][lane]) +
+                             qv[r][1] * __bfloat162float(s_k[tk][lane + 32]) +
+                             qv[r][2] * __bfloat162float(s_k[tk][lane + 64]) +
+                             qv[r][3] * __bfloat162float(s_k[tk][lane + 96]);
+#pragma unroll
+                for (int off = 16; off > 0; off >>= 1)
+                    prod += __shfl_down_sync(0xffffffffu, prod, off);
+                const float s = __shfl_sync(0xffffffffu, prod, 0) * scale;
+                const float m_new = fmaxf(mr, s);
+                const float corr = expf(mr - m_new);
+                const float p = expf(s - m_new);
+                lr = lr * corr + p;
+                mr = m_new;
+                a0 = a0 * corr + p * __bfloat162float(s_v[tk][lane]);
+                a1 = a1 * corr + p * __bfloat162float(s_v[tk][lane + 32]);
+                a2 = a2 * corr + p * __bfloat162float(s_v[tk][lane + 64]);
+                a3 = a3 * corr + p * __bfloat162float(s_v[tk][lane + 96]);
+            }
+            m[r] = mr;
+            l[r] = lr;
+            acc[r][0] = a0;
+            acc[r][1] = a1;
+            acc[r][2] = a2;
+            acc[r][3] = a3;
         }
         __syncthreads();
     }
 
-    const float inv_l = 1.0f / l;
-    float* oh = out + (size_t)t * (size_t)A::kQDim + (size_t)h * (size_t)A::kHeadDim;
-    oh[lane] = a0 * inv_l;
-    oh[lane + 32] = a1 * inv_l;
-    oh[lane + 64] = a2 * inv_l;
-    oh[lane + 96] = a3 * inv_l;
+#pragma unroll
+    for (int r = 0; r < kQTile; ++r) {
+        if (r >= rows) continue;
+        const float inv_l = 1.0f / l[r];
+        float* oh = out + (size_t)(t_base + r) * (size_t)A::kQDim + (size_t)h * (size_t)A::kHeadDim;
+        oh[lane] = acc[r][0] * inv_l;
+        oh[lane + 32] = acc[r][1] * inv_l;
+        oh[lane + 64] = acc[r][2] * inv_l;
+        oh[lane + 96] = acc[r][3] * inv_l;
+    }
+}
+
+// The shipped query-tile height.  4 is the default (zero spill by register budget, a 4x KV
+// read cut); 8 ships only if its ptxas report is also spill-free AND it measures faster on
+// the card.  Both heights compile (both launch helpers below are live code, so both
+// instantiations exist and the register report covers both); a flip is this one constant.
+inline constexpr int kC3GpuAttnPrefillBr = 4;
+
+namespace {
+
+// One tile height's launch (the grid: one block per (KV head, kQTile-token query tile)).
+template <int kQTile>
+cudaError_t c3_gpu_launch_attn_prefill_br(const __nv_bfloat16* cache, const float* q, float* out,
+                                          int capacity, int pos, int slot, int layer, float scale,
+                                          int n_tokens, cudaStream_t stream) {
+    const dim3 grid((unsigned)C3AttnDims::kNKVHeads,
+                    (unsigned)((n_tokens + kQTile - 1) / kQTile));
+    c3_gpu_attn_prefill_tiled_kernel<kQTile>
+        <<<grid, dim3((unsigned)(C3AttnDims::kQPerKV * 32)), 0, stream>>>(
+            cache, q, out, capacity, pos, slot, layer, scale, n_tokens);
+    return cudaGetLastError();
+}
+
+}  // namespace
+
+// The chunked prefill's attention launcher (declared in the hpp: the parity test drives it
+// on a synthetic cache, the way the sampled decode's parity test drives its entry).
+cudaError_t c3_gpu_launch_attn_prefill(const __nv_bfloat16* cache, const float* q, float* out,
+                                       int capacity, int pos, int slot, int layer, float scale,
+                                       int n_tokens, cudaStream_t stream) {
+    if (cache == nullptr || q == nullptr || out == nullptr || capacity <= 0 || n_tokens <= 0)
+        return cudaErrorInvalidValue;
+    if (slot < 0 || layer < 0 || layer >= C3AttnDims::kNLayers) return cudaErrorInvalidValue;
+    if (pos < 0 || pos + n_tokens > capacity) return cudaErrorInvalidValue;
+    if (kC3GpuAttnPrefillBr == 8)
+        return c3_gpu_launch_attn_prefill_br<8>(cache, q, out, capacity, pos, slot, layer, scale,
+                                                n_tokens, stream);
+    return c3_gpu_launch_attn_prefill_br<4>(cache, q, out, capacity, pos, slot, layer, scale,
+                                            n_tokens, stream);
 }
 
 // FlashDecoding Split-K GQA decode attention (for cache_pos > 256):
