@@ -251,6 +251,23 @@ cudaError_t c3_gpu_launch_moe_gather_rows(const __nv_bfloat16* x, const int* per
     return cudaGetLastError();
 }
 
+// The prefill hybrid's FP32 variant: the same perm convention (row = perm[p] / top_k),
+// staging the light slots' x_norm rows for the CPU pool's D2H - the exact rows the
+// count==1 GPU GEMV path reads, so a CPU-run row stays in the GPU rows' parity class.
+cudaError_t c3_gpu_launch_moe_gather_rows_f32(const float* x, const int* perm, float* xg,
+                                              int cols, int top_k, int n_rows,
+                                              cudaStream_t stream) {
+    if (x == nullptr || perm == nullptr || xg == nullptr || cols <= 0 || top_k <= 0 ||
+        n_rows <= 0)
+        return cudaErrorInvalidValue;
+    const int block = 256;
+    int grid = (n_rows * cols + block - 1) / block;
+    if (grid > 1024) grid = 1024;
+    c3_gpu_moe_gather_rows_f32_kernel<<<dim3((unsigned)grid), dim3((unsigned)block), 0, stream>>>(
+        x, perm, xg, cols, top_k, n_rows);
+    return cudaGetLastError();
+}
+
 cudaError_t c3_gpu_launch_moe_combine_batch(const float* obuf, const float* shared_out,
                                             const float* w, const int* perm_inv, float* out,
                                             int d_model, int top_k, int n_tokens,
@@ -1251,6 +1268,20 @@ __global__ void c3_gpu_moe_gather_rows_kernel(const __nv_bfloat16* __restrict__ 
     }
 }
 
+// The prefill hybrid's FP32 gather (see its launcher above the BF16 one).
+__global__ void c3_gpu_moe_gather_rows_f32_kernel(const float* __restrict__ x,
+                                                  const int* __restrict__ perm,
+                                                  float* __restrict__ xg, int cols, int top_k,
+                                                  int n_rows) {
+    const int stride = gridDim.x * blockDim.x;
+    const long long total = (long long)n_rows * (long long)cols;
+    for (long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x; i < total; i += stride) {
+        const int p = (int)(i / cols);
+        const int c = (int)(i - (long long)p * cols);
+        xg[i] = x[(size_t)(perm[p] / top_k) * (size_t)cols + (size_t)c];
+    }
+}
+
 // The MoE block's combination over the whole chunk, the step kernel's accumulation order
 // per token (the routed rows weighted and summed left to right in selection order, then
 // the shared expert's output).  The routed rows live in the flat obuf in the perm's order;
@@ -1518,8 +1549,8 @@ cudaError_t C3GpuEngine::init(const C3GpuConfig& cfg, int resident_expert_slots,
     }
     pinned_bytes_ += sizeof(int) * (size_t)(E::kTopK + 1);
     // The chunk's pinned stage: the H2D token ids, then (per MoE block) the D2H'd routing
-    // ids and the two H2D'd permutation halves.
-    const size_t stage_chunk_ints = (size_t)max_chunk_ * (size_t)(1 + 3 * E::kTopK);
+    // ids, the two H2D'd permutation halves, and the prefill hybrid's light-perm tail.
+    const size_t stage_chunk_ints = (size_t)max_chunk_ * (size_t)(1 + 4 * E::kTopK);
     const cudaError_t chunk_stage_rc =
         cudaHostAlloc((void**)&h_stage_chunk_, stage_chunk_ints * sizeof(int), cudaHostAllocDefault);
     if (chunk_stage_rc != cudaSuccess) {
@@ -1587,6 +1618,62 @@ cudaError_t C3GpuEngine::init(const C3GpuConfig& cfg, int resident_expert_slots,
         cpu_pool_.start(cpu_miss_threads_);
     }
 
+    // The prefill-side hybrid's staging (the chunked prefill's low-count cold experts, one
+    // job per (token, expert) pair): the same pool as decode, so it only exists when the
+    // decode CPU-miss mode is active and the STRATA_CPU_PREFILL_MAX_TOKENS threshold is
+    // > 0.  cpu_prefill_rows_ is the staging's row bound min(max_chunk * top_k,
+    // n_experts * threshold) - exact, since a layer has at most one group per expert gid
+    // and a light group is at most threshold slots - so ~2.75 MB per buffer at the
+    // defaults, reused across layers, and a dormant engine still pays nothing.
+    cpu_prefill_max_tokens_ =
+        c3_parse_cpu_prefill_max_env(std::getenv("STRATA_CPU_PREFILL_MAX_TOKENS"));
+    if (cpu_miss_active_ && cpu_prefill_max_tokens_ > 0) {
+        size_t rows = (size_t)max_chunk_ * (size_t)E::kTopK;
+        const size_t expert_bound = (size_t)E::kNExperts * (size_t)cpu_prefill_max_tokens_;
+        if (expert_bound < rows) rows = expert_bound;
+        cpu_prefill_rows_ = (int)rows;
+        const size_t row_bytes = d_model * sizeof(float);
+        const cudaError_t pxn_rc = cudaHostAlloc((void**)&h_cpu_prefill_xn_, rows * row_bytes,
+                                                 cudaHostAllocDefault);
+        if (pxn_rc != cudaSuccess) {
+            err = std::string("c3 gpu engine: pinning the prefill cpu-miss x stage failed: ") +
+                  cudaGetErrorString(pxn_rc);
+            destroy();
+            return pxn_rc;
+        }
+        pinned_bytes_ += rows * row_bytes;
+        const cudaError_t pout_rc = cudaHostAlloc((void**)&h_cpu_prefill_out_, rows * row_bytes,
+                                                  cudaHostAllocDefault);
+        if (pout_rc != cudaSuccess) {
+            err = std::string("c3 gpu engine: pinning the prefill cpu-miss out stage failed: ") +
+                  cudaGetErrorString(pout_rc);
+            destroy();
+            return pout_rc;
+        }
+        pinned_bytes_ += rows * row_bytes;
+        const cudaError_t xg_rc = alloc_dev_((void**)&d_moe_xg_cpu_, rows * row_bytes);
+        if (xg_rc != cudaSuccess) {
+            err = std::string("c3 gpu engine: allocating the prefill cpu-miss gather stage failed: ") +
+                  cudaGetErrorString(xg_rc);
+            destroy();
+            return xg_rc;
+        }
+        const cudaError_t lp_rc = alloc_dev_((void**)&d_moe_light_perm_, rows * sizeof(int));
+        if (lp_rc != cudaSuccess) {
+            err = std::string("c3 gpu engine: allocating the prefill light-perm stage failed: ") +
+                  cudaGetErrorString(lp_rc);
+            destroy();
+            return lp_rc;
+        }
+        const cudaError_t ev_rc = cudaEventCreate(&ev_cpu_xn_);
+        if (ev_rc != cudaSuccess) {
+            err = std::string("c3 gpu engine: creating the prefill cpu-miss event failed: ") +
+                  cudaGetErrorString(ev_rc);
+            destroy();
+            return ev_rc;
+        }
+    }
+
     // A fresh slot's Mamba-2 states are all zeros (the KV planes are not zeroed:
     // attention reads only the written prefix).  Setup runs on the caller's stream.
     C3_GPU_CUDA_CHECK(cudaMemsetAsync(
@@ -1639,6 +1726,10 @@ void C3GpuEngine::destroy() {
             ev_comp_done_[i] = nullptr;
         }
     }
+    if (ev_cpu_xn_ != nullptr) {
+        cudaEventDestroy(ev_cpu_xn_);
+        ev_cpu_xn_ = nullptr;
+    }
     if (blas_.handle != nullptr) {
         cublasDestroy(blas_.handle);
         blas_.handle = nullptr;
@@ -1661,7 +1752,8 @@ void C3GpuEngine::destroy() {
                         (void*)d_moe_xg_chunk_, (void*)d_moe_perm_chunk_,
                         (void*)d_moe_perm_inv_chunk_, (void*)d_moe_shared_chunk_,
                         (void*)d_prefill_scratch_[0], (void*)d_prefill_scratch_[1],
-                        (void*)d_moe_dequant_up_, (void*)d_moe_dequant_down_};
+                        (void*)d_moe_dequant_up_, (void*)d_moe_dequant_down_,
+                        (void*)d_moe_xg_cpu_, (void*)d_moe_light_perm_};
     for (void* p : dev_ptrs)
         if (p != nullptr) cudaFree(p);
     d_x_ = nullptr;
@@ -1721,6 +1813,8 @@ void C3GpuEngine::destroy() {
     d_prefill_scratch_[1] = nullptr;
     d_moe_dequant_up_ = nullptr;
     d_moe_dequant_down_ = nullptr;
+    d_moe_xg_cpu_ = nullptr;
+    d_moe_light_perm_ = nullptr;
     if (h_stage_ != nullptr) {
         cudaFreeHost(h_stage_);
         h_stage_ = nullptr;
@@ -1745,6 +1839,14 @@ void C3GpuEngine::destroy() {
         cudaFreeHost(h_cpu_moe_out_);
         h_cpu_moe_out_ = nullptr;
     }
+    if (h_cpu_prefill_xn_ != nullptr) {
+        cudaFreeHost(h_cpu_prefill_xn_);
+        h_cpu_prefill_xn_ = nullptr;
+    }
+    if (h_cpu_prefill_out_ != nullptr) {
+        cudaFreeHost(h_cpu_prefill_out_);
+        h_cpu_prefill_out_ = nullptr;
+    }
     vram_bytes_ = 0;
     pinned_bytes_ = 0;
     n_blocks_ = 0;
@@ -1764,6 +1866,8 @@ void C3GpuEngine::destroy() {
     miss_count_.clear();
     cpu_miss_active_ = false;
     cpu_miss_threads_ = 0;
+    cpu_prefill_max_tokens_ = 0;
+    cpu_prefill_rows_ = 0;
     inited_ = false;
 }
 
@@ -2340,6 +2444,7 @@ cudaError_t C3GpuEngine::prefill_chunk(int slot, const int* tokens, int n_tokens
     int* h_ids = h_toks + mc;                              // the D2H'd top-k ids [C][top_k]
     int* h_perm = h_ids + mc * (size_t)E::kTopK;           // perm[p] = t*top_k + k
     int* h_perm_inv = h_perm + mc * (size_t)E::kTopK;      // perm_inv[t*top_k + k] = p
+    int* h_light_perm = h_perm_inv + mc * (size_t)E::kTopK;  // the light slots' compacted perm
     std::memcpy(h_toks, tokens, sizeof(int) * (size_t)C);
     C3_GPU_CUDA_CHECK(cudaMemcpyAsync(d_tok_chunk_, h_toks, sizeof(int) * (size_t)C,
                                       cudaMemcpyHostToDevice, stream));
@@ -2353,6 +2458,9 @@ cudaError_t C3GpuEngine::prefill_chunk(int slot, const int* tokens, int n_tokens
     std::vector<int> group_start; // group -> its perm range's start (n_groups + 1 entries)
     std::vector<int> group_cursor;
     std::unordered_map<int, int> gid_to_group;
+    std::vector<int> light_perm;          // the light slots' flat (t*top_k + k) ids, perm order
+    std::vector<int> light_row;           // each light slot's obuf perm row
+    std::vector<C3CpuExpertJob> jobs_scratch;  // the prefill hybrid's per-layer dispatch
     group_of.reserve((size_t)C * (size_t)E::kTopK);
     gid_to_group.reserve((size_t)E::kNExperts);
 
@@ -2546,6 +2654,67 @@ cudaError_t C3GpuEngine::prefill_chunk(int slot, const int* tokens, int n_tokens
                 }
             }
 
+            // The prefill-side hybrid: split the cold groups by token count.  A light
+            // group (1..cpu_prefill_max_tokens_ tokens) runs on the CPU pool against the
+            // pinned store while the GPU streams and computes the heavy ones; a light
+            // group never touches the LRU (no eviction, no admission, no promote
+            // counters) - which experts sit where stays the all-GPU path's decision.
+            const bool cpu_prefill = cpu_miss_active_ && cpu_prefill_max_tokens_ > 0;
+            std::vector<int> heavy_groups;
+            std::vector<int> light_groups;
+            heavy_groups.reserve(cold_groups.size());
+            size_t light_slots = 0;
+            for (const int g : cold_groups) {
+                if (cpu_prefill && group_count[(size_t)g] <= cpu_prefill_max_tokens_) {
+                    light_groups.push_back(g);
+                    light_slots += (size_t)group_count[(size_t)g];
+                } else {
+                    heavy_groups.push_back(g);
+                }
+            }
+            if (light_slots > (size_t)cpu_prefill_rows_) {
+                // Unreachable at the init bound (at most one group per expert gid, at
+                // most `threshold` slots each); degrade to all-streaming rather than
+                // overrun the staging.
+                heavy_groups = cold_groups;
+                light_groups.clear();
+                light_slots = 0;
+            }
+            for (const int g : light_groups) {
+                ++perf_.expert_misses;
+                perf_.cpu_expert_runs += group_count[(size_t)g];
+            }
+            // The light slots' x_norm rows: one tiny gather + one D2H per layer (the same
+            // FP32 rows the count==1 GPU GEMV path reads), with the completion event
+            // recorded between the D2H and the GPU work below - the host's later
+            // cudaEventSynchronize waits only for this copy while the GPU keeps running.
+            if (!light_groups.empty()) {
+                light_perm.clear();
+                light_row.clear();
+                light_perm.reserve(light_slots);
+                light_row.reserve(light_slots);
+                for (const int g : light_groups) {
+                    const int g0 = group_start[(size_t)g];
+                    for (int p = g0; p < g0 + group_count[(size_t)g]; ++p) {
+                        light_perm.push_back(h_perm[p]);
+                        light_row.push_back(p);
+                    }
+                }
+                const int n_light = (int)light_perm.size();
+                std::memcpy(h_light_perm, light_perm.data(), sizeof(int) * (size_t)n_light);
+                C3_GPU_CUDA_CHECK(cudaMemcpyAsync(d_moe_light_perm_, h_light_perm,
+                                                  sizeof(int) * (size_t)n_light,
+                                                  cudaMemcpyHostToDevice, stream));
+                C3_GPU_CUDA_CHECK(c3_gpu_launch_moe_gather_rows_f32(
+                    d_x_norm_chunk_, d_moe_light_perm_, d_moe_xg_cpu_, d_model, E::kTopK,
+                    n_light, stream));
+                C3_GPU_CUDA_CHECK(cudaMemcpyAsync(
+                    h_cpu_prefill_xn_, d_moe_xg_cpu_,
+                    (size_t)n_light * (size_t)d_model * sizeof(float),
+                    cudaMemcpyDeviceToHost, stream));
+                C3_GPU_CUDA_CHECK(cudaEventRecord(ev_cpu_xn_, stream));
+            }
+
             auto run_expert_group = [&](const uint8_t* weight_base, int g0, int n_g,
                                         cudaEvent_t src_free_ev) -> cudaError_t {
                 if (cfg_.expert_dtype == C3GpuExpertDtype::Q4G32) {
@@ -2614,11 +2783,11 @@ cudaError_t C3GpuEngine::prefill_chunk(int slot, const int* tokens, int n_tokens
                 return cudaSuccess;
             };
 
-            // Kick off async H2D prefetch of the first up to 2 cold experts right away so PCIe
-            // runs in parallel with all resident experts below.
-            const size_t n_cold = cold_groups.size();
+            // Kick off async H2D prefetch of the first up to 2 heavy cold experts right away
+            // so PCIe runs in parallel with all resident experts below.
+            const size_t n_cold = heavy_groups.size();
             for (size_t k = 0; k < n_cold && k < 2; ++k) {
-                const int gid = group_gid[(size_t)cold_groups[k]];
+                const int gid = group_gid[(size_t)heavy_groups[k]];
                 ++perf_.expert_misses;
                 perf_.h2d_bytes += expert_bytes_;
                 C3_GPU_CUDA_CHECK(cudaMemcpyAsync(
@@ -2647,16 +2816,17 @@ cudaError_t C3GpuEngine::prefill_chunk(int slot, const int* tokens, int n_tokens
                 C3_GPU_CUDA_CHECK(run_expert_group(slot_base, g0, n_g, nullptr));
             }
 
-            // 2. Cold misses via ping-pong double-buffered scratch (zero pool eviction).
+            // 2. Heavy cold misses via ping-pong double-buffered scratch (zero pool
+            //    eviction) - the light ones the CPU pool took never reach this loop.
             for (size_t m = 0; m < n_cold; ++m) {
                 const size_t buf = m & 1u;
-                const int g = cold_groups[m];
+                const int g = heavy_groups[m];
                 const int g0 = group_start[(size_t)g];
                 const int n_g = group_count[(size_t)g];
                 C3_GPU_CUDA_CHECK(cudaStreamWaitEvent(stream, ev_copy_done_[buf], 0));
                 C3_GPU_CUDA_CHECK(run_expert_group(d_prefill_scratch_[buf], g0, n_g, ev_comp_done_[buf]));
                 if (m + 2 < n_cold) {
-                    const int next_gid = group_gid[(size_t)cold_groups[m + 2]];
+                    const int next_gid = group_gid[(size_t)heavy_groups[m + 2]];
                     ++perf_.expert_misses;
                     perf_.h2d_bytes += expert_bytes_;
                     C3_GPU_CUDA_CHECK(cudaStreamWaitEvent(h2d_stream_, ev_comp_done_[buf], 0));
@@ -2677,6 +2847,37 @@ cudaError_t C3GpuEngine::prefill_chunk(int slot, const int* tokens, int n_tokens
             C3_GPU_CUDA_CHECK(c3_gpu_cublas_rc(blas_.gemm_bf16(
                 eb.shared_down, d_moe_h_bf16_chunk_, d_moe_shared_chunk_, d_model,
                 E::kSharedIntermediate, C, stream)));
+            // The light slots' rows land last: the staged x rows are ready (ev_cpu_xn_ -
+            // the host sync below waits only for the tiny D2H while the GPU has been
+            // running everything enqueued above), so the pool crunches them against the
+            // pinned store now, wait() joins it, and one 10.75 kB pinned -> obuf copy per
+            // slot feeds its combine row.  Nothing else writes those perm rows this
+            // block, so the combine sees the whole chunk's rows exactly as the all-GPU
+            // path built them.
+            if (!light_groups.empty()) {
+                C3_GPU_CUDA_CHECK(cudaEventSynchronize(ev_cpu_xn_));
+                jobs_scratch.clear();
+                jobs_scratch.reserve(light_perm.size());
+                for (size_t c = 0; c < light_perm.size(); ++c) {
+                    const int slot_tk = light_perm[(size_t)c];
+                    const int gid = expert_gid(e_i - 1, h_ids[(size_t)slot_tk]);
+                    C3CpuExpertJob job;
+                    job.expert = h_expert_store_ + (size_t)gid * expert_bytes_;
+                    job.out = h_cpu_prefill_out_ + (size_t)c * (size_t)d_model;
+                    job.x = h_cpu_prefill_xn_ + (size_t)c * (size_t)d_model;
+                    jobs_scratch.push_back(job);
+                }
+                cpu_pool_.start_async(jobs_scratch.data(), (int)jobs_scratch.size(),
+                                      h_cpu_prefill_xn_, d_model, E::kMoeIntermediate,
+                                      quant::c3_q4g32_row_bytes(d_model));
+                cpu_pool_.wait();
+                for (size_t c = 0; c < light_perm.size(); ++c) {
+                    C3_GPU_CUDA_CHECK(cudaMemcpyAsync(
+                        d_moe_obuf_chunk_ + (size_t)light_row[(size_t)c] * (size_t)d_model,
+                        h_cpu_prefill_out_ + (size_t)c * (size_t)d_model,
+                        (size_t)d_model * sizeof(float), cudaMemcpyHostToDevice, stream));
+                }
+            }
             C3_GPU_CUDA_CHECK(c3_gpu_launch_moe_combine_batch(
                 d_moe_obuf_chunk_, d_moe_shared_chunk_, d_expert_weights_chunk_,
                 d_moe_perm_inv_chunk_, d_m_out_chunk_, d_model, E::kTopK, C, stream));

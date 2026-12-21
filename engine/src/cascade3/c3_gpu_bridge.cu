@@ -96,6 +96,10 @@ int c3_gpu_bridge_cpu_miss_threads(C3GpuBridge engine) {
     return engine == nullptr ? 0 : impl(engine).cpu_miss_threads();
 }
 
+int c3_gpu_bridge_cpu_prefill_max_tokens(C3GpuBridge engine) {
+    return engine == nullptr ? 0 : impl(engine).cpu_prefill_max_tokens();
+}
+
 C3GpuPerfStats c3_gpu_bridge_perf_stats(C3GpuBridge engine) {
     return engine == nullptr ? C3GpuPerfStats{} : impl(engine).perf_stats();
 }

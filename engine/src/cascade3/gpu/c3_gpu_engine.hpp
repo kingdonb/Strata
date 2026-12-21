@@ -364,6 +364,29 @@ inline bool c3_cpu_miss_active(const C3CpuExpertsEnv& env, int resident_slots, i
 // 5.35 MiB PCIe copy, a shifted hot set still lands in VRAM.
 inline constexpr int kC3CpuMissPromoteThreshold = 4;
 
+// The prefill-side hybrid's knob (STRATA_CPU_PREFILL_MAX_TOKENS): a cold group whose token
+// count is at or under this threshold runs on the CPU pool instead of streaming 5.35 MiB
+// over PCIe to execute a 1-3 token matmul; heavier cold groups keep the streaming path.
+// Unset/empty -> 2 (the default), "0" -> 0 (the prefill path dormant, exact pre-hybrid
+// parity), 1..8 -> the value; negative, over 8, or non-numeric -> 2.  The 8 ceiling keeps
+// the staging bound (n_experts * T rows) sane - the knob is meant to catch 1-3 token
+// experts, not to move the whole prefill onto the CPU.
+inline constexpr int kC3CpuPrefillMaxTokensDefault = 2;
+inline constexpr int kC3CpuPrefillMaxTokensCap = 8;
+
+inline int c3_parse_cpu_prefill_max_env(const char* env) noexcept {
+    if (env == nullptr) return kC3CpuPrefillMaxTokensDefault;
+    while (*env && std::isspace((unsigned char)*env)) ++env;
+    if (*env == '\0') return kC3CpuPrefillMaxTokensDefault;
+    char* end = nullptr;
+    const long val = std::strtol(env, &end, 10);
+    if (end == env) return kC3CpuPrefillMaxTokensDefault;  // not a number
+    while (*end && std::isspace((unsigned char)*end)) ++end;
+    if (*end != '\0') return kC3CpuPrefillMaxTokensDefault;  // trailing garbage
+    if (val < 0 || val > kC3CpuPrefillMaxTokensCap) return kC3CpuPrefillMaxTokensDefault;
+    return (int)val;
+}
+
 #if defined(__CUDACC__)
 
 // Error check: an erroring cuda call returns its code from the enclosing function.
@@ -589,6 +612,10 @@ __global__ void c3_gpu_moe_gather_rows_kernel(const __nv_bfloat16* __restrict__ 
                                               const int* __restrict__ perm,
                                               __nv_bfloat16* __restrict__ xg, int cols, int top_k,
                                               int n_rows);
+__global__ void c3_gpu_moe_gather_rows_f32_kernel(const float* __restrict__ x,
+                                                  const int* __restrict__ perm,
+                                                  float* __restrict__ xg, int cols, int top_k,
+                                                  int n_rows);
 __global__ void c3_gpu_moe_combine_batch_kernel(const float* __restrict__ obuf,
                                                 const float* __restrict__ shared_out,
                                                 const float* __restrict__ w,
@@ -793,6 +820,10 @@ public:
     bool cpu_miss_active() const { return cpu_miss_active_; }
     int cpu_miss_threads() const { return cpu_miss_threads_; }
 
+    // The prefill-side hybrid's threshold (0 = the prefill path dormant); the startup log
+    // reads it beside the decode cpu-miss state.
+    int cpu_prefill_max_tokens() const { return cpu_prefill_max_tokens_; }
+
 private:
     static int kExpertsPerBlock() { return C3MoeDims::kNExperts; }
 
@@ -836,6 +867,20 @@ private:
     std::vector<uint16_t> miss_count_;  // [total_experts_], the promote threshold's consecutive-miss counters
     bool cpu_miss_active_ = false;
     int cpu_miss_threads_ = 0;
+
+    // The prefill-side hybrid (the same pool, the chunked prefill's low-count cold
+    // experts): dormant unless cpu_miss_active_ and the STRATA_CPU_PREFILL_MAX_TOKENS
+    // threshold is > 0 at init.  cpu_prefill_rows_ is the staging's row bound
+    // min(max_chunk * top_k, n_experts * threshold) - exact, since a layer has at most one
+    // group per expert gid and a light group is at most threshold slots - so ~2.75 MB per
+    // buffer at the defaults, init-allocated only when active, reused across layers.
+    int cpu_prefill_max_tokens_ = 0;  // 0: the prefill path dormant
+    int cpu_prefill_rows_ = 0;        // the staging's row bound (0 when dormant)
+    float* h_cpu_prefill_xn_ = nullptr;   // pinned [rows * d_model], the staged x_norm rows
+    float* h_cpu_prefill_out_ = nullptr;  // pinned [rows * d_model], the pool's per-slot outputs
+    float* d_moe_xg_cpu_ = nullptr;       // device [rows * d_model], the light gather's dst
+    int* d_moe_light_perm_ = nullptr;     // device [rows], the light slots' perm rows
+    cudaEvent_t ev_cpu_xn_ = nullptr;     // the staged rows' D2H-completion event
 
     int n_blocks_ = 0;
     int n_mamba_ = 0;
