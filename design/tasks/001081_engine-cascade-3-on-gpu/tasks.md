@@ -2,7 +2,7 @@
 
 ## Host sampler refactor
 
-- [ ] `gpu/c3_gpu_sampling.hpp`: extract `c3_gpu_sample_token_u(logits, n, p, double u, prob, order)` (the existing body with the draw removed); `c3_gpu_sample_token` keeps its greedy early-return BEFORE the draw, then draws once and calls the core. No behavior change for CPU/GPU callers.
+- [~] `gpu/c3_gpu_sampling.hpp`: extract `c3_gpu_sample_token_u(logits, n, p, double u, prob, order)` (the existing body with the draw removed); `c3_gpu_sample_token` keeps its greedy early-return BEFORE the draw, then draws once and calls the core. No behavior change for CPU/GPU callers.
 - [ ] `gpu/c3_gpu_sampling_test.cpp`: add wrapper/core equivalence (same seed → same token and same post-state), one-draw-per-sampled-step RNG progression, greedy consumes no draw, and the core never touches the RNG.
 
 ## GPU engine (`gpu/c3_gpu_engine.{hpp,cu}`)
