@@ -2,7 +2,7 @@
 
 ## Shared decision logic
 
-- [ ] Create `engine/src/cascade3/c3_prefix_cache.hpp` (header-only, beside `c3_config.hpp`):
+- [~] Create `engine/src/cascade3/c3_prefix_cache.hpp` (header-only, beside `c3_config.hpp`):
   `C3PrefixCheckpoint {bool valid; std::vector<int> tokens; int kv_pos;}`, `c3_prefix_lcp(a, b)`,
   `c3_prefix_cache_hit(ckpt, prompt, &reuse_len)` implementing the exact-prefix rule
   (`valid && prompt.size() > tokens.size() && lcp == tokens.size()`), and
