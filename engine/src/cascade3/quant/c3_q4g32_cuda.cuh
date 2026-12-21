@@ -48,6 +48,7 @@
 
 #include "c3_q4g32.hpp"
 
+#include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
@@ -103,6 +104,16 @@ cudaError_t c3_q4g32_cuda_gemv(const uint8_t* __restrict__ d_packed, const float
 // pointer or a negative n. No sync: the caller reads the results through its own stream
 // ordering.
 cudaError_t c3_q4g32_cuda_relu2(float* __restrict__ d_x, int n, cudaStream_t stream);
+
+// Dequantize a Q4G32 weight matrix [n_rows x cols] into BF16 row-major [n_rows x cols], on
+// stream, so batched prefill can run cuBLAS BF16 Tensor Core GEMM over all tokens routed to
+// one expert instead of looping per-token GEMV.
+__global__ void c3_q4g32_dequant_bf16_kernel(const uint8_t* __restrict__ packed,
+                                             __nv_bfloat16* __restrict__ out, int cols,
+                                             int n_rows);
+cudaError_t c3_q4g32_cuda_dequant_bf16(const uint8_t* __restrict__ d_packed,
+                                       __nv_bfloat16* __restrict__ d_out, int cols, int n_rows,
+                                       cudaStream_t stream);
 
 #ifdef C3_Q4G32_CUDA_IMPLEMENTATION
 
@@ -182,6 +193,47 @@ cudaError_t c3_q4g32_cuda_relu2(float* __restrict__ d_x, int n, cudaStream_t str
     int grid = (n + block - 1) / block;
     if (grid > 4096) grid = 4096;  // grid-stride: the tail elements loop
     c3_q4g32_cuda_relu2_kernel<<<dim3((unsigned)grid), dim3((unsigned)block), 0, stream>>>(d_x, n);
+    return cudaGetLastError();
+}
+
+__global__ void c3_q4g32_dequant_bf16_kernel(const uint8_t* __restrict__ packed,
+                                             __nv_bfloat16* __restrict__ out, int cols,
+                                             int n_rows) {
+    const int lane = static_cast<int>(threadIdx.x & 31u);
+    const int warps_per_block = static_cast<int>(blockDim.x >> 5);
+    const int row = static_cast<int>(blockIdx.x) * warps_per_block +
+                    static_cast<int>(threadIdx.x >> 5);
+    if (row >= n_rows) return;
+    const int gmax = cols / kC3Q4GroupSize;
+    const uint8_t* prow = packed + static_cast<size_t>(row) *
+                                       (static_cast<size_t>(gmax) * kC3Q4GroupBytes);
+    __nv_bfloat16* orow = out + static_cast<size_t>(row) * static_cast<size_t>(cols);
+    for (int g = 0; g < gmax; ++g) {
+        const uint8_t* grp = prow + static_cast<size_t>(g) * kC3Q4GroupBytes;
+        float s = 0.0f;
+        if (lane == 0) {
+            const unsigned sb = static_cast<unsigned>(__ldg(grp)) |
+                                (static_cast<unsigned>(__ldg(grp + 1)) << 8);
+            s = __half2float(__ushort_as_half(static_cast<unsigned short>(sb)));
+        }
+        s = __shfl_sync(0xFFFFFFFFu, s, 0);
+        const unsigned byte = __ldg(grp + 2 + (lane >> 1));
+        const unsigned nib = (byte >> ((lane & 1u) << 2)) & 0xFu;
+        const int q = c3_q4g32_nibble_q(nib);
+        orow[static_cast<size_t>(g) * kC3Q4GroupSize + static_cast<size_t>(lane)] =
+            __float2bfloat16(static_cast<float>(q) * s);
+    }
+}
+
+cudaError_t c3_q4g32_cuda_dequant_bf16(const uint8_t* __restrict__ d_packed,
+                                       __nv_bfloat16* __restrict__ d_out, int cols, int n_rows,
+                                       cudaStream_t stream) {
+    if (d_packed == nullptr || d_out == nullptr) return cudaErrorInvalidValue;
+    if (n_rows <= 0 || !c3_q4g32_cols_ok(cols)) return cudaErrorInvalidValue;
+    const int block = 128;  // 4 warps = 4 rows per block
+    const unsigned grid = static_cast<unsigned>((n_rows + (block / 32) - 1) / (block / 32));
+    c3_q4g32_dequant_bf16_kernel<<<dim3(grid), dim3(static_cast<unsigned>(block)), 0, stream>>>(
+        d_packed, d_out, cols, n_rows);
     return cudaGetLastError();
 }
 

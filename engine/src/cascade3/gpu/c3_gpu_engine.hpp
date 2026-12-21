@@ -360,7 +360,7 @@ inline constexpr int kC3GpuMaxArgmaxBlocks = 512;
 // asks for its own chunk size (the serve loop's default is 128) and the engine clamps it
 // to this - the scratch is allocated once in init for exactly this many tokens, so a
 // larger ask has nowhere to land.
-inline constexpr int kC3GpuPrefillMaxTokens = 256;
+inline constexpr int kC3GpuPrefillMaxTokens = 512;
 
 // One chunk token's share of the device scratch, the exact sum of the per-token buffer
 // sizes in init's chunk allocation:
@@ -378,7 +378,7 @@ inline constexpr size_t kC3GpuPrefillPerTokenScratch = 338788;
 // 96 MiB / 338,788 B = 297, so the cap above is what binds (the allocation is
 // kC3GpuPrefillMaxTokens * kC3GpuPrefillPerTokenScratch = 86.7 MiB; c3_main.cpp's
 // kGpuScratchBytes reserves for it beside the step scratch and the cuBLAS workspace).
-inline constexpr size_t kC3GpuPrefillScratchBudget = (size_t)96 << 20;
+inline constexpr size_t kC3GpuPrefillScratchBudget = (size_t)192 << 20;
 
 // ---- the kernels this engine adds (definitions in c3_gpu_engine.cu) ----
 
@@ -721,6 +721,15 @@ private:
     float* d_moe_shared_chunk_ = nullptr;                // [max_chunk_ * d_model]
     int* h_stage_chunk_ = nullptr;  // pinned [max_chunk_ * (1 + 3 * top_k)]: tokens, ids, perm, perm_inv
     float* h_logits_ = nullptr;          // pinned [kC3GpuVocab], the sampled path's readback
+
+    // Double-buffered cold-expert prefill scratch (scan-resistant: prefill misses never evict
+    // the resident expert pool) + reusable BF16 dequant buffer for Tensor Core Q4G32 GEMM.
+    uint8_t* d_prefill_scratch_[2] = {nullptr, nullptr};
+    __nv_bfloat16* d_moe_dequant_up_ = nullptr;    // [kMoeIntermediate * d_model]
+    __nv_bfloat16* d_moe_dequant_down_ = nullptr;  // [d_model * kMoeIntermediate]
+    cudaStream_t h2d_stream_ = nullptr;
+    cudaEvent_t ev_copy_done_[2] = {nullptr, nullptr};
+    cudaEvent_t ev_comp_done_[2] = {nullptr, nullptr};
 };
 
 #endif  // __CUDACC__

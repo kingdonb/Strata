@@ -318,7 +318,7 @@ Args parse_args(int argc, char** argv) {
             usage();
             std::exit(0);
         } else if (name == "--version") {
-            std::printf("strata-cascade3 0.1.88\n");
+            std::printf("strata-cascade3 0.1.88.1\n");
             std::exit(0);
         } else if (name == "--model-dir") {
             a.model_dir = value(name);
@@ -1484,13 +1484,12 @@ constexpr uint64_t kGpuVramReserveBytes = static_cast<uint64_t>(512) << 20;  // 
 // The step scratch, the chunked prefill's scratch (the engine allocates its 256-token
 // chunk scratch up front, 86.7 MiB at this arch's widths) and the cuBLAS workspace.
 constexpr uint64_t kGpuScratchBytes =
-    static_cast<uint64_t>(112) << 20;
+    static_cast<uint64_t>(240) << 20;
 constexpr size_t kGpuStageBytes = static_cast<size_t>(16) << 20;  // the pinned H2D stage
 
 // The serve loop's prefill chunk size, in prompt tokens (the engine clamps every ask to
-// its own cap; 128 keeps the chunk scratch and the per-chunk readbacks comfortably sized
-// on a 16 GB card).
-constexpr int kC3ServePrefillChunk = 128;
+// its own cap; 512 amortizes off-card expert PCIe transfers 4x over 128 on a 16 GB card).
+constexpr int kC3ServePrefillChunk = 512;
 
 // The plan line's one unit is GiB; the pool and the per-expert numbers read better in MiB.
 std::string mib(uint64_t bytes) {
@@ -3182,7 +3181,7 @@ int run_serve_gpu(const Args& a, const C3Config& cfg) {
              "from the copied logits row (top-k/top-p/seed included)");
 
     c3serve::C3SessionOptions opts;
-    opts.engine_name = "0.1.88";
+    opts.engine_name = "0.1.88.1";
     opts.arch = "nemotron_h_moe";
     opts.backend = "cuda";  // what computes
     opts.max_ctx = engine.kv_capacity();
@@ -3324,7 +3323,7 @@ int run_serve_cpu(const Args& a, const C3Config& cfg, const std::string& gpu_fie
     }
 
     c3serve::C3SessionOptions opts;
-    opts.engine_name = "0.1.88";
+    opts.engine_name = "0.1.88.1";
     opts.arch = "nemotron_h_moe";
     opts.backend = "cpu";  // what computes; the [c3] gpu: lines above say what the GPU does
     opts.max_ctx = static_cast<int>(a.ctx);
