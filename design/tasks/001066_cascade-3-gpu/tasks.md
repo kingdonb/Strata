@@ -2,7 +2,7 @@
 
 ## C++ — shared host sampler
 
-- [ ] Add `engine/src/cascade3/gpu/c3_gpu_sampling.hpp`: `C3SampleParams`, `c3_gpu_sample_token()`, `c3_gpu_splitmix_seed()`, `c3_gpu_splitmix64()`, `c3_gpu_draw01()` — move the `CpuEngine::sample` body verbatim (include `../runtime/c3_forward.hpp` for `c3_argmax`; plain params, no serve/ dependency).
+- [~] Add `engine/src/cascade3/gpu/c3_gpu_sampling.hpp`: `C3SampleParams`, `c3_gpu_sample_token()`, `c3_gpu_splitmix_seed()`, `c3_gpu_splitmix64()`, `c3_gpu_draw01()` — move the `CpuEngine::sample` body verbatim (include `../runtime/c3_forward.hpp` for `c3_argmax`; plain params, no serve/ dependency).
 - [ ] Add `engine/src/cascade3/gpu/c3_gpu_sampling_test.cpp`: greedy → argmax; same seed → same token sequence / different seed → different; `top_k=1, temperature>0` == greedy per step; top_p cutoff on a two-peak synthetic row; full-vocab path; RNG replay across steps.
 - [ ] Register `c3_gpu_sampling_test` in `engine/src/cascade3/CMakeLists.txt` (parent level, next to `c3_config_test`/`c3_e2e_test`, so it runs in the CPU-only and CUDA builds).
 
