@@ -34,6 +34,10 @@ endif()
 option(STRATA_CASCADE3_MAIN "build the strata-cascade3 engine binary (c3_main.cpp)" ON)
 option(STRATA_CASCADE3_CUDA "link the GPU side into strata-cascade3: the gpu/ engine library (c3_gpu_engine) and, in its absence, the mamba2/attn/moe CUDA kernels; needs a CUDAToolkit (configure fails without one)" OFF)
 
+# The CPU MoE pool's test below parks real threads; Threads::Threads is the portable way
+# to get -pthread / the thread library (the same find_package the SYCL engine's pool uses).
+find_package(Threads REQUIRED)
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -62,6 +66,20 @@ target_include_directories(c3_gpu_sampling_test PRIVATE ${CMAKE_CURRENT_SOURCE_D
 target_compile_options(c3_gpu_sampling_test PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
     $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+
+# The concurrent CPU-miss MoE pool's test (gpu/c3_cpu_moe_pool.hpp + the quant/ AVX2
+# Q4G32 GEMV it dispatches): no GPU, no toolkit, no downloads - registered here, not in
+# gpu/ (which only folds in under STRATA_CASCADE3_CUDA), so the plain CPU-only build runs
+# it beside the other ctest targets.  The AVX2 body is runtime-dispatched with a scalar
+# fallback, so the same binary and the same test cover x86_64 and Apple Silicon ARM64;
+# no architecture flag is added to any target.  The TIMEOUT keeps a regression from
+# hanging the suite (the pool's shutdown path joins every worker).
+add_executable(c3_cpu_moe_pool_test gpu/c3_cpu_moe_pool_test.cpp)
+target_include_directories(c3_cpu_moe_pool_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(c3_cpu_moe_pool_test PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
+    $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+target_link_libraries(c3_cpu_moe_pool_test PRIVATE Threads::Threads)
 
 # The six merged subdirs, in merge order.  No target name collides: each subdir's test target is unique
 # (c3_mamba2_ref_test, c3_attn_ref_test, c3_moe_ref_test, c3_weights_spec_test, c3_memory_plan_test,
@@ -145,6 +163,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR OR STRATA_BUILD_TESTS)
   enable_testing()
   add_test(NAME c3_config_test COMMAND c3_config_test)
   add_test(NAME c3_gpu_sampling_test COMMAND c3_gpu_sampling_test)
+  add_test(NAME c3_cpu_moe_pool_test COMMAND c3_cpu_moe_pool_test)
   add_test(NAME c3_e2e_test COMMAND c3_e2e_test)
   add_test(NAME c3_prefix_cache_test COMMAND c3_prefix_cache_test)
+  set_tests_properties(c3_cpu_moe_pool_test PROPERTIES TIMEOUT 300)
 endif()
