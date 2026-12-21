@@ -25,9 +25,11 @@
 
 #include "c3_mamba2_ref.hpp"
 
+#include <cuda_bf16.h>
 #include <cuda_runtime.h>
 
 #include <cstddef>
+#include <cstdint>
 
 namespace strata::cascade3 {
 
@@ -74,16 +76,23 @@ __global__ void c3_mamba2_conv_decode_kernel(const float* conv_weight, const flo
 __global__ void c3_mamba2_dt_decay_kernel(const float* dt_raw, const float* dt_bias,
                                           const float* a_log, float* dt_out, float* decay);
 
-// SSM decode step, one (head, dim) row per thread over the slot's state:
-// h = decay * h + dt * B * x (in place), y = sum_state(C * h) + D * x.
+// SSM decode step over the slot's state, one (head, dim) row per WARP: 128 threads per
+// block = 4 warps = 4 rows, kDInner/4 blocks. h = decay * h + dt * B * x (in place),
+// y = sum_state(C * h) + D * x. Each lane owns 4 consecutive state elements via float4, so
+// the warp's state read and write-back are each one fully coalesced sweep (the earlier
+// one-thread-per-row shape made the warp touch addresses 512 bytes apart, 32 transactions
+// per instruction); the dot reduces with warp shuffles only, no __syncthreads.
 __global__ void c3_mamba2_ssm_decode_kernel(const float* conv_out, const float* dt,
                                             const float* decay, const float* d_skip, float* y,
                                             float* ssm_state);
 
 // Gated RMSNorm (gate before the norm), one 512-element group per block of 512 threads:
 // g = y * silu(z); y = norm_weight * g * rsqrt(mean_group(g^2) + eps), written in place.
+// y_bf16 (may be null) receives the same values as a BF16 mirror in the same rounding the
+// conversion kernel uses (__float2bfloat16, round to nearest even), so a caller feeding a
+// BF16 out_proj skips its separate f32-to-bf16 launch.
 __global__ void c3_mamba2_gated_norm_kernel(const float* z, const float* norm_weight, float* y,
-                                            float eps);
+                                            __nv_bfloat16* y_bf16, float eps);
 
 // --- host API (all pointers device-resident unless named otherwise; everything is enqueued
 // on `stream` and returns cudaSuccess or the cudaError that stopped the enqueue) ---
@@ -155,27 +164,58 @@ __global__ void c3_mamba2_dt_decay_kernel(const float* dt_raw, const float* dt_b
 __global__ void c3_mamba2_ssm_decode_kernel(const float* conv_out, const float* dt,
                                             const float* decay, const float* d_skip, float* y,
                                             float* ssm_state) {
-    const int idx = blockIdx.x * blockDim.x + threadIdx.x;  // 0..4095 = head * head_dim + dim
-    if (idx >= C3Mamba2Dims::kDInner) return;
-    const int h = idx / C3Mamba2Dims::kHeadDim;
-    const int g = h / (C3Mamba2Dims::kNHeads / C3Mamba2Dims::kNGroups);
-    const float* b = conv_out + C3Mamba2Dims::kDInner + static_cast<size_t>(g) * C3Mamba2Dims::kDState;
-    const float* c = conv_out + C3Mamba2Dims::kDInner + C3Mamba2Dims::kBC +
-                     static_cast<size_t>(g) * C3Mamba2Dims::kDState;
-    float* state = ssm_state + static_cast<size_t>(idx) * C3Mamba2Dims::kDState;
+    using D = C3Mamba2Dims;
+    const int row = blockIdx.x * (blockDim.x / 32) + (threadIdx.x >> 5);  // one row per warp
+    const int lane = threadIdx.x & 31;                                    // 4 state floats per lane
+    const int h = row / D::kHeadDim;
+    const int g = h / (D::kNHeads / D::kNGroups);
+    // The row strides make every row base a multiple of 512 bytes from its buffer start
+    // (see c3_mamba2_ssm_decode_launch's alignment check), so the float4 casts below are
+    // valid and each warp's load and store is one fully coalesced sweep.
+    float4* state4 = reinterpret_cast<float4*>(ssm_state + static_cast<size_t>(row) * D::kDState);
+    const float4* b4 = reinterpret_cast<const float4*>(conv_out + D::kDInner +
+                                                       static_cast<size_t>(g) * D::kDState);
+    const float4* c4 = reinterpret_cast<const float4*>(conv_out + D::kDInner + D::kBC +
+                                                       static_cast<size_t>(g) * D::kDState);
     const float dec = decay[h];
     const float dt_h = dt[h];
-    const float x = conv_out[idx];
-    float acc = 0.0f;
-    for (int s = 0; s < C3Mamba2Dims::kDState; ++s) {
-        state[s] = dec * state[s] + dt_h * b[s] * x;
-        acc += c[s] * state[s];
-    }
-    y[idx] = acc + d_skip[h] * x;
+    const float x = conv_out[row];
+    const float k = dt_h * x;  // the B*x term's scale, shared by the row's four lanes
+    float4 st = state4[lane];
+    const float4 bv = b4[lane];  // the group's B/C rows: the same 512 bytes for every row of g
+    const float4 cv = c4[lane];
+    st.x = fmaf(k, bv.x, dec * st.x);
+    st.y = fmaf(k, bv.y, dec * st.y);
+    st.z = fmaf(k, bv.z, dec * st.z);
+    st.w = fmaf(k, bv.w, dec * st.w);
+    state4[lane] = st;
+    float p = cv.x * st.x + cv.y * st.y + cv.z * st.z + cv.w * st.w;
+#pragma unroll
+    for (int off = 16; off > 0; off >>= 1) p += __shfl_down_sync(0xffffffffu, p, off);
+    if (lane == 0) y[row] = p + d_skip[h] * x;
+}
+
+// Launches the SSM decode kernel with its fixed geometry (128 threads = 4 warps = 4 rows
+// per block, kDInner/4 blocks). The kernel's float4 lanes need 16-byte buffer bases: every
+// state row (128 floats) and every B/C row offset is a multiple of 512 bytes from its
+// buffer start, so the buffer starts themselves must be 16-byte aligned - checked here, so
+// a misaligned caller gets an error instead of a misaligned-address fault. Every present
+// caller passes cudaMalloc'd (or pool-offset) pointers that always pass.
+inline cudaError_t c3_mamba2_ssm_decode_launch(const float* conv_out, const float* dt,
+                                               const float* decay, const float* d_skip, float* y,
+                                               float* ssm_state, cudaStream_t stream) {
+    using D = C3Mamba2Dims;
+    static_assert(D::kDInner % 4 == 0, "the warp kernel needs a whole number of 4-row blocks");
+    static_assert(D::kDState % 4 == 0, "each lane owns 4 consecutive state elements");
+    if ((reinterpret_cast<uintptr_t>(conv_out) | reinterpret_cast<uintptr_t>(ssm_state)) & 15u)
+        return cudaErrorInvalidValue;
+    c3_mamba2_ssm_decode_kernel<<<D::kDInner / 4, 128, 0, stream>>>(conv_out, dt, decay, d_skip, y,
+                                                                    ssm_state);
+    return cudaGetLastError();
 }
 
 __global__ void c3_mamba2_gated_norm_kernel(const float* z, const float* norm_weight, float* y,
-                                            float eps) {
+                                            __nv_bfloat16* y_bf16, float eps) {
     __shared__ float warp_sums[C3Mamba2Dims::kNormGroup / 32];  // one partial per warp (16)
     const int i = blockIdx.x * C3Mamba2Dims::kNormGroup + threadIdx.x;
     const float zi = z[i];
@@ -199,6 +239,7 @@ __global__ void c3_mamba2_gated_norm_kernel(const float* z, const float* norm_we
     }
     __syncthreads();
     y[i] = gated * warp_sums[0] * norm_weight[i];
+    if (y_bf16 != nullptr) y_bf16[i] = __float2bfloat16(y[i]);
 }
 
 // --- host implementations ---
@@ -241,18 +282,13 @@ cudaError_t c3_mamba2_decode_device(const C3Mamba2DeviceWeights& dw, int d_model
                                                             dw.a_log, dt, decay);
         C3_MAMBA2_CUDA_CHECK(cudaGetLastError());
     }
-    {
-        const int block = 256;
-        const int grid = (D::kDInner + block - 1) / block;
-        c3_mamba2_ssm_decode_kernel<<<grid, block, 0, stream>>>(conv_out, dt, decay, dw.d_skip, y,
-                                                                ssm_state);
-        C3_MAMBA2_CUDA_CHECK(cudaGetLastError());
-    }
+    C3_MAMBA2_CUDA_CHECK(
+        c3_mamba2_ssm_decode_launch(conv_out, dt, decay, dw.d_skip, y, ssm_state, stream));
     {
         // one block per 512-element norm group, 512 threads each (the kernel's reduction
         // assumes blockDim.x == kNormGroup)
         c3_mamba2_gated_norm_kernel<<<D::kDInner / D::kNormGroup, D::kNormGroup, 0, stream>>>(
-            ip, dw.norm_weight, y, D::kRmsEps);
+            ip, dw.norm_weight, y, nullptr, D::kRmsEps);
         C3_MAMBA2_CUDA_CHECK(cudaGetLastError());
     }
     {

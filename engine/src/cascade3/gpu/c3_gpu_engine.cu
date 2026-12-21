@@ -48,8 +48,11 @@
 //
 // The FP32 reduction orders differ from the CPU reference's (tree over serial, cuBLAS
 // over the serial dot): the cuBLAS pieces and the RMSNorm/argmax kernels are parity by
-// tolerance; the sibling kernels keep their own contracts (c3_mamba2_decode_device's
-// step is bitwise against the CPU on sm_120 where the reduction order matches).
+// tolerance; the sibling kernels keep their own contracts.  The Mamba-2 SSM decode's state
+// update stays a per-element fma, but its C*h dot reduces in warp-tree order (the
+// coalesced warp-per-row shape), so the step is parity by tolerance too - measured against
+// the previous kernel and the CPU reference within a few FP32 ulps (see the PR's parity
+// run).
 //
 // Inclusion shape: the three sibling kernel headers and the Q4G32 GEMV header are included
 // under their implementation macros (exactly the shape their own .cu files use), so the
@@ -1652,14 +1655,12 @@ cudaError_t C3GpuEngine::decode_step_impl_(int slot, int token, int* out_token, 
             c3_mamba2_dt_decay_kernel<<<dim3(1), dim3((unsigned)D::kDt), 0, stream>>>(
                 ip + D::kDInner + D::kXBC, mb.dt_bias, mb.a_log, dt, decay);
             C3_GPU_CUDA_CHECK(cudaGetLastError());
-            c3_mamba2_ssm_decode_kernel<<<dim3((unsigned)((D::kDInner + 255) / 256)), dim3(256), 0, stream>>>(
-                conv_out, dt, decay, mb.d_skip, y, ssm_state);
-            C3_GPU_CUDA_CHECK(cudaGetLastError());
+            C3_GPU_CUDA_CHECK(
+                c3_mamba2_ssm_decode_launch(conv_out, dt, decay, mb.d_skip, y, ssm_state, stream));
             c3_mamba2_gated_norm_kernel<<<dim3((unsigned)(D::kDInner / D::kNormGroup)),
                                           dim3((unsigned)D::kNormGroup), 0, stream>>>(
-                ip, mb.norm_weight, y, D::kRmsEps);
+                ip, mb.norm_weight, y, d_vec_bf16_, D::kRmsEps);
             C3_GPU_CUDA_CHECK(cudaGetLastError());
-            C3_GPU_CUDA_CHECK(c3_gpu_launch_f32_to_bf16(y, d_vec_bf16_, D::kDInner, stream));
             C3_GPU_CUDA_CHECK(c3_gpu_cublas_rc(
                 blas_.gemv_bf16(mb.out_proj, d_vec_bf16_, d_m_out_, d_model, D::kDInner, stream)));
             break;
