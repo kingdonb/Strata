@@ -162,6 +162,9 @@ Known gaps, left on purpose or not closed yet:
 - **Only publish a `vX-wolf.N` tag when there is a substantive user-facing improvement for Wolf users:** a
   measurable performance gain on a Wolf model (`inkling-2-mini`, `nemochonk`, `cascade-3`), a new Wolf model, a
   meaningful feature, or an important bug/security fix.
+- **Aim to average no more than two Wolf releases per week** (going forward; earlier releases do not count against
+  the cap). Avoid shipping a Wolf release every day: even when substantive improvements land, hold and batch them so
+  every Wolf release delivers genuinely stunning, user-visible gains rather than small daily bumps.
 - **Skip `wolf` when changes are foundational or affect only non-Wolf models.** For example, upstream `v0.2.37`
   brought major Qwen4-35B-A3B speedups (which Wolf does not offer) and zero code changes to Inkling or NemoChonk, so
   `v0.2.37-mbp.rtx.1` shipped without a matching `v0.2.37-wolf.1` tag.
