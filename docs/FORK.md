@@ -6,7 +6,7 @@ update feed, the one-line installers and the Terminal (Control) packages, tagged
 A second train, tagged `-wolf.N`, is built and signed by a workflow when its tag is pushed, and its Terminal offers only
 models of Western origin: [WOLF.md](WOLF.md).
 
-- Base: upstream **v0.2.36.1** (published as release **v0.2.36**, which also carries `strata-nemochonk` 0.1.88), merged on
+- Base: upstream **v0.2.37**, merged on 2026-12-21 (4 files in conflict: `AGENTS.md`; `engine/include/strata/artifact/gguf_reader.hpp`, where the fork's `data()` accessor sits beside upstream's new `listed_tensors()`; `engine/metal/src/mtl_rt.mm`, where the fork's pipeline reflection for the stale-binary argument guard sits beside upstream's binary-archive fast path; and `terminal/serve/server.py`, where the fork's builtin Strata MCP server, remote engine and Anthropic `run`/`input_tokens` parameters sit beside upstream's Anthropic event maps and its earlier chat-template compile). It brings 0.2.37 (the Qwen4-35B-A3B engine overhaul: the `strata` engine 0.1.89 on CUDA, HIP, SYCL and Metal, with the universal spill, the `__dp4a` guard for sm_60 builds, the R9700 QSA H16 LDS fix, dual-AMD HIP ordering, stale config auto-refresh and the BF16 blk.40 MTP quantization fix; Control 0.1.89; Control defaults Vision to CPU on a discrete NVIDIA card under 23 GB). NemoChonk, Hy4, Inkling, Ling-3.2 and the fork's Qwen3.6 are unchanged upstream. Upstream **v0.2.36.1** (published as release **v0.2.36**, which also carries `strata-nemochonk` 0.1.88) was merged on
   2026-12-20 (1 file in conflict: `AGENTS.md`). It brings 0.2.36 (unified CUDA+HIP multiarch, full-MTP depth 1-6, fused
   GDP, Intel SYCL Wave 2, Metal fast, 1M elastic KV, and the 0.1.88 NemoChonk pp-pool hotfix), Control 0.1.88. Upstream
   **v0.2.35** was merged on 2026-12-19 (5 files in conflict: `AGENTS.md`, `app/host/server/index.mjs`, where
@@ -118,7 +118,7 @@ After a merge:
    `terminal/data` (a family is not offered, and a data file stops the Wolf bake, until somebody does). Then push a
    `wolf-release/...` branch for a rehearsal before the next Wolf tag.
 
-Push the upstream tags the fork merged (`v0.2.2`, `v0.2.3.1`, `v0.2.13.1`, `v0.2.14`, `v0.2.14.1`, `v0.2.15`, `v0.2.16`, `v0.2.17`, `v0.2.18`, `v0.2.19`, `v0.2.20`, `v0.2.21`, `v0.2.22`, `v0.2.23`, `v0.2.24`, `v0.2.25`, `v0.2.26`, `v0.2.27`, `v0.2.28`, `v0.2.29`, `v0.2.30`, `v0.2.33`, `v0.2.34`, `v0.2.35`, `v0.2.36`, `v0.2.36.1` so far) to the fork, not every upstream tag.
+Push the upstream tags the fork merged (`v0.2.2`, `v0.2.3.1`, `v0.2.13.1`, `v0.2.14`, `v0.2.14.1`, `v0.2.15`, `v0.2.16`, `v0.2.17`, `v0.2.18`, `v0.2.19`, `v0.2.20`, `v0.2.21`, `v0.2.22`, `v0.2.23`, `v0.2.24`, `v0.2.25`, `v0.2.26`, `v0.2.27`, `v0.2.28`, `v0.2.29`, `v0.2.30`, `v0.2.33`, `v0.2.34`, `v0.2.35`, `v0.2.36`, `v0.2.36.1`, `v0.2.37` so far) to the fork, not every upstream tag.
 
 ### Names the two sides share
 
