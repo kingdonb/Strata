@@ -75,6 +75,7 @@
 #include <cublas_v2.h>
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
+#include "c3_cpu_moe_pool.hpp"  // the CPU-miss MoE's worker pool (Part 1; Part 2 drives it)
 #endif
 
 namespace strata::cascade3::gpu {
@@ -364,8 +365,6 @@ inline bool c3_cpu_miss_active(const C3CpuExpertsEnv& env, int resident_slots, i
 inline constexpr int kC3CpuMissPromoteThreshold = 4;
 
 #if defined(__CUDACC__)
-
-#include "c3_cpu_moe_pool.hpp"  // the CPU-miss MoE's worker pool (Part 1; Part 2 drives it)
 
 // Error check: an erroring cuda call returns its code from the enclosing function.
 #ifndef C3_GPU_CUDA_CHECK
