@@ -31,7 +31,8 @@
       binaries pass (attn_ref, config, e2e, forward, gpu_lru, mamba2_ref, memory_plan,
       moe_ref, safetensors, serve_proto, weights_spec); CPU reference untouched.
 - [x] Cleanroom: `python tools/check_no_ggml.py --sources` → 0 problems (74 files carry
-      provenance wording, 0 problems).
+      provenance wording, 0 problems); `python tools/check_no_mmq.py` on the engine binary
+      built from this branch in the Docker image → bytes CLEAN, nm CLEAN.
 - [x] CUDA compile: Docker image build for sm_120 — exit 0, 0 warnings from the change
       (the 15 log warnings are pre-existing `c3_forward.hpp:168` unused-variable noise,
       untouched by this PR); second build with `--build-arg CUDA_ARCHS="75;80;86;89;120"`
