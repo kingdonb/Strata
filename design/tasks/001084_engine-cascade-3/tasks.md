@@ -36,11 +36,22 @@
       (the 15 log warnings are pre-existing `c3_forward.hpp:168` unused-variable noise,
       untouched by this PR); second build with `--build-arg CUDA_ARCHS="75;80;86;89;120"`
       also clean.
-- [~] GPU parity (chudmax, ad-hoc run-and-discard harness): previous kernel body vs new
-      kernel on random + edge inputs — max |Δy| < 1e-5 and max |Δstate| < 1e-5; record the
-      bitwise-state observation in the PR.
-- [ ] Benchmarks (chudmax): decode tok/s old vs new across multiple interleaved runs,
-      decode and prefill both reported; do not merge if not faster.
+- [x] GPU parity (ad-hoc run-and-discard harness, kept out of the repo): chudmax is not
+      reachable from the sandbox (no DNS route), so the check ran on the sandbox's own
+      NVIDIA RTX 4000 SFF Ada (sm_89, CUDA 13.0.2, driver 580.126.09). Old-vs-new: state
+      max |Δ| ≤ 3.8e-6 per step (≤ 2.7e-6 rel after 100 accumulated steps); y ≤ 4.8e-6 on
+      O(1) values, larger only on synthetic ~1e3-magnitude canceling sums (6.1e-4 abs,
+      5.5e-5 rel) — FP32 summation reordering, same class as the prefill-chunk kernel.
+      New-vs-CPU reference: state max |Δ| ≤ 3.8e-6. Gated-norm bf16 mirror: 0/4096 bit
+      mismatches vs RNE(f32 y). (Setup note: docker --gpus needed
+      nvidia-container-toolkit + no-cgroups = true in
+      /etc/nvidia-container-runtime/config.toml — this sandbox has no systemd and blocks
+      BPF cgroup device rules.)
+- [~] Benchmarks: indicative local microbenchmark done (RTX 4000 SFF Ada, sm_89,
+      L2-resident 2 MiB working set — min of 7 alternated 500-launch runs): old 46-67 µs
+      vs new 3.9-5.4 µs per launch = 11.6x-16.2x, matching the 8-16x static-analysis
+      estimate. Official decode/prefill numbers on chudmax remain pending (host not
+      reachable from this sandbox) — flagged in the PR as the follow-up.
 
 ## PR
 

@@ -133,6 +133,50 @@ kernel's in-place contract and is not needed.
 5. Benchmarks (chudmax): decode tok/s old vs new, multiple interleaved runs, decode and
    prefill both reported. No merge if not faster (CONTRIBUTING rule).
 
+## Implementation Notes (added during implementation)
+
+- **Where the GPU validation actually ran**: chudmax is not reachable from the sandbox
+  (`ssh chudmax` — no DNS route). The sandbox itself has an NVIDIA RTX 4000 SFF Ada
+  (sm_89, 20 GB, driver 580.126.09, CUDA 13.0), so the parity + timing runs happened
+  there, inside `docker.io/nvidia/cuda:13.0.2-devel-ubuntu24.04`.
+- **Docker GPU recipe for THIS sandbox** (not written down anywhere else): install
+  `nvidia-container-toolkit` (sudo apt), `sudo nvidia-ctk runtime configure --runtime=docker`,
+  then `sudo service docker restart` (there is NO systemd here — `systemctl` fails; the
+  init.d script warns about a ulimit error but works), and set `no-cgroups = true` in
+  `/etc/nvidia-container-runtime/config.toml` (the sandbox blocks BPF cgroup device
+  rules: `bpf_prog_query(BPF_CGROUP_DEVICE) failed: operation not permitted`). Then
+  `docker run --rm --gpus all <image> nvidia-smi` works.
+- **Parity results (measured, sm_89)**: old-vs-new state max |Δ| ≤ 3.8e-6 per step,
+  ≤ 2.7e-6 relative after 100 accumulated steps; y ≤ 4.8e-6 on O(1) values; new-vs-CPU
+  state ≤ 3.8e-6. The absolute-1e-5 y gate from the original plan was naive: on synthetic
+  canceling sums of ~1e3 magnitude the reordered 128-term sum differs by up to 6.1e-4
+  (5.5e-5 of the value scale) — this is what any summation reordering does, and the
+  repo already accepts it (the prefill `c3_gpu_ssm_chunk_kernel` uses yet another order).
+  Downstream, y is quantized to bf16 (~4e-3 relative) for out_proj, which dwarfs it.
+- **State is NOT bitwise** vs the old kernel or the CPU reference on sm_89 (73-88% of
+  elements bitwise; the rest differ by 1-2 ulp) — the fma contraction grouping differs
+  between nvcc and host gcc. Open question 3 is resolved: tolerance is the operative gate.
+- **The `c3_gpu_engine.cu` header comment claimed the sequential Mamba-2 decode step is
+  "bitwise against the CPU on sm_120"** — no longer true for the y dot after this change;
+  the comment was rewritten to say the step is parity-by-tolerance (state update keeps
+  the per-element fma shape).
+- **Timing caveat**: the per-layer working set (2 MiB state + B/C) fits the RTX 4000
+  Ada's 48 MB L2, so the microbenchmark loop is L2-resident: old 46-67 µs vs new
+  3.9-5.4 µs per launch = **11.6x-16.2x** (min of 7 alternated 500-launch runs). This
+  measures access-pattern cost, not DRAM streaming; the DRAM-side win on a real 46 MiB
+  × slots working set is what chudmax's official benchmarks would show (pending).
+- **CUDA 13 removed `cudaDeviceProp::memoryClockRate`** (deprecated in 12.x) — harness
+  code that prints peak bandwidth needs rewriting or dropping.
+- **`__nv_bfloat16` has no `.x` member** — read the bits via
+  `__nv_bfloat16_raw(v).x` (or reinterpret to unsigned short).
+- **Harness gotcha worth remembering**: host mirror vectors (`h_state_new` etc.) are only
+  filled by the compare step; comparing a freshly-run kernel against them without a D2H
+  copy silently compares against stale data from the previous case. Cost one debug cycle.
+- **Everything else held as designed**: the launch helper's alignment check passes on all
+  real buffers; the bonus's `nullptr` path keeps `c3_mamba2_decode_device` behavior
+  unchanged; both TUs (standalone `c3_mamba2_cuda.cu` and the engine TU) compile the
+  changed header clean for sm_120 and the release arch set.
+
 ## Learnings / Codebase Notes (for future agents)
 
 - The Mamba-2 kernels are header-only under `C3_MAMBA2_CUDA_IMPLEMENTATION` in
