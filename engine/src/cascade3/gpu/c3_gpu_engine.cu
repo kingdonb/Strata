@@ -561,6 +561,47 @@ __global__ void c3_gpu_sample_pick_kernel(C3GpuSampleState* __restrict__ state,
         *out = -1;
         return;
     }
+    if (top_p >= 1.0f && top_k <= 0) {
+        // The host sampler's no-cutoff road walks the FULL-vocab CDF in token-id order
+        // with the raw draw - not the sorted order this block holds - so the pick is
+        // replicated here in id order: re-sort by id (pads, INT_MAX, land last), then
+        // accumulate.  The sub-cutoff tail the id walk skips only shifts a boundary by
+        // its own mass, which the guard above held under 1e-3 (realistically ~1e-6), so
+        // a draw lands in that sliver with that probability - the parity rows keep
+        // margins far above it.  The float-dust tail of the host's walk answers the
+        // row max, which the prob sort left at the head.
+        const int argmax_id = s_cand[0].id;
+        for (int k = 2; k <= padded; k <<= 1) {
+            for (int j = k >> 1; j > 0; j >>= 1) {
+                __syncthreads();
+                for (int i = tid; i < padded; i += blockDim.x) {
+                    const int l = i ^ j;
+                    if (l > i) {
+                        const C3GpuSampleCand a = s_cand[i];
+                        const C3GpuSampleCand b = s_cand[l];
+                        const bool a_first = a.id < b.id;
+                        const bool desc = (i & k) == 0;
+                        if (a_first != desc) {
+                            s_cand[i] = b;
+                            s_cand[l] = a;
+                        }
+                    }
+                }
+                __syncthreads();
+            }
+        }
+        double acc = 0.0;
+        int pick = argmax_id;
+        for (int k = 0; k < count; ++k) {
+            acc += s_cand[k].p;
+            if (u < acc) {
+                pick = s_cand[k].id;
+                break;
+            }
+        }
+        *out = pick;
+        return;
+    }
     double kept_sum = 0.0;
     for (int i = 0; i < kept; ++i) kept_sum += s_cand[i].p;
     const double target = static_cast<double>(u) * kept_sum;
@@ -1560,11 +1601,6 @@ void C3GpuEngine::set_kv_pos(int slot, int pos) {
     if (slot < 0 || slot >= cfg_.n_slots || pos < 0) return;
     kv_pos_[(size_t)slot] = pos;
 }
-
-// The tail of a decode step, after the lm_head GEMV: the greedy argmax (decode_step's
-// default), the sampled path's full-row staging (want_logits_host), or the on-card
-// sampled decode (decode_step_sample_gpu).
-enum class C3DecodeTail { Argmax, LogitsHost, SampleGpu };
 
 cudaError_t C3GpuEngine::decode_step_impl_(int slot, int token, int* out_token, cudaStream_t stream,
                                            bool need_logits, C3DecodeTail tail,

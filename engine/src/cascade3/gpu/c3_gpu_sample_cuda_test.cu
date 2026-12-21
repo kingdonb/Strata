@@ -82,9 +82,10 @@ void make_row(std::vector<float>& row, int kind) {
 }
 
 // One device run of the production kernel entry on `row`; the token (or -1) lands in
-// *out_tok, the launcher's cudaError_t in the return.
+// *out_tok, the launcher's cudaError_t in the return.  *dbg_state takes the state struct
+// back (the on-failure dump reads it).
 int run_device(const std::vector<float>& row, const C3SampleParams& p, float u, int* out_tok,
-               cudaStream_t stream) {
+               cudaStream_t stream, C3GpuSampleState* dbg_state) {
     const int n = kC3GpuVocab;
     float* d_logits = nullptr;
     C3GpuArgmaxPartial* d_partials = nullptr;
@@ -101,15 +102,21 @@ int run_device(const std::vector<float>& row, const C3SampleParams& p, float u, 
         return -2;
     }
     int rc = -2;
-    if (cudaMemcpy(d_logits, row.data(), sizeof(float) * (size_t)n, cudaMemcpyHostToDevice) ==
-        cudaSuccess) {
+    if (cudaMemcpyAsync(d_logits, row.data(), sizeof(float) * (size_t)n, cudaMemcpyHostToDevice,
+                        g_stream) == cudaSuccess) {
         const int n_blocks = kC3GpuMaxArgmaxBlocks < (n + 255) / 256 ? kC3GpuMaxArgmaxBlocks
                                                                      : (n + 255) / 256;
         rc = static_cast<int>(c3_gpu_run_sample_kernels(d_logits, n, p, u, d_partials, n_blocks,
-                                                        d_state, d_cand, d_out, stream));
-        if (rc == 0) {
-            if (cudaMemcpy(out_tok, d_out, sizeof(int), cudaMemcpyDeviceToHost) != cudaSuccess)
-                rc = -2;
+                                                        d_state, d_cand, d_out, g_stream));
+        if (rc == 0 &&
+            cudaMemcpyAsync(out_tok, d_out, sizeof(int), cudaMemcpyDeviceToHost, g_stream) ==
+                cudaSuccess &&
+            cudaMemcpyAsync(dbg_state, d_state, sizeof(C3GpuSampleState), cudaMemcpyDeviceToHost,
+                            g_stream) == cudaSuccess &&
+            cudaStreamSynchronize(g_stream) == cudaSuccess) {
+            // the D2H landed
+        } else if (rc == 0) {
+            rc = -2;
         }
     }
     cudaFree(d_logits);
@@ -141,9 +148,10 @@ void test_matrix(const std::vector<float>& row, int kind) {
         {C3SampleParams{0.7f, 1.0f, 1}, 4, false},     // top_k 1 = the argmax
         {C3SampleParams{1.0f, 0.5f, 0}, 4, false},     // a tight nucleus
         {C3SampleParams{1.0f, 0.9f, 0}, 4, false},     // closes at the second token
+        {C3SampleParams{1.0f, 0.99f, 0}, 4, false},    // closes at the third
         {C3SampleParams{0.02f, 0.95f, 0}, 4, false},   // a cold row: the top peak only
         {C3SampleParams{1.5f, 1.0f, 0}, 2, true},      // hot: ~60k pass the cutoff - overflow
-        {C3SampleParams{1.0f, 0.99f, 0}, 2, true},     // the nucleus would reach the dust
+        {C3SampleParams{1.0f, 0.999f, 0}, 2, true},    // the nucleus would reach the dust
     };
     const Case single[] = {
         {C3SampleParams{0.02f, 0.95f, 0}, 4, false},
@@ -173,6 +181,7 @@ void test_matrix(const std::vector<float>& row, int kind) {
     }
     std::vector<float> prob(static_cast<size_t>(kC3GpuVocab));
     std::vector<int> order;
+    C3GpuSampleState dbg{};
     for (int ci = 0; ci < n_cases; ++ci) {
         const Case& c = cases[ci];
         for (int seed = 1; seed <= c.seeds; ++seed) {
@@ -181,9 +190,15 @@ void test_matrix(const std::vector<float>& row, int kind) {
             const int host =
                 c3_gpu_sample_token_u(row.data(), kC3GpuVocab, c.p, u, prob, order);
             int tok = -7;
-            const int rc = run_device(row, c.p, static_cast<float>(u), &tok, g_stream);
+            const int rc = run_device(row, c.p, static_cast<float>(u), &tok, g_stream, &dbg);
             check(rc == 0, "the sampled kernels run cleanly");
             if (c.expect_fallback) {
+                if (tok != -1)
+                    std::fprintf(stderr,
+                                 "  [dbg] row %d T %.2f top_p %.2f top_k %d seed %d: tok %d, "
+                                 "count %d sum %.17g zmax %.9g\n",
+                                 kind, c.p.temperature, c.p.top_p, c.p.top_k, seed, tok, dbg.count,
+                                 dbg.sum, dbg.zmax);
                 check(tok == -1, "the fallback row answers the -1 sentinel (the engine falls back)");
                 check(host >= 0 && host < kC3GpuVocab,
                       "the host fallback answers a token in range");
@@ -192,6 +207,10 @@ void test_matrix(const std::vector<float>& row, int kind) {
                 std::snprintf(what, sizeof(what),
                               "GPU token %d == host token %d (row %d, T %.2f top_p %.2f top_k %d seed %d)",
                               tok, host, kind, c.p.temperature, c.p.top_p, c.p.top_k, seed);
+                if (tok != host)
+                    std::fprintf(stderr,
+                                 "  [dbg] count %d sum %.17g zmax %.9g\n",
+                                 dbg.count, dbg.sum, dbg.zmax);
                 check(tok == host, what);
             }
         }

@@ -446,11 +446,13 @@ __global__ void c3_gpu_sample_pick_kernel(C3GpuSampleState* __restrict__ state,
                                           int top_k, float u, int* __restrict__ out);
 
 // The three sampled-decode kernels in stream order (state memset -> max -> exp-sum +
-// candidate collect -> sort + draw), on `logits`'s row.  The parity test drives this
-// exact production entry on synthetic rows; decode_step_sample_gpu wraps it after the
-// trunk.  `u` is the host draw, `p` the request's knobs; the token (or -1 = the exact
-// host fallback must answer) lands in *out.
-cudaError_t c3_gpu_run_sample_kernels(const float* logits, const C3SampleParams& p, float u,
+// candidate collect -> sort + draw), on `logits`'s row of n floats.  The parity test
+// drives this exact production entry on synthetic rows; decode_step_sample_gpu wraps it
+// after the trunk.  `partials`/`n_blocks` are the argmax reduction's scratch (the greedy
+// tail's own buffers), `u` the host draw, `p` the request's knobs; the token (or -1 =
+// the exact host fallback must answer) lands in *out.
+cudaError_t c3_gpu_run_sample_kernels(const float* logits, int n, const C3SampleParams& p, float u,
+                                      C3GpuArgmaxPartial* partials, int n_blocks,
                                       C3GpuSampleState* state, C3GpuSampleCand* cand, int* out,
                                       cudaStream_t stream);
 
