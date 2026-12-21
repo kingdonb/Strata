@@ -2,21 +2,21 @@
 
 ## Engine — `engine/src/cascade3/gpu/c3_gpu_engine.cu` only
 
-- [ ] In `decode_step()`'s `BlockKind::MOE` branch, after the ids readback + sync: compute the
+- [~] In `decode_step()`'s `BlockKind::MOE` branch, after the ids readback + sync: compute the
       6 gids, classify hit/miss via `lru_.slot_of()` (pre-step residency, ids are distinct),
       pin hit gids, acquire misses in k order (pinning each acquired slot, keeping the
       existing `acq.slot < 0` guard), unpin everything pinned this pass, and bump
       `perf_.expert_hits` / `expert_misses` / `h2d_bytes` exactly as today.
-- [ ] Overlap path (`lru_.capacity() >= E::kTopK`): kick the first ≤2 miss copies onto
+- [~] Overlap path (`lru_.capacity() >= E::kTopK`): kick the first ≤2 miss copies onto
       `h2d_stream_` recording `ev_copy_done_[m & 1]`; run every hit's existing per-k body
       (both dtypes, original `d_moe_obuf_ + k * d_model` rows) and then the shared expert on
       the main stream; then the miss loop — `cudaStreamWaitEvent(stream, ev_copy_done_[m & 1])`,
       the per-k body for that k, and when `m + 2 < M` kick miss m+2's copy + re-record
       `ev_copy_done_[m & 1]` on `h2d_stream_` (record enqueued after this iteration's wait);
       combine unchanged.
-- [ ] Legacy regime preserved: `lru_.capacity() < E::kTopK` keeps today's sequential
+- [~] Legacy regime preserved: `lru_.capacity() < E::kTopK` keeps today's sequential
       inline-copy loop byte-for-byte (pool = 0 still fails the step as today).
-- [ ] Update the file's top comment block: the `'E'` bullet (~L17-27) and the "every memcpy
+- [~] Update the file's top comment block: the `'E'` bullet (~L17-27) and the "every memcpy
       names the caller's stream" sentence (~L31-34) now describe the two-stream decode flow
       (miss copies on `h2d_stream_`, upfront pinned acquisition, capacity < 6 legacy path).
 
