@@ -2,7 +2,7 @@
 
 ## Pool: per-job activation rows (zero barrier redesign)
 
-- [ ] Add defaulted `const float* x = nullptr` to `C3CpuExpertJob` in `engine/src/cascade3/gpu/c3_cpu_moe_pool.hpp` (null = the dispatch's shared `x_`); `run_pass1_chunk` reads `jobs_[job].x ? jobs_[job].x : x_`; update the header's API-contract comment (one job per token-expert pair, per-job row, decode call site unchanged).
+- [~] Add defaulted `const float* x = nullptr` to `C3CpuExpertJob` in `engine/src/cascade3/gpu/c3_cpu_moe_pool.hpp` (null = the dispatch's shared `x_`); `run_pass1_chunk` reads `jobs_[job].x ? jobs_[job].x : x_`; update the header's API-contract comment (one job per token-expert pair, per-job row, decode call site unchanged).
 - [ ] Extend `engine/src/cascade3/gpu/c3_cpu_moe_pool_test.cpp`: per-job x rows produce each token's correct output vs the scalar canon; a mixed dispatch (some jobs with `x`, some null → shared) matches two separate dispatches; repeat across the existing thread-count matrix {1, 2, 4, 6}.
 
 ## Env knob, policy, and engine state
