@@ -89,6 +89,18 @@ PublishSteps — one fixture fix cascades to all 16 failures:
 4. `grep -rn "NemoChonk-Nano-95B-A7B (Mistral AI) and" terminal/tests/terminal/test_fork_{train_policy,wolf_e2e}.py` and `grep -n "two families" terminal/tests/terminal/test_fork_*.py` — confirm no stale wording or wrong-count names remain.
 5. Optionally `python tools/check --only py-tests` for the wider terminal test set (the full `python tools/check` is the merge runner's job).
 
+## Implementation Notes (learned while implementing)
+
+- Everything landed as designed; the only surprises were output **orders**, each discovered by running:
+  - The strata_install tool's `family` enum is in **policy order** (`inkling-2-mini, nemochonk, cascade-3`), not sorted — unlike the baked-catalog child's `families`/`tables`/`visible` and the e2e FEED child's `shapes`, which sort.
+  - The RAM-lines child's `offered` list is **sorted** (`['cascade-3', 'inkling-2-mini', 'nemochonk', 'qwen']`).
+  - The e2e mcp test's `sizes` helper and the install `model` enum are in the helper's own family order (`(INKLING, NEMOCHONK, CASCADE)` → SQ-20 … Q4G32); only the family enum is policy order.
+  - Rule of thumb that worked: write the expected literal in the order the harness emits, and let the first run tell you; do not "normalize" both sides with sorted() where the runtime order is meaningful (the policy order of the enum pins the train's listing order).
+- The e2e fixture cascade3 entry revealed one more stale test that was passing before: `test_the_feed_is_the_trains_and_passes_the_audit` asserted the feed's shapes/platforms/`len(engines)` for 2 shapes. Updated to `sorted(["inkling2", "nemochonk", *fork_shapes])`, `2 * len(SYSTEMS) + len(fork_shapes)`, and the per-engine loop now checks the fork-shape flat-asset rule instead of upstream's URL for the cascade3 entry. The audit itself accepted the entry as is (fork shapes need a flat `strata-` name, no `/`).
+- The e2e audit and the release notes tolerate the extra cascade3 entry unchanged; the release folder listing stays the same because `lay_out` (unlike the workflow's publish job) does not copy the cascade3 archive into the folder.
+- Loose substring disjunctions that already match the 3-family runtime were deliberately left alone (e.g. `"inkling-2-mini, nemochonk" in text or "Wolf release of Strata" in text` in both files): they pin a refusal signature, not the full list, and tightening them is out of scope.
+- Final counts: train_policy 95 passed + 70 subtests, release 129 passed + 298 subtests, e2e 29 passed + 1 skipped (darwin-only), 0 failures everywhere; `git diff --stat origin/main` touches only the three test files.
+
 ## Learnings for future agents
 
 - The Wolf suites are the fork's release gate: they assert workflow YAML text, stand-in `gh` transcripts, and baked-catalog wording word for word. Any change to `fork-wolf-release.yml`, `wolf.policy.json`/`wolf.json`, or the hook sentences in `train_policy.py`/`setup.py` moves assertions in **all three** files — update them together in the same PR.

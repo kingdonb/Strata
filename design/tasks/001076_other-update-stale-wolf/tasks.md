@@ -13,12 +13,12 @@
 - [x] `terminal/tests/terminal/test_fork_wolf_release.py`, Workflow tests: `sorted(self.jobs)` gains `cascade3`; `publish.needs` gains `cascade3`; the pytest file list gains `test_cascade3_control.py`; `control["runs-on"]` matches the new `WOLF_MAC_RUNNER` expression and the `assertNotIn("macos", ...)`/`assertNotIn("self-hosted", ...)` assertions are dropped or re-scoped (docs/MAC_RUNNER.md); `git rev-parse --short 'HEAD^{commit}'` accepted for the cascade3 job only; the delete-asset case line gains `strata-cascade3-*`; the step-name lookups use `Sign and pack Cascade-3 engine, then sign the feed` for publish (rehearse keeps `Sign the feed`); `SHARED_STEPS` no longer compares the two sign steps word for word (assert them explicitly); `ACTIONS` gains `astral-sh/setup-uv`; the publish download-artifact list gains `wolf-cascade3-linux-x86_64`
 - [x] `terminal/tests/terminal/test_fork_wolf_release.py`, PublishSteps: `SIX_FILES` → `SEVEN_FILES` with `strata-cascade3-*.tar.gz`; the download-patterns expectation gains `--pattern 'strata-cascade3-*.tar.gz'`; `built()` gains one `strata-cascade3-0.9.9-linux-x86_64-cuda-cuda13.tar.gz` file (update its "seven files" docstring)
 - [x] Run `python -m pytest terminal/tests/terminal/test_fork_wolf_release.py -q` → 0 failures (also check the subtest summary line for SUBFAIL entries)
-- [ ] `terminal/tests/terminal/test_fork_wolf_e2e.py`: add `CASCADE = "cascade-3"`; rename `test_the_catalog_offers_the_two_families_and_recommends_one_of_them_or_nothing` to say three families and update its family/tables/listed/rows/recommend checks
-- [ ] `test_what_the_mcp_server_gives_an_assistant...`: both `sizes` helpers and every family/model enum and table-family assertion gain CASCADE
-- [ ] `test_a_left_over_build_of_another_model_is_not_planned...`: the `sizes` list gains CASCADE (Q4G32) and the docstring says three families
-- [ ] Fixture: write one cascade3 shape entry into the e2e carry `shapes` folder (use the module's `engine_entry("cascade3", "strata-cascade3", "linux-x86_64", "cuda", "cuda13", "0.9.9", absolute=False)` helper → flat url), so `got["shapes"]` becomes the sorted `["cascade3", "inkling2", "nemochonk"]`; fix the expected literal to that sorted order
-- [ ] Update the latent stale `NAME_THE_MODEL` constant (~L76) to the 3-family wording with the comma
-- [ ] Run `python -m pytest terminal/tests/terminal/test_fork_wolf_e2e.py -q` → 0 failures
-- [ ] Verify test-only diff: `git diff --stat` lists only the three test files
-- [ ] Grep for leftovers: no `two families` in the three test files, no 2-family `offer_words` literals missing the comma
-- [ ] Open the PR against the kingdonb/Strata fork with title starting `[Other]`, filling `.github/pull_request_template.md` in order
+- [x] `terminal/tests/terminal/test_fork_wolf_e2e.py`: add `CASCADE = "cascade-3"`; rename `test_the_catalog_offers_the_two_families_and_recommends_one_of_them_or_nothing` to say three families and update its family/tables/listed/rows/recommend checks
+- [x] `test_what_the_mcp_server_gives_an_assistant...`: both `sizes` helpers and every family/model enum and table-family assertion gain CASCADE
+- [x] `test_a_left_over_build_of_another_model_is_not_planned...`: the `sizes` list gains CASCADE (Q4G32) and the docstring says three families
+- [x] Fixture: write one cascade3 shape entry into the e2e carry `shapes` folder (use the module's `engine_entry("cascade3", "strata-cascade3", "linux-x86_64", "cuda", "cuda13", "0.9.9", absolute=False)` helper → flat url), so `got["shapes"]` becomes the sorted `["cascade3", "inkling2", "nemochonk"]`; fix the expected literal to that sorted order
+- [x] Update the latent stale `NAME_THE_MODEL` constant (~L76) to the 3-family wording with the comma
+- [x] Run `python -m pytest terminal/tests/terminal/test_fork_wolf_e2e.py -q` → 0 failures
+- [x] Verify test-only diff: `git diff --stat` lists only the three test files
+- [x] Grep for leftovers: no `two families` in the three test files, no 2-family `offer_words` literals missing the comma
+- [~] Open the PR against the kingdonb/Strata fork with title starting `[Other]`, filling `.github/pull_request_template.md` in order
