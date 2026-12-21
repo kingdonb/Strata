@@ -33,7 +33,7 @@
       `engine/src/cascade3` (all existing targets still pass, CPU-only, no CUDA needed).
 - [x] Validate: `python3 tools/check_no_ggml.py --sources` reports 0 problems; the new
       files contain no ggml/llama.cpp-derived code or wording.
-- [ ] Push the branch to the fork remote and propose the PR titled
+- [x] Push the branch to the fork remote and propose the PR titled
       `[Engine] Cascade-3: AVX2+FMA+F16C Q4G32 dot_x4 kernel and CPU MoE worker pool`
       (kingdonb fork only, never upstream; PR body follows
       `.github/pull_request_template.md` in order).
