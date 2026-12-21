@@ -2,7 +2,7 @@
 
 ## Quant header (`engine/src/cascade3/quant/c3_q4g32_cuda.cuh`)
 
-- [ ] Add `kC3Q4BatchMax = 6`, the by-value `C3Q4BatchedPtrs { const uint8_t* ptr[6]; int row_idx[6]; }`
+- [~] Add `kC3Q4BatchMax = 6`, the by-value `C3Q4BatchedPtrs { const uint8_t* ptr[6]; int row_idx[6]; }`
       struct, and update the header's comment block (stream/buffer contracts gain the batched
       launcher and the `row_idx`/`x_stride`/`apply_relu2` semantics).
 - [ ] Hoist the single-expert kernel's per-row lane math verbatim into
