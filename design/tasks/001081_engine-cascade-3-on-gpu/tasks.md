@@ -2,12 +2,12 @@
 
 ## Host sampler refactor
 
-- [~] `gpu/c3_gpu_sampling.hpp`: extract `c3_gpu_sample_token_u(logits, n, p, double u, prob, order)` (the existing body with the draw removed); `c3_gpu_sample_token` keeps its greedy early-return BEFORE the draw, then draws once and calls the core. No behavior change for CPU/GPU callers.
-- [ ] `gpu/c3_gpu_sampling_test.cpp`: add wrapper/core equivalence (same seed → same token and same post-state), one-draw-per-sampled-step RNG progression, greedy consumes no draw, and the core never touches the RNG.
+- [x] `gpu/c3_gpu_sampling.hpp`: extract `c3_gpu_sample_token_u(logits, n, p, double u, prob, order)` (the existing body with the draw removed); `c3_gpu_sample_token` keeps its greedy early-return BEFORE the draw, then draws once and calls the core. No behavior change for CPU/GPU callers.
+- [x] `gpu/c3_gpu_sampling_test.cpp`: add wrapper/core equivalence (same seed → same token and same post-state), one-draw-per-sampled-step RNG progression, greedy consumes no draw, and the core never touches the RNG.
 
 ## GPU engine (`gpu/c3_gpu_engine.{hpp,cu}`)
 
-- [ ] Add `C3GpuSampleCand`, `C3GpuSampleState`, `kC3SampleMaxCand = 1024`, `kC3SampleLogitCutoff = -14.0f`, `kC3SampleBlocks = 128` (hpp, under `__CUDACC__`).
+- [~] Add `C3GpuSampleCand`, `C3GpuSampleState`, `kC3SampleMaxCand = 1024`, `kC3SampleLogitCutoff = -14.0f`, `kC3SampleBlocks = 128` (hpp, under `__CUDACC__).
 - [ ] Add K1b `c3_gpu_sample_max_final_kernel` (1 block x `argmax_blocks_` threads → `state->zmax`), K2 `c3_gpu_sample_sum_kernel` (128 x 256: double exp-sum via per-block reduce + `atomicAdd`, candidate collect with cutoff, overflow-aware count), K3 `c3_gpu_sample_pick_kernel` (1 x 256: shared bitonic sort desc-by-prob / asc-by-id, top-k then top-p mirror of the CPU branch order, guard → sentinel `-1`, `target = (double)u * kept_sum`, `target < acc` walk, `cand[kept-1].id` tail, write `d_argmax_out_[0]`).
 - [ ] Add free `c3_gpu_run_sample_kernels(...)` (state memset → K1a reuse of `c3_gpu_argmax_partial_kernel` → K1b → K2 → K3) and public `decode_step_sample_gpu(slot, token, params, u, out_token, stream)`; on `-1` stage `d_logits_` → `h_logits_`; `kv_pos_` advances on every path.
 - [ ] Refactor `decode_step`'s trunk into `decode_step_impl_(…, tail mode {Argmax, LogitsHost, SampleGpu}, …)`; existing `decode_step` signature and behavior unchanged (greedy byte-identical, `want_logits_host` path intact, `prefill_chunk` untouched).
