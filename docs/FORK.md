@@ -234,8 +234,14 @@ The steps of a release `vX-mbp.rtx.N`:
   3. `Runner.derive_config()` injects no unsupported Flash-Next flags (`--mtp`, `--prompt-cache-spread`);
   4. `strata-cascade3 --serve` emits `INFO` / `READY` / `PP` lines, passes `--prefill-parity`, and answers multi-turn
      `/v1/chat/completions` requests with sampling (`temperature > 0`) and prefix-cache hits.
-- **Release order:** publish and live-verify the native `mbp.rtx.N` release on `chudmax` first; only tag `vX-wolf.N`
-  after the native release is confirmed working.
+- **Release order and when to cut Wolf (owner policy, 2026-12-21):** publish and live-verify the native `mbp.rtx.N`
+  release on `chudmax` first. **Do not automatically cut a matching `vX-wolf.N` tag** — only ship a Wolf release when
+  there is a substantive improvement for Wolf users (measurable speedup on Inkling/NemoChonk/Cascade-3, a new Wolf
+  model, a user-facing feature, or an important fix), and include plain-language (ELI5 / high-level) release notes
+  stating clearly what changed for the user — or stating frankly when a release is incremental
+  ([WOLF.md](WOLF.md#when-to-cut-a-wolf-release-owner-policy-2026-12-21)).
+- **Local signing key path:** the owner keeps the `mbp.rtx` private key at `~/STRATA-KEYDIR/feed-key.json` (never read
+  or touch it from an agent; emit ready-to-run command blocks referencing `$HOME/STRATA-KEYDIR/feed-key.json`).
 - **Cleaning up a broken release:** deleting a published GitHub release does not rewind the feed sequence on any
   machine that already read it (or on the rolling `wolf` release). Always advance `N` to the next unused number, and
   restore the last good `vX-mbp.rtx.<good>` with `gh release edit ... --latest` whenever deleting a broken `mbp.rtx` release.

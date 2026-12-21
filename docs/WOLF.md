@@ -155,6 +155,21 @@ Known gaps, left on purpose or not closed yet:
 
 ## Making a release
 
+### When to cut a Wolf release (owner policy, 2026-12-21)
+
+**Do not cut a `wolf` tag automatically on every upstream release or every `-mbp.rtx.N` release.**
+
+- **Only publish a `vX-wolf.N` tag when there is a substantive user-facing improvement for Wolf users:** a
+  measurable performance gain on a Wolf model (`inkling-2-mini`, `nemochonk`, `cascade-3`), a new Wolf model, a
+  meaningful feature, or an important bug/security fix.
+- **Skip `wolf` when changes are foundational or affect only non-Wolf models.** For example, upstream `v0.2.37`
+  brought major Qwen4-35B-A3B speedups (which Wolf does not offer) and zero code changes to Inkling or NemoChonk, so
+  `v0.2.37-mbp.rtx.1` shipped without a matching `v0.2.37-wolf.1` tag.
+- **Write plain-language (ELI5 / executive-level) release notes every time.** State clearly at the top what a person
+  actually gains by updating. If a release is maintenance-only or incremental with no measurable speed gain, say so
+  frankly so users have accurate expectations.
+- **Always live-verify `-mbp.rtx.N` on `chudmax` first** before cutting a Wolf tag from the same commit.
+
 Merge to `main` first. Then push a tag. That is the whole release:
 
 ```sh
