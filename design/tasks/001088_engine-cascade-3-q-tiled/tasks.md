@@ -2,17 +2,17 @@
 
 ## Code (fork working tree — kingdonb/Strata only, never upstream)
 
-- [~] Branch from the fork's main. In `engine/src/cascade3/gpu/c3_gpu_engine.cu`, replace
+- [x] Branch from the fork's main. In `engine/src/cascade3/gpu/c3_gpu_engine.cu`, replace
       `c3_gpu_attn_prefill_kernel` with `c3_gpu_attn_prefill_tiled_kernel<kQTile>` (grid
       `(kNKVHeads, ceil(n_tokens/kQTile))`; per-warp `q/m/l/a` arrays for Br rows with
       `#pragma unroll` row loops; 16-token KV tile loaded once per CTA; per-row clamped KV
       range `[0, pos+t_base+r+1)` — no -inf masking; tail rows with `t_base+r >= n_tokens`
       inert). Explicitly instantiate kQTile = 4 and 8.
-- [ ] Update the launcher `c3_gpu_launch_attn_prefill` (grid math + shipped
+- [x] Update the launcher `c3_gpu_launch_attn_prefill` (grid math + shipped
       `kC3GpuAttnPrefillBr` constant; signature unchanged), move it out of the anonymous
       namespace and declare it in `c3_gpu_engine.hpp` (precedent: `c3_gpu_run_sample_kernels`).
       Refresh the .cu/.hpp comments to the new shape.
-- [ ] Add `c3_gpu_attn_prefill_cuda_test.cu` (frozen verbatim copy of the pre-change kernel as
+- [x] Add `c3_gpu_attn_prefill_cuda_test.cu` (frozen verbatim copy of the pre-change kernel as
       the reference; cases pos {0, 63, 256, 4096, 16384} × n_tokens {1, 4, 5, 7, 8, 128, 511,
       512}; splitmix-filled BF16 cache + FP32 Q; assert max abs diff ≤ 1e-4, print the max;
       skip cleanly with no card) and register it in `gpu/CMakeLists.txt` in the CUDA block.
@@ -21,12 +21,21 @@
 
 - [ ] Build + run the CPU suites: `cmake -S engine/src/cascade3 -B build-c3`, build, `ctest`;
       same for `engine/src/cascade3/gpu` (lru test; CUDA side skipped without a toolkit).
-- [ ] `python3 tools/check_no_ggml.py --sources` → 0 problems.
-- [ ] `python3 tools/check` (the whole check, not just the changed folder).
-- [ ] CUDA compile: `docker build -f engine/src/cascade3/docker/Dockerfile -t
-      strata-cascade3:latest engine/src/cascade3`; one-off `nvcc -Xptxas=-v` compile of
-      `c3_gpu_engine.cu` in a CUDA 13 devel container (sm_120) — record REG/STACK/LOCAL for
-      both kQTile instantiations; require STACK 0 / LOCAL 0.
+- [x] `python3 tools/check_no_ggml.py --sources` → 0 problems (74 files carry provenance
+      wording, 0 problems, with the new/edited gpu files in the tree).
+- [~] `python3 tools/check` (the whole check, not just the changed folder).
+- [~] CUDA compile (two parts):
+  - [x] one-off `nvcc -Xptxas=-v` compile of `c3_gpu_engine.cu` in the pinned CUDA 13.0.2
+        devel container (sm_120 and sm_80) — REG/STACK/LOCAL recorded below, all clean.
+  - [ ] the full image build: `docker build -f engine/src/cascade3/docker/Dockerfile -t
+        strata-cascade3:latest engine/src/cascade3` (compiles the whole tree for sm_120).
+
+  Progress note (2026-12-21): the cascade3 CPU ctest passes 10/11 in this sandbox;
+  `c3_cpu_moe_pool_test` hits its fixed `TIMEOUT 300` at 300.1 s — a sandbox-speed
+  characteristic, not a regression: the test's sources (`c3_cpu_moe_pool_test.cpp`,
+  `c3_cpu_moe_pool.hpp`) are untouched by this diff, so its binary is identical to main's.
+  ptxas (CUDA 13.0.2): sm_120 — Br=4: 64 regs, Br=8: 96 regs; sm_80 — Br=4: 80 regs,
+  Br=8: 128 regs; all four: 0 bytes stack frame, 0 spill stores, 0 spill loads, 8 KiB smem.
 
 ## On chudmax (RTX 5060 Ti 16 GB — docker GPU passthrough is blocked in the sandbox)
 
