@@ -157,6 +157,23 @@ int c3_gpu_bridge_save_slot_states(C3GpuBridge engine, int slot, void* dst_conv,
 int c3_gpu_bridge_restore_slot_states(C3GpuBridge engine, int slot, const void* src_conv,
                                       const void* src_ssm, void* stream);
 
+// The host-RAM conversation snapshot's copy halves (c3_host_snap_cache.hpp's callers): the
+// same per-slot Mamba-2 ranges with the host kinds - save D2H into the caller's host bytes,
+// restore H2D out of them (pinned or pageable), the stream synchronized before the call
+// returns.  The KV half moves only the planes' written prefix [0, kv_pos) - the only bytes any
+// request has written, never the full capacity - plane by plane, into/out of the caller's host
+// buffer in c3_host_snap_cache.hpp's chunk order: 24 chunks (one per attention plane, 6 layers
+// x K,V x 2 KV heads) of kv_pos x 256 B each, layer-major then K then V then head-major,
+// capacity-independent.  No device memory is allocated by any of the four.
+int c3_gpu_bridge_save_slot_states_host(C3GpuBridge engine, int slot, void* dst_conv_host,
+                                        void* dst_ssm_host, void* stream);
+int c3_gpu_bridge_restore_slot_states_host(C3GpuBridge engine, int slot, const void* src_conv_host,
+                                           const void* src_ssm_host, void* stream);
+int c3_gpu_bridge_save_slot_kv_prefix(C3GpuBridge engine, int slot, void* dst_host, int kv_pos,
+                                      void* stream);
+int c3_gpu_bridge_restore_slot_kv_prefix(C3GpuBridge engine, int slot, const void* src_host,
+                                         int kv_pos, void* stream);
+
 // Sets a slot's KV position (the prefix-cache restore rewinds it to the checkpoint boundary;
 // the caller only ever sets a position the slot has actually reached).
 void c3_gpu_bridge_set_kv_pos(C3GpuBridge engine, int slot, int pos);

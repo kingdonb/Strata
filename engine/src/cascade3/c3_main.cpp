@@ -130,6 +130,7 @@
 //   g++ -O2 -std=c++20 -Wall -Wextra c3_main.cpp -o strata-cascade3
 #include "c3_config.hpp"
 #include "c3_prefix_cache.hpp"
+#include "c3_host_snap_cache.hpp"
 #include "plan/c3_memory_plan.hpp"
 #include "loader/c3_safetensors.hpp"
 #include "runtime/c3_forward.hpp"
@@ -2011,6 +2012,8 @@ class GpuEngine {
 public:
     GpuEngine(const C3Config& cfg, int n_slots, long long ctx_asked)
         : cfg_(cfg), n_slots_(n_slots),
+          live_tokens_(static_cast<size_t>(n_slots > 0 ? n_slots : 1)),
+          snap_budget_bytes_(parse_snap_budget_()),
           slot_rings_(static_cast<size_t>(n_slots > 0 ? n_slots : 1)) {
         kv_cap_ = ctx_asked < static_cast<long long>(cfg.context_length)
                       ? static_cast<int>(ctx_asked)
@@ -2149,10 +2152,47 @@ public:
                 size_t lcp = 0;
                 for (const C3PrefixRingEntry& e : ring.entries)
                     if (e.ck.valid) lcp = std::max(lcp, c3_prefix_lcp(e.ck.tokens, req.prompt));
+                // Before the reset destroys the slot's live state, stash it (and every ring
+                // checkpoint the prune below would drop) into the host snapshot cache - the
+                // side-request shape, where an unrelated prompt lands on a slot that holds a
+                // long conversation.  Best effort: never fails the request.
+                stash_host_snaps_(req.prompt);
                 if (!reset_slot_(cur_slot_, err)) return false;
                 std::fprintf(stderr, "[c3] prefix_cache: miss lcp=%zu/%zu tokens\n", lcp,
                              req.prompt.size());
+                // The host snapshot lookup: the longest self-contained boundary the prompt
+                // strictly extends.  On a hit the snapshot's Mamba-2 halves and its KV
+                // prefix [0, reuse) come back H2D, the KV position rewinds, and the prefill
+                // below feeds only the new suffix.  A failed restore leaves the slot at the
+                // reset state (kv_pos 0) and falls through to the full prefill - the cache
+                // is an optimization, never a failure source.
+                if (snap_budget_bytes_ > 0) {
+                    size_t snap_reuse = 0;
+                    const size_t snap_idx = c3_host_snap_lookup(host_snaps_, req.prompt,
+                                                                snap_reuse);
+                    if (snap_idx != kC3HostSnapNone) {
+                        const auto snap_t0 = std::chrono::steady_clock::now();
+                        std::string snap_err;
+                        if (restore_host_snap_(snap_idx, snap_reuse, snap_err)) {
+                            start = snap_reuse;
+                            const double snap_ms = std::chrono::duration<double, std::milli>(
+                                                       std::chrono::steady_clock::now() - snap_t0)
+                                                       .count();
+                            std::fprintf(stderr,
+                                         "[c3] prefix_cache: host_snap hit %zu/%zu (%.1f ms)\n",
+                                         snap_reuse, req.prompt.size(), snap_ms);
+                        } else {
+                            std::fprintf(stderr, "[c3] prefix_cache: host_snap restore failed: "
+                                                 "%s (full prefill follows)\n",
+                                         snap_err.c_str());
+                        }
+                    }
+                }
             }
+            // After the prefill the slot will have consumed exactly this prompt (a ring or
+            // host hit restores [0, reuse) and the prefill feeds the suffix; a miss prefills
+            // it all), so this is the stream the next request's live stash reads.
+            live_tokens_[static_cast<size_t>(cur_slot_)] = req.prompt;
             // The KV-plane provenance rule (c3_prefix_cache.hpp): this request's prefill
             // rewrites the slot's planes, so only entries that are strict prefixes of the new
             // prompt stay sound; the hit entry is one of them.  Recycle what goes.
@@ -2160,6 +2200,10 @@ public:
             c3_ring_prune(ring, req.prompt, &pruned);
             for (const size_t tag : pruned)
                 ckpt_pools_[static_cast<size_t>(cur_slot_)].free_pairs.push_back(tag);
+            // After the prefill the slot will have consumed exactly this prompt (a ring or
+            // host hit restores [0, reuse) and the prefill feeds the suffix; a miss prefills
+            // it all), so this is the stream the next request's live stash reads.
+            live_tokens_[static_cast<size_t>(cur_slot_)] = req.prompt;
             int tok = 0;
             const size_t n_prompt = req.prompt.size();
             const auto pp_t0 = std::chrono::steady_clock::now();
@@ -2217,9 +2261,14 @@ public:
             next_id = tok;
             return true;
         }
-        if (sampled) return sample_next_(cur_slot_, generated.back(), req, next_id, err);
+        if (sampled) {
+            if (!sample_next_(cur_slot_, generated.back(), req, next_id, err)) return false;
+            live_tokens_[static_cast<size_t>(cur_slot_)].push_back(generated.back());
+            return true;
+        }
         int tok = 0;
         if (!decode_tok_(cur_slot_, generated.back(), tok, err)) return false;
+        live_tokens_[static_cast<size_t>(cur_slot_)].push_back(generated.back());
         next_id = tok;
         return true;
     }
@@ -2441,6 +2490,7 @@ public:
     int kv_capacity() const { return kv_cap_; }
     bool ctx_clamped() const { return ctx_clamped_; }
     int prefill_chunk_cap() const { return prefill_chunk_cap_; }
+    size_t host_snap_budget() const { return snap_budget_bytes_; }
     size_t trunk_bytes() const { return trunk_.bytes; }
     size_t engine_vram_bytes() const { return gpu::bridge::c3_gpu_bridge_vram_bytes(eng_); }
     size_t engine_pinned_bytes() const { return gpu::bridge::c3_gpu_bridge_pinned_bytes(eng_); }
@@ -3073,6 +3123,148 @@ private:
         return true;
     }
 
+    // ---- the host-RAM conversation snapshot cache (c3_host_snap_cache.hpp) ----
+
+    // The stash hook, on a ring miss, before reset_slot_ destroys the slot's live state: copy
+    // (a) the whole consumed stream (the prompt plus the fed generated tokens - the live
+    // state's KV and Mamba-2 halves, straight out of the planes and the pools) and (b) every
+    // ring checkpoint the coming prune will drop (its boundary Mamba-2 lives in the slot's
+    // device buffer pair; its KV slice is still plane-sound, every ring entry's tokens being
+    // a prefix of the live stream).  (b) is the safety net for a next prompt that
+    // re-tokenizes the previous reply differently: the prompt boundary it diverges past is
+    // then the only sound reuse left.  Best effort throughout - a refused or failed stash is
+    // logged and skipped, never a failure source.
+    void stash_host_snaps_(const std::vector<int>& prompt) {
+        if (snap_budget_bytes_ == 0) return;
+        const size_t slot = static_cast<size_t>(cur_slot_);
+        const int kv_pos = gpu::bridge::c3_gpu_bridge_kv_pos(eng_, cur_slot_);
+        if (kv_pos > 0 && live_tokens_[slot].size() == static_cast<size_t>(kv_pos) &&
+            c3_host_snap_bytes(kv_pos) <= snap_budget_bytes_) {
+            C3HostSnap snap;
+            std::string why;
+            if (!fill_live_snap_(snap, kv_pos, why) || !insert_snap_(std::move(snap), why))
+                std::fprintf(stderr, "[c3] prefix_cache: host_snap stash skipped: %s\n",
+                             why.c_str());
+        }
+        for (const C3PrefixRingEntry& e : slot_rings_[slot].entries) {
+            if (!e.ck.valid) continue;
+            const bool kept = prompt.size() > e.ck.tokens.size() &&
+                              std::memcmp(prompt.data(), e.ck.tokens.data(),
+                                          e.ck.tokens.size() * sizeof(int)) == 0;
+            if (kept) continue;  // a strict prefix of the new prompt: prune keeps it, planes
+                                 // stay sound, the ring still serves it for free
+            C3HostSnap snap;
+            std::string why;
+            if (!fill_pair_snap_(snap, e, why) || !insert_snap_(std::move(snap), why))
+                std::fprintf(stderr, "[c3] prefix_cache: host_snap stash skipped: %s\n",
+                             why.c_str());
+        }
+    }
+
+    // Sizes and fills the live snapshot: the Mamba-2 halves D2H out of the engine's pools
+    // (the bridge's host-kind save), the KV prefix [0, kv_pos) D2H out of the planes.
+    bool fill_live_snap_(C3HostSnap& snap, int kv_pos, std::string& err) {
+        const size_t slot = static_cast<size_t>(cur_slot_);
+        snap.tokens = live_tokens_[slot];
+        snap.kv_pos = kv_pos;
+        snap.kv.resize(c3_host_snap_kv_bytes(kv_pos));
+        snap.conv.resize(mamba_conv_bytes_());
+        snap.ssm.resize(mamba_ssm_bytes_());
+        int rc = gpu::bridge::c3_gpu_bridge_save_slot_states_host(
+            eng_, cur_slot_,
+            reinterpret_cast<float*>(snap.conv.data()),
+            reinterpret_cast<float*>(snap.ssm.data()), stream_);
+        if (rc == 0)
+            rc = gpu::bridge::c3_gpu_bridge_save_slot_kv_prefix(eng_, cur_slot_, snap.kv.data(),
+                                                                kv_pos, stream_);
+        if (rc != 0) {
+            err = std::string("gpu host-snap live save: ") +
+                  cudaGetErrorString(static_cast<cudaError_t>(rc));
+            return false;
+        }
+        return true;
+    }
+
+    // Sizes and fills a dropped ring checkpoint's snapshot: the Mamba-2 halves D2H straight
+    // from the entry's device buffer pair, the KV prefix [0, e.ck.kv_pos) D2H out of the
+    // planes (still sound at this moment: the reset has not run).
+    bool fill_pair_snap_(C3HostSnap& snap, const C3PrefixRingEntry& e, std::string& err) {
+        const size_t slot = static_cast<size_t>(cur_slot_);
+        snap.tokens = e.ck.tokens;
+        snap.kv_pos = e.ck.kv_pos;
+        snap.kv.resize(c3_host_snap_kv_bytes(e.ck.kv_pos));
+        snap.conv.resize(mamba_conv_bytes_());
+        snap.ssm.resize(mamba_ssm_bytes_());
+        const CkptPool& pool = ckpt_pools_[slot];
+        int rc = static_cast<int>(cudaErrorInvalidValue);
+        if (e.tag < pool.conv.size() && e.tag < pool.ssm.size()) {
+            rc = static_cast<int>(cudaMemcpyAsync(snap.conv.data(), pool.conv[e.tag],
+                                                  snap.conv.size(), cudaMemcpyDeviceToHost,
+                                                  stream_));
+            if (rc == 0)
+                rc = static_cast<int>(cudaMemcpyAsync(snap.ssm.data(), pool.ssm[e.tag],
+                                                      snap.ssm.size(), cudaMemcpyDeviceToHost,
+                                                      stream_));
+        }
+        if (rc == 0)
+            rc = gpu::bridge::c3_gpu_bridge_save_slot_kv_prefix(
+                eng_, cur_slot_, snap.kv.data(), e.ck.kv_pos, stream_);
+        if (rc != 0) {
+            err = std::string("gpu host-snap checkpoint save: ") +
+                  cudaGetErrorString(static_cast<cudaError_t>(rc));
+            return false;
+        }
+        return true;
+    }
+
+    // Inserts a filled snapshot (the guards and the LRU + budget eviction live in
+    // c3_host_snap_save) and logs the save.
+    bool insert_snap_(C3HostSnap&& snap, std::string& err) {
+        const size_t kv_pos = static_cast<size_t>(snap.kv_pos);
+        const size_t idx = c3_host_snap_save(host_snaps_, std::move(snap), snap_budget_bytes_,
+                                             kC3HostSnapMaxEntries);
+        if (idx == kC3HostSnapNone) {
+            err = "gpu host-snap save refused (the drift guard or the budget)";
+            return false;
+        }
+        char buf[96];
+        std::snprintf(buf, sizeof buf, "[c3] prefix_cache: host_snap saved %zu tokens (%.1f MiB)",
+                      kv_pos, static_cast<double>(c3_host_snap_bytes(static_cast<int>(kv_pos))) /
+                                  (1024.0 * 1024.0));
+        std::fprintf(stderr, "%s\n", buf);
+        return true;
+    }
+
+    // The host-hit restore: the snapshot's Mamba-2 halves and its KV prefix [0, reuse) come
+    // back H2D, then the KV position rewinds to the boundary.  Returns false on any CUDA
+    // error (the caller falls through to a full prefill from the reset state - kv_pos is
+    // still 0 there, so the prefill rebuilds everything the failed restore may have touched).
+    bool restore_host_snap_(size_t idx, size_t reuse, std::string& err) {
+        C3HostSnap& snap = host_snaps_.entries[idx];
+        int rc = gpu::bridge::c3_gpu_bridge_restore_slot_states_host(
+            eng_, cur_slot_, reinterpret_cast<const float*>(snap.conv.data()),
+            reinterpret_cast<const float*>(snap.ssm.data()), stream_);
+        if (rc == 0)
+            rc = gpu::bridge::c3_gpu_bridge_restore_slot_kv_prefix(
+                eng_, cur_slot_, snap.kv.data(), static_cast<int>(reuse), stream_);
+        if (rc != 0) {
+            err = std::string("gpu host-snap restore: ") +
+                  cudaGetErrorString(static_cast<cudaError_t>(rc));
+            return false;
+        }
+        gpu::bridge::c3_gpu_bridge_set_kv_pos(eng_, cur_slot_, static_cast<int>(reuse));
+        return true;
+    }
+
+    size_t mamba_conv_bytes_() const {
+        return static_cast<size_t>(cfg_.num_mamba) *
+               static_cast<size_t>(C3Mamba2Dims::kConvStatePerSlot) * sizeof(float);
+    }
+    size_t mamba_ssm_bytes_() const {
+        return static_cast<size_t>(cfg_.num_mamba) *
+               static_cast<size_t>(C3Mamba2Dims::kSsmStatePerSlot) * sizeof(float);
+    }
+
     bool decode_tok_(int slot, int token, int& out, std::string& err, bool need_logits = true) {
         if (token < 0 || static_cast<long long>(token) >= static_cast<long long>(cfg_.vocab_size)) {
             err = "token_out_of_range";
@@ -3165,6 +3357,30 @@ private:
     // kv_pos bookkeeping per slot, and the Mamba-2 floats in each slot's pool of device
     // buffer pairs (up to kC3PrefixRingCapacity pairs, ~47.6 MiB a pair, lazily cudaMalloc'd
     // on the first saves; evicted/pruned pairs wait in free_pairs for the slot's next save)
+
+    // The host-RAM conversation snapshot cache (c3_host_snap_cache.hpp): one GLOBAL cache of
+    // self-contained snapshots - a stash carries its own KV bytes, so unlike a ring
+    // checkpoint it is subject to no provenance rule, stays sound forever, and any slot can
+    // adopt it (eviction is LRU + budget only).  live_tokens_[slot] tracks the stream the
+    // slot has consumed (the prompt plus the fed generated tokens), which the live stash
+    // reads and the drift guard checks.  snap_budget_bytes_ is STRATA_C3_HOST_SNAP_MB in
+    // bytes; 0 turns the feature off entirely.
+    C3HostSnapCache host_snaps_;
+    std::vector<std::vector<int>> live_tokens_;  // [slot]
+    size_t snap_budget_bytes_ = 0;
+
+    // STRATA_C3_HOST_SNAP_MB: the snapshot cache's host budget in MiB (default 2048; 0 turns
+    // the feature off; a garbage value keeps the default).  Parsed once, at construction.
+    static size_t parse_snap_budget_() {
+        const char* v = std::getenv("STRATA_C3_HOST_SNAP_MB");
+        if (v == nullptr || *v == '\0') return 2048ull * 1024ull * 1024ull;
+        char* end = nullptr;
+        const long mb = std::strtol(v, &end, 10);
+        if (end == v || mb < 0) return 2048ull * 1024ull * 1024ull;
+        if (mb == 0) return 0;
+        return static_cast<size_t>(mb) * 1024ull * 1024ull;
+    }
+
     struct CkptPool {
         std::vector<float*> conv;       // [pair], device, allocated on the first saves
         std::vector<float*> ssm;        // [pair], device
@@ -3285,6 +3501,15 @@ int run_serve_gpu(const Args& a, const C3Config& cfg) {
     }
     log_line("gpu: greedy decode = the on-card argmax; temperature > 0 samples on the card "
              "(the exact host sampler answers the overflow/tail rows)");
+    {
+        const size_t snap_mb = engine.host_snap_budget() / (1024 * 1024);
+        log_line(snap_mb > 0
+                     ? "gpu: host snapshots on: the conversation state a side request would "
+                       "destroy is stashed to host RAM and restored on the next turn of that "
+                       "conversation (budget " +
+                           std::to_string(snap_mb) + " MB, cap 4 entries; STRATA_C3_HOST_SNAP_MB)"
+                     : "gpu: host snapshots off (STRATA_C3_HOST_SNAP_MB=0)");
+    }
 
     c3serve::C3SessionOptions opts;
     opts.engine_name = "0.1.89.1";
