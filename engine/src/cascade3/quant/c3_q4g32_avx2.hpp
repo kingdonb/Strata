@@ -166,8 +166,13 @@ inline void c3_q4g32_gemv_rows_avx2(const uint8_t* packed, const float* x, int c
 #endif  // C3_Q4G32_AVX2_X86_GNUC
 
 // The public dispatch entry: AVX2 where the CPU has it, the scalar spec everywhere else.
+// The argument validation lives here, ahead of the dispatch, so neither path ever sees a
+// shape it cannot handle.
 inline void c3_q4g32_gemv_rows_cpu(const uint8_t* packed, const float* x, int cols,
                                    int n_rows, float* out, bool apply_squ_relu) {
+    if (!c3_q4g32_cols_ok(cols) || packed == nullptr || x == nullptr || out == nullptr ||
+        n_rows <= 0)
+        return;
     if (c3_q4g32_cpu_has_avx2()) {
 #if C3_Q4G32_AVX2_X86_GNUC
         c3_q4g32_gemv_rows_avx2(packed, x, cols, n_rows, out, apply_squ_relu);

@@ -27,8 +27,15 @@
 //   8. the .c3q container: header + entry write/read round-trip with every dtype and a
 //      127-byte name, and the strict rejects (bad magic, wrong version, wrong group size,
 //      non-zero reserved, truncated table, unknown dtype, pad bytes set, a name without a
-//      NUL, a data_bytes that disagrees with the dtype's footprint).
+//      NUL, a data_bytes that disagrees with the dtype's footprint);
+//   9. the AVX2 row-tiled GEMV (c3_q4g32_avx2.hpp): gemv_rows_cpu tracks dot_row_fp32
+//      (1e-4 absolute on real-magnitude data, 1e-4 relative on std-normal data), the fused
+//      squared-ReLU flag stores squ(raw) bitwise and tracks the scalar chain within the
+//      composed bound, the edge rows (all-zero, all-negative, the reserved q = -8 nibble,
+//      extreme FP16 scales) behave, the degenerate shapes write nothing, and a row's bits
+//      never depend on which 4-row tile it sat in.
 #include "c3_q4g32.hpp"
+#include "c3_q4g32_avx2.hpp"
 
 #include "../c3_config.hpp"
 
@@ -452,6 +459,194 @@ void test_dot_parity() {
           "a cols the format does not apply to dots to 0");
 }
 
+// ---- 7b: the AVX2 row-tiled GEMV (c3_q4g32_avx2.hpp) ----
+//
+// c3_q4g32_gemv_rows_cpu() is the dispatcher the CPU MoE pool calls: on an AVX2 host it
+// runs the target-attributed kernel, everywhere else (ARM64, older x86_64, MSVC) the
+// scalar fallback - so every check here runs on any host, through whichever path the
+// machine has.  The kernel folds each group's scale after a lane-summed 32-element
+// partial dot, a different FP32 addition order than dot_row_fp32's serial chain, so the
+// raw-dot parity is a 1e-4 absolute bound on real-magnitude data (the normed activations
+// and Q4G32 weights a serving step sees) and a 1e-4 relative bound on std-normal data;
+// the fused squared-ReLU flag is bitwise squ(raw) of the same kernel (it applies at the
+// same store point with the same rounding) and tracks the scalar chain within the bound
+// that magnification gives (|a^2 - b^2| <= |a - b| * (|a| + |b|)).
+
+void test_avx2_gemv_parity() {
+    // Realistic serving magnitudes: normed activations ~N(0, 0.05), weights ~N(0, 0.02).
+    struct Case {
+        int cols;
+        int rows;
+    };
+    const Case cases[] = {{2688, 1856}, {1856, 2688}, {2688, 1}, {2688, 3},
+                          {2688, 5},    {2688, 7},    {1856, 2},  {1856, 6},
+                          {64, 1},      {64, 3},      {64, 5},    {64, 7},
+                          {32, 4}};
+    SplitMix64 rng(0x5EEDC3A7ull);
+    for (const Case& cs : cases) {
+        const int cols = cs.cols;
+        const int rows = cs.rows;
+        const size_t rb = c3_q4g32_row_bytes(cols);
+        std::vector<uint8_t> packed(static_cast<size_t>(rows) * rb, 0);
+        std::vector<float> w(static_cast<size_t>(cols));
+        for (int r = 0; r < rows; ++r) {
+            for (int i = 0; i < cols; ++i) w[static_cast<size_t>(i)] = 0.02f * gaussian(rng);
+            c3_q4g32_pack_row(w.data(), cols, packed.data() + static_cast<size_t>(r) * rb);
+        }
+        std::vector<float> x(static_cast<size_t>(cols));
+        for (int i = 0; i < cols; ++i) x[static_cast<size_t>(i)] = 0.05f * gaussian(rng);
+        std::vector<float> raw(static_cast<size_t>(rows), -999.0f);
+        std::vector<float> squ(static_cast<size_t>(rows), -999.0f);
+        c3_q4g32_gemv_rows_cpu(packed.data(), x.data(), cols, rows, raw.data(), false);
+        c3_q4g32_gemv_rows_cpu(packed.data(), x.data(), cols, rows, squ.data(), true);
+        float worst_raw = 0.0f;
+        float worst_squ_slack = -1e30f;  // <= 0 keeps the composed bound
+        int squ_bit_bad = 0;
+        for (int r = 0; r < rows; ++r) {
+            const size_t ri = static_cast<size_t>(r);
+            const float v =
+                c3_q4g32_dot_row_fp32(packed.data() + ri * rb, x.data(), cols);
+            worst_raw = std::max(worst_raw, std::fabs(raw[ri] - v));
+            const float want = raw[ri] > 0.0f ? raw[ri] * raw[ri] : 0.0f;
+            if (std::memcmp(&squ[ri], &want, sizeof(float)) != 0) ++squ_bit_bad;
+            const float want_squ = v > 0.0f ? v * v : 0.0f;
+            const float bound = 1e-4f * (std::fabs(raw[ri]) + std::fabs(v)) + 1e-6f;
+            worst_squ_slack = std::max(worst_squ_slack, std::fabs(squ[ri] - want_squ) - bound);
+        }
+        const std::string tag = " (cols " + std::to_string(cols) + ", rows " +
+                                std::to_string(rows) + ")";
+        check_msg(worst_raw < 1e-4f,
+                  "gemv_rows tracks dot_row_fp32" + tag + " (max_abs_diff " +
+                  std::to_string(worst_raw) + ")");
+        check_msg(squ_bit_bad == 0, "the fused squ_relu flag stores squ(raw) bitwise" + tag);
+        check_msg(worst_squ_slack <= 0.0f,
+                  "the fused squ_relu tracks the scalar chain within the composed bound" + tag);
+    }
+
+    // std-normal data (the file's other tests' magnitude): parity in the relative form.
+    {
+        const int cols = 2688;
+        const int rows = 4;
+        const size_t rb = c3_q4g32_row_bytes(cols);
+        std::vector<uint8_t> packed(static_cast<size_t>(rows) * rb, 0);
+        std::vector<float> w(static_cast<size_t>(cols));
+        for (int r = 0; r < rows; ++r) {
+            for (int i = 0; i < cols; ++i) w[static_cast<size_t>(i)] = gaussian(rng);
+            c3_q4g32_pack_row(w.data(), cols, packed.data() + static_cast<size_t>(r) * rb);
+        }
+        std::vector<float> x(static_cast<size_t>(cols));
+        for (int i = 0; i < cols; ++i) x[static_cast<size_t>(i)] = gaussian(rng);
+        for (int r = 0; r < rows; ++r) {
+            const size_t ri = static_cast<size_t>(r);
+            float raw = 0.0f;
+            c3_q4g32_gemv_rows_cpu(packed.data() + ri * rb, x.data(), cols, 1, &raw, false);
+            const float v = c3_q4g32_dot_row_fp32(packed.data() + ri * rb, x.data(), cols);
+            const float bound = 1e-4f * std::max(1.0f, std::fabs(v));
+            check_msg(std::fabs(raw - v) < bound,
+                      "gemv_rows tracks dot_row_fp32 on std-normal data (row " +
+                      std::to_string(r) + ")");
+        }
+    }
+
+    // Edge rows.
+    {
+        // An all-zero row (scale 0, nibbles 0): exact 0 raw and squ.
+        std::vector<uint8_t> packed(2 * c3_q4g32_row_bytes(64), 0);
+        std::vector<float> x(64, 1.0f);
+        std::vector<float> out(2, -1.0f);
+        c3_q4g32_gemv_rows_cpu(packed.data(), x.data(), 64, 2, out.data(), true);
+        check(out[0] == 0.0f && out[1] == 0.0f, "an all-zero row dots (and squ's) to exact 0");
+    }
+    {
+        // Every nibble -7 against positive x: the raw dot is negative, squ stores exact 0.
+        std::vector<uint8_t> packed(c3_q4g32_row_bytes(32), 0);
+        uint8_t* g = packed.data();
+        g[0] = 0x00;
+        g[1] = 0x3C;  // scale 1.0
+        for (int k = 0; k < 16; ++k) g[2 + k] = 0x99;
+        std::vector<float> x(32, 0.5f);
+        std::vector<float> out(1, -1.0f);
+        c3_q4g32_gemv_rows_cpu(packed.data(), x.data(), 32, 1, out.data(), true);
+        check(out[0] == 0.0f, "an all-negative dot squ's to exact 0");
+        c3_q4g32_gemv_rows_cpu(packed.data(), x.data(), 32, 1, out.data(), false);
+        check(out[0] == c3_q4g32_dot_row_fp32(packed.data(), x.data(), 32),
+              "the raw negative dot matches the scalar spec");
+    }
+    {
+        // The reserved nibble 0 (q = -8, a pack the quantizer never writes) and the
+        // extreme FP16 scales: parity in the relative form, squ bitwise squ(raw).
+        const uint16_t scales[2] = {0x7BFF /* 65504, the biggest finite half */,
+                                    0x0001 /* the smallest subnormal */};
+        for (int sc = 0; sc < 2; ++sc) {
+            std::vector<uint8_t> packed(c3_q4g32_row_bytes(32), 0);
+            uint8_t* g = packed.data();
+            g[0] = static_cast<uint8_t>(scales[sc] & 0xFFu);
+            g[1] = static_cast<uint8_t>(scales[sc] >> 8);
+            for (int k = 0; k < 16; ++k) g[2 + k] = 0x00;
+            std::vector<float> x(32, 1.0f);
+            float raw = 0.0f;
+            float squv = 0.0f;
+            c3_q4g32_gemv_rows_cpu(packed.data(), x.data(), 32, 1, &raw, false);
+            c3_q4g32_gemv_rows_cpu(packed.data(), x.data(), 32, 1, &squv, true);
+            const float v = c3_q4g32_dot_row_fp32(packed.data(), x.data(), 32);
+            const double denom = std::fabs(static_cast<double>(v));
+            const double rel = denom > 0.0
+                                   ? std::fabs(static_cast<double>(raw) - static_cast<double>(v)) /
+                                         denom
+                                   : 0.0;
+            check_msg(rel < 1e-4,
+                      "the reserved nibble 0 (q = -8) dots the same in both paths at FP16 "
+                      "scale bits " + hex16(scales[sc]));
+            const float want = raw > 0.0f ? raw * raw : 0.0f;
+            check_msg(std::memcmp(&squv, &want, sizeof(float)) == 0,
+                      "extreme-scale squ stays bitwise squ(raw) at FP16 scale bits " +
+                      hex16(scales[sc]));
+        }
+    }
+    {
+        // The degenerate shapes write nothing.
+        std::vector<uint8_t> packed(c3_q4g32_row_bytes(64), 0);
+        std::vector<float> x(64, 1.0f);
+        float out[2] = {-1.0f, -2.0f};
+        c3_q4g32_gemv_rows_cpu(packed.data(), x.data(), 64, 0, out, false);
+        check(out[0] == -1.0f && out[1] == -2.0f, "n_rows == 0 writes nothing");
+        c3_q4g32_gemv_rows_cpu(nullptr, x.data(), 64, 2, out, false);
+        check(out[0] == -1.0f, "a null packed pointer writes nothing");
+        c3_q4g32_gemv_rows_cpu(packed.data(), nullptr, 64, 2, out, false);
+        check(out[0] == -1.0f, "a null x writes nothing");
+        c3_q4g32_gemv_rows_cpu(packed.data(), x.data(), 33, 2, out, false);
+        check(out[0] == -1.0f, "a cols the format does not apply to writes nothing");
+    }
+    {
+        // A row's bits never depend on the tile it sat in: 9 rows (two full tiles plus a
+        // one-lane tail) batched give the same bits as 9 solo calls, squ flag on and off.
+        // This is the property the CPU MoE pool's cross-thread determinism stands on.
+        const int cols = 1856;
+        const int rows = 9;
+        const size_t rb = c3_q4g32_row_bytes(cols);
+        std::vector<uint8_t> packed(static_cast<size_t>(rows) * rb, 0);
+        std::vector<float> w(static_cast<size_t>(cols));
+        for (int r = 0; r < rows; ++r) {
+            for (int i = 0; i < cols; ++i) w[static_cast<size_t>(i)] = 0.02f * gaussian(rng);
+            c3_q4g32_pack_row(w.data(), cols, packed.data() + static_cast<size_t>(r) * rb);
+        }
+        std::vector<float> x(static_cast<size_t>(cols));
+        for (int i = 0; i < cols; ++i) x[static_cast<size_t>(i)] = 0.05f * gaussian(rng);
+        std::vector<float> batch(static_cast<size_t>(rows), 0.0f);
+        std::vector<float> solo(static_cast<size_t>(rows), 0.0f);
+        for (int mode = 0; mode < 2; ++mode) {
+            c3_q4g32_gemv_rows_cpu(packed.data(), x.data(), cols, rows, batch.data(), mode != 0);
+            for (int r = 0; r < rows; ++r)
+                c3_q4g32_gemv_rows_cpu(packed.data() + static_cast<size_t>(r) * rb, x.data(),
+                                       cols, 1, &solo[static_cast<size_t>(r)], mode != 0);
+            check_msg(std::memcmp(batch.data(), solo.data(),
+                                  static_cast<size_t>(rows) * sizeof(float)) == 0,
+                      "a row's bits do not depend on the tile it sat in (squ flag " +
+                      std::to_string(mode) + ")");
+        }
+    }
+}
+
 // ---- 8: the container ----
 
 void test_container_roundtrip() {
@@ -632,6 +827,7 @@ int main() {
     test_extremes();
     test_gaussian_cos();
     test_dot_parity();
+    test_avx2_gemv_parity();
     test_container_roundtrip();
     test_container_rejects();
 
