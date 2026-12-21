@@ -55,6 +55,6 @@
 
 ## PR
 
-- [ ] Open the pull request against **kingdonb/Strata** (never upstream Niko1221/Strata),
+- [~] Open the pull request against **kingdonb/Strata** (never upstream Niko1221/Strata),
       title `[Engine] …`, body filling `.github/pull_request_template.md` verbatim;
       bandwidth-waste figures labeled as static analysis, chudmax numbers as measurements.
