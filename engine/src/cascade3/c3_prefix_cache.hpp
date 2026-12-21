@@ -10,6 +10,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <vector>
 
@@ -69,6 +70,139 @@ inline void c3_mamba2_layer_restore(C3Mamba2States& states, int slot, const floa
                                     const float* ssm_src) {
     std::memcpy(states.conv(slot), conv_src, C3Mamba2Dims::kConvStatePerSlot * sizeof(float));
     std::memcpy(states.ssm(slot), ssm_src, C3Mamba2Dims::kSsmStatePerSlot * sizeof(float));
+}
+
+// ---- the multi-checkpoint ring ---------------------------------------------------
+//
+// The per-slot cache generalized from one checkpoint to a small LRU ring (agentic sessions
+// retry, branch and truncate_history_thinking their way to prompts that share a long prefix
+// with an OLDER turn rather than strictly extending the latest one).  The soundness rule is
+// the same per entry: a snapshot is only ever restored at exactly the boundary it was taken
+// at - a hit's reuse length is always an entry's whole tokens.size(), never an interior
+// common prefix of it.
+//
+// One rule the callers must keep (the KV-plane provenance rule): a full prefill from reset
+// rewrites the slot's KV planes, so after a request with prompt P an entry is only sound
+// while its tokens are a strict prefix of P.  The engines call c3_ring_prune(ring, P) on
+// every new request - after the hit lookup (the hit entry survives it), before the prefill
+// - and c3_ring_save(ring, P, ...) after the prefill completes.  Pruning before the prefill
+// is safe even when the prefill then fails: prefix entries' plane region is either untouched
+// (the hit path) or rewritten with the same tokens from reset (the miss path).
+
+// Ring capacity per slot: 4 checkpoints x ~47.6 MiB of Mamba-2 floats each, allocated only
+// as slots actually save (the engines' buffer-pair pools grow lazily up to this).
+inline constexpr size_t kC3PrefixRingCapacity = 4;
+
+// The "no tag" sentinel: a ring entry's tag is the caller's buffer-pair index (the engines
+// store it there; this header never touches the floats), kC3PrefixRingNoTag when unset.
+inline constexpr size_t kC3PrefixRingNoTag = static_cast<size_t>(-1);
+
+struct C3PrefixRingEntry {
+    C3PrefixCheckpoint ck;
+    size_t tag = kC3PrefixRingNoTag;  // the caller's buffer-pair index for ck's floats
+    uint64_t stamp = 0;               // LRU clock, bumped on every save touching the entry
+};
+
+struct C3PrefixRing {
+    std::vector<C3PrefixRingEntry> entries;  // at most kC3PrefixRingCapacity, all valid
+    uint64_t clock = 0;                      // the LRU stamp source
+};
+
+// Evicts the least recently used entry and reports its tag, so the caller recycles the
+// entry's buffer pair.  Returns false only on an empty ring.
+inline bool c3_ring_evict_lru(C3PrefixRing& ring, size_t* evicted_tag) {
+    if (ring.entries.empty()) return false;
+    size_t oldest = 0;
+    for (size_t i = 1; i < ring.entries.size(); ++i)
+        if (ring.entries[i].stamp < ring.entries[oldest].stamp) oldest = i;
+    if (evicted_tag) *evicted_tag = ring.entries[oldest].tag;
+    ring.entries.erase(ring.entries.begin() + static_cast<std::ptrdiff_t>(oldest));
+    return true;
+}
+
+// Saves one checkpoint into the ring: the entry index it lives at afterwards.  An entry with
+// identical tokens is refreshed in place (stamp, kv_pos, tag) and its displaced old tag is
+// reported through *evicted_tag so the caller recycles the pair it just filled; otherwise
+// the entry is inserted, evicting the LRU entry first when the ring is at capacity.  Every
+// reported evicted_tag != kC3PrefixRingNoTag is a buffer pair the caller may reuse or free.
+inline size_t c3_ring_save(C3PrefixRing& ring, const std::vector<int>& tokens, int kv_pos,
+                           size_t tag, size_t* evicted_tag) {
+    if (evicted_tag) *evicted_tag = kC3PrefixRingNoTag;
+    for (size_t i = 0; i < ring.entries.size(); ++i) {
+        C3PrefixRingEntry& e = ring.entries[i];
+        if (e.ck.tokens != tokens) continue;
+        const size_t displaced = (e.tag != tag) ? e.tag : kC3PrefixRingNoTag;
+        e.ck.kv_pos = kv_pos;
+        e.ck.valid = true;
+        e.tag = tag;
+        e.stamp = ++ring.clock;
+        if (evicted_tag) *evicted_tag = displaced;
+        return i;
+    }
+    if (ring.entries.size() >= kC3PrefixRingCapacity) {
+        size_t displaced = kC3PrefixRingNoTag;
+        c3_ring_evict_lru(ring, &displaced);
+        if (evicted_tag) *evicted_tag = displaced;
+    }
+    C3PrefixRingEntry e;
+    e.ck.tokens = tokens;
+    e.ck.kv_pos = kv_pos;
+    e.ck.valid = true;
+    e.tag = tag;
+    e.stamp = ++ring.clock;
+    ring.entries.push_back(std::move(e));
+    return ring.entries.size() - 1;
+}
+
+// The ring's hit test: the LONGEST valid checkpoint that is a strict prefix of the prompt -
+// the single checkpoint's c3_prefix_cache_hit rule, applied per entry and maximized.  On
+// hit, *reuse_len is the matched entry's tokens.size() (its exact boundary; the engines
+// rewind to it and prefill the suffix) and *entry_index identifies the ring entry (its tag
+// is the buffer pair to restore from).  Every other shape - no matching entry, an
+// equal-length repeat, a shorter prompt, a divergence anywhere - is a miss and the caller
+// prefills from 0.
+inline bool c3_ring_hit(const C3PrefixRing& ring, const std::vector<int>& prompt,
+                        size_t& reuse_len, size_t* entry_index) {
+    size_t best = kC3PrefixRingNoTag;
+    for (size_t i = 0; i < ring.entries.size(); ++i) {
+        const C3PrefixCheckpoint& ck = ring.entries[i].ck;
+        if (!ck.valid || ck.tokens.empty() || prompt.size() <= ck.tokens.size()) continue;
+        if (std::memcmp(prompt.data(), ck.tokens.data(), ck.tokens.size() * sizeof(int)) != 0)
+            continue;
+        if (best == kC3PrefixRingNoTag ||
+            ck.tokens.size() > ring.entries[best].ck.tokens.size())
+            best = i;
+    }
+    if (best == kC3PrefixRingNoTag) return false;
+    reuse_len = ring.entries[best].ck.tokens.size();
+    if (entry_index) *entry_index = best;
+    return true;
+}
+
+// Drops every entry whose tokens are NOT a strict prefix of the prompt (an entry equal in
+// length to the prompt goes too - there is no snapshot boundary to reuse below it and the
+// request's own save re-references it fresh).  This is the KV-plane provenance rule from
+// the block comment above; call it on every new request, after the hit lookup and before
+// the prefill.  Reports the removed entries' tags in removal order (buffer pairs to
+// recycle) and returns how many entries went.
+inline size_t c3_ring_prune(C3PrefixRing& ring, const std::vector<int>& prompt,
+                            std::vector<size_t>* evicted_tags) {
+    size_t removed = 0;
+    size_t i = 0;
+    while (i < ring.entries.size()) {
+        const C3PrefixCheckpoint& ck = ring.entries[i].ck;
+        const bool keep = ck.valid && prompt.size() > ck.tokens.size() &&
+                          std::memcmp(prompt.data(), ck.tokens.data(),
+                                      ck.tokens.size() * sizeof(int)) == 0;
+        if (keep) {
+            ++i;
+            continue;
+        }
+        if (evicted_tags) evicted_tags->push_back(ring.entries[i].tag);
+        ring.entries.erase(ring.entries.begin() + static_cast<std::ptrdiff_t>(i));
+        ++removed;
+    }
+    return removed;
 }
 
 }  // namespace strata::cascade3
