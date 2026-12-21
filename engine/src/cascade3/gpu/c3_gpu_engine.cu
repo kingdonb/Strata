@@ -63,7 +63,9 @@
 
 #include "c3_gpu_engine.hpp"
 
+#include <algorithm>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace strata::cascade3::gpu {
@@ -1855,10 +1857,15 @@ cudaError_t C3GpuEngine::prefill_chunk(int slot, const int* tokens, int n_tokens
             if (resident_slots_ <= 0) return cudaErrorInvalidValue;
 
             // Scan-resistant scheduling:
-            //   1. Resident hits and empty-slot fills run directly in the VRAM pool (filling
-            //      the pool once during the first chunk; never evicting resident experts during
-            //      a prefill scan, which eliminates Belady/cyclic LRU thrashing).
-            //   2. Cold misses once the pool is full stream through the 2-slot double-buffered
+            //   1. Resident hits and empty-slot fills run directly in the VRAM pool (the
+            //      pool fills once over the first chunks; never evicting resident experts
+            //      during a prefill scan, which eliminates Belady/cyclic LRU thrashing).
+            //   2. The empty-slot fill is balanced per MoE layer while the pool is not yet
+            //      full: each layer seats its own hottest routed groups (group_count desc,
+            //      ties by group index) up to a fair quota (capacity / n_moe, +1 on the
+            //      first capacity % n_moe layers), so Turn 1 starts with every layer's hot
+            //      set resident instead of the first-seen layers holding every slot.
+            //   3. Cold misses beyond the quota stream through the 2-slot double-buffered
             //      d_prefill_scratch_[0..1] on h2d_stream_, overlapping PCIe H2D with Tensor Core
             //      compute (starting with cold_groups[0..1] prefetched while hits compute!).
             std::vector<int> res_groups;
@@ -1866,12 +1873,38 @@ cudaError_t C3GpuEngine::prefill_chunk(int slot, const int* tokens, int n_tokens
             res_groups.reserve((size_t)n_groups);
             cold_groups.reserve((size_t)n_groups);
             int free_slots = lru_.capacity() - lru_.resident_count();
+            // The warm fill: admit the layer's hottest non-resident groups first, up to
+            // what is left of the layer's quota.  The count is over the layer's whole
+            // expert range, so explicit preloads and earlier chunks' fills count too; a
+            // layer past its quota (or a full pool) admits nothing.  Everything not
+            // admitted stays cold and never evicts a resident expert.
+            std::vector<uint8_t> admit((size_t)n_groups, 0);
+            if (free_slots > 0) {
+                const int moe_layer = e_i - 1;
+                const int n_moe = n_moe_ > 0 ? n_moe_ : 1;
+                int layer_left =
+                    std::max(1, lru_.capacity() / n_moe) +
+                    (moe_layer < lru_.capacity() % n_moe ? 1 : 0);
+                for (int j = 0; j < E::kNExperts; ++j)
+                    if (lru_.resident(expert_gid(moe_layer, j))) --layer_left;
+                if (layer_left > 0) {
+                    std::vector<std::pair<int, int>> cand;  // (-count, g): ascending sort = hottest first
+                    cand.reserve((size_t)n_groups);
+                    for (int g = 0; g < n_groups; ++g)
+                        if (lru_.slot_of(group_gid[(size_t)g]) < 0)
+                            cand.emplace_back(-group_count[(size_t)g], g);
+                    std::sort(cand.begin(), cand.end());
+                    for (const auto& c : cand) {
+                        if (layer_left <= 0 || free_slots <= 0) break;
+                        admit[(size_t)c.second] = 1;
+                        --layer_left;
+                        --free_slots;
+                    }
+                }
+            }
             for (int g = 0; g < n_groups; ++g) {
                 const int gid = group_gid[(size_t)g];
-                if (lru_.slot_of(gid) >= 0) {
-                    res_groups.push_back(g);
-                } else if (free_slots > 0) {
-                    --free_slots;
+                if (lru_.slot_of(gid) >= 0 || admit[(size_t)g]) {
                     res_groups.push_back(g);
                 } else {
                     cold_groups.push_back(g);
