@@ -123,8 +123,8 @@ private:
     // the wake mutex (a notify that can interleave a waiter's predicate check and its
     // park is a lost wakeup - the mutex makes the two total-ordered).  A lone executor
     // skips the barrier entirely.
-    void arrive_or_wait(std::atomic<int>& left, uint32_t target);
-    void wait_for_phase(uint32_t target);
+    void arrive_or_wait(std::atomic<int>& left, std::atomic<uint64_t>& done_gen, uint64_t my_gen);
+    void wait_for_gen(std::atomic<uint64_t>& done_gen, uint64_t my_gen);
 
     std::vector<std::thread> workers_;
     std::mutex wake_mu_;
@@ -151,7 +151,10 @@ private:
     // state, then stores kPhaseRun (release) and notifies; a worker that wakes and reads
     // kPhaseRun (acquire) sees every dispatch write, no matter when the thread started -
     // there is no epoch snapshot a late worker can miss.
-    alignas(64) std::atomic<uint32_t> phase_{kPhaseDone};
+    alignas(64) std::atomic<uint64_t> gen_{0};       // monotonic dispatch epoch
+    alignas(64) std::atomic<uint64_t> p1_done_{0};   // highest epoch whose pass-1 barrier completed
+    alignas(64) std::atomic<uint64_t> p2_done_{0};   // highest epoch whose pass-2 barrier completed
+    uint64_t active_gen_ = 0;                        // caller-owned epoch of current dispatch
     alignas(64) std::atomic<int> p1_next_{0};  // pass-1 chunk claim counter
     alignas(64) std::atomic<int> p2_next_{0};  // pass-2 chunk claim counter
     alignas(64) std::atomic<int> p1_left_{0};  // barrier arrivals still owed (pass 1)
@@ -171,6 +174,10 @@ inline void C3CpuMoePool::start(int n_threads) {
         stop_.store(false, std::memory_order_release);
     }
     if (n_threads <= 0) return;  // dormant: no worker is ever spawned
+    gen_.store(0, std::memory_order_release);
+    p1_done_.store(0, std::memory_order_release);
+    p2_done_.store(0, std::memory_order_release);
+    active_gen_ = 0;
     workers_.reserve(static_cast<size_t>(n_threads));
     for (int i = 0; i < n_threads; ++i) {
         workers_.emplace_back([this] { worker_loop(); });
@@ -210,43 +217,39 @@ inline void C3CpuMoePool::start_async(const C3CpuExpertJob* jobs, int n_jobs,
             if (jobs_[j].out != nullptr)
                 for (int r = 0; r < d_model; ++r) jobs_[j].out[r] = 0.0f;
         }
-        {
-            phase_.store(kPhaseDone, std::memory_order_release);
-            std::lock_guard<std::mutex> lk(wake_mu_);
-            wake_cv_.notify_all();
-        }
+        participants_ = 0;
         return;
     }
     participants_ = static_cast<int>(workers_.size());
     if (participants_ == 0) {
         run_two_passes();  // dormant: both passes, serially, on the calling thread
-        phase_.store(kPhaseDone, std::memory_order_release);
         return;
     }
     p1_left_.store(participants_, std::memory_order_relaxed);
     p2_left_.store(participants_, std::memory_order_relaxed);
     {
-        // The state write and the notify under the same mutex: a worker either evaluated
-        // its predicate before this lock (parks, gets woken) or after it (sees kPhaseRun
-        // and never parks).
+        // The epoch bump and notify share wake_mu_: a worker either evaluated its
+        // predicate before this lock (parks, gets woken) or after it (sees the new
+        // gen_ and never parks).
         std::lock_guard<std::mutex> lk(wake_mu_);
-        phase_.store(kPhaseRun, std::memory_order_release);
+        active_gen_ = gen_.fetch_add(1, std::memory_order_acq_rel) + 1;
         wake_cv_.notify_all();
     }
 }
 
 inline void C3CpuMoePool::wait() {
     if (participants_ == 0) return;  // dormant dispatch already completed synchronously
-    wait_for_phase(kPhaseDone);
+    wait_for_gen(p2_done_, active_gen_);
 }
 
 inline void C3CpuMoePool::worker_loop() {
+    uint64_t seen = 0;
     for (;;) {
-        // Spin-then-park while the pool is idle (no dispatch staged): a few thousand
+        // Spin-then-park while the pool is idle (no new dispatch staged): a few thousand
         // pauses absorb the layer-to-layer wake (no OS round trip), then the worker
-        // sleeps at 0% CPU until the next kPhaseRun flip notifies it.
+        // sleeps at 0% CPU until the next gen_ bump notifies it.
         unsigned spins = 0;
-        while (phase_.load(std::memory_order_acquire) != kPhaseRun &&
+        while (gen_.load(std::memory_order_acquire) == seen &&
                !stop_.load(std::memory_order_acquire)) {
             if (spins < kSpinIterations) {
                 C3_CPU_PAUSE();
@@ -254,32 +257,34 @@ inline void C3CpuMoePool::worker_loop() {
             } else {
                 std::unique_lock<std::mutex> lk(wake_mu_);
                 wake_cv_.wait(lk, [&] {
-                    return phase_.load(std::memory_order_acquire) == kPhaseRun ||
+                    return gen_.load(std::memory_order_acquire) != seen ||
                            stop_.load(std::memory_order_acquire);
                 });
                 break;
             }
         }
         if (stop_.load(std::memory_order_acquire)) return;
+        seen = gen_.load(std::memory_order_acquire);
         run_two_passes();
     }
 }
 
 inline void C3CpuMoePool::run_two_passes() {
+    const uint64_t my_gen = gen_.load(std::memory_order_acquire);
     // Pass 1: the up projection, the squared ReLU fused into the scratch store.
     for (;;) {
         const int c = p1_next_.fetch_add(1, std::memory_order_relaxed);
         if (c >= p1_chunks_) break;
         run_pass1_chunk(c);
     }
-    arrive_or_wait(p1_left_, kPhasePass2);
+    if (participants_ > 0) arrive_or_wait(p1_left_, p1_done_, my_gen);
     // Pass 2: the down projection into the job's output buffer.
     for (;;) {
         const int c = p2_next_.fetch_add(1, std::memory_order_relaxed);
         if (c >= p2_chunks_) break;
         run_pass2_chunk(c);
     }
-    arrive_or_wait(p2_left_, kPhaseDone);
+    if (participants_ > 0) arrive_or_wait(p2_left_, p2_done_, my_gen);
 }
 
 inline void C3CpuMoePool::run_pass1_chunk(int chunk) {
@@ -316,37 +321,35 @@ inline void C3CpuMoePool::run_pass2_chunk(int chunk) {
     }
 }
 
-inline void C3CpuMoePool::arrive_or_wait(std::atomic<int>& left, uint32_t target) {
+inline void C3CpuMoePool::arrive_or_wait(std::atomic<int>& left,
+                                         std::atomic<uint64_t>& done_gen, uint64_t my_gen) {
     if (participants_ <= 1) {
-        // A lone executor is its own barrier: flipping the phase is the whole arrival.
-        // The notify is still required - wait() may already be parked on this phase.
-        phase_.store(target, std::memory_order_release);
         std::lock_guard<std::mutex> lk(wake_mu_);
+        done_gen.store(my_gen, std::memory_order_release);
         wake_cv_.notify_all();
         return;
     }
     if (left.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-        // Last arriver: every pass-1 write precedes this release, so the phase flip
-        // publishes them all to the pass-2 readers.  The notify holds the mutex (same
-        // lost-wakeup rule as the dispatch wake).
-        phase_.store(target, std::memory_order_release);
+        // Last arriver: every pass write precedes this release.  The store and notify
+        // share wake_mu_ so no waiter can miss the wakeup.
         std::lock_guard<std::mutex> lk(wake_mu_);
+        done_gen.store(my_gen, std::memory_order_release);
         wake_cv_.notify_all();
     } else {
-        wait_for_phase(target);
+        wait_for_gen(done_gen, my_gen);
     }
 }
 
-inline void C3CpuMoePool::wait_for_phase(uint32_t target) {
+inline void C3CpuMoePool::wait_for_gen(std::atomic<uint64_t>& done_gen, uint64_t my_gen) {
     unsigned spins = 0;
-    while (phase_.load(std::memory_order_acquire) != target) {
+    while (done_gen.load(std::memory_order_acquire) < my_gen) {
         if (spins < kSpinIterations) {
             C3_CPU_PAUSE();
             ++spins;
         } else {
             std::unique_lock<std::mutex> lk(wake_mu_);
             wake_cv_.wait(lk, [&] {
-                return phase_.load(std::memory_order_acquire) == target ||
+                return done_gen.load(std::memory_order_acquire) >= my_gen ||
                        stop_.load(std::memory_order_acquire);
             });
             break;
