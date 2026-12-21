@@ -2447,6 +2447,8 @@ public:
     int resident_experts() const { return gpu::bridge::c3_gpu_bridge_resident_experts(eng_); }
     int pool_slots() const { return gpu::bridge::c3_gpu_bridge_pool_slots(eng_); }
     int total_experts() const { return gpu::bridge::c3_gpu_bridge_total_experts(eng_); }
+    bool cpu_miss_active() const { return gpu::bridge::c3_gpu_bridge_cpu_miss_active(eng_) != 0; }
+    int cpu_miss_threads() const { return gpu::bridge::c3_gpu_bridge_cpu_miss_threads(eng_); }
     gpu::C3GpuPerfStats perf() const { return gpu::bridge::c3_gpu_bridge_perf_stats(eng_); }
     void reset_perf_stats() { gpu::bridge::c3_gpu_bridge_reset_perf_stats(eng_); }
     uint64_t pool_bytes() const { return pool_bytes_; }
@@ -3258,6 +3260,10 @@ int run_serve_gpu(const Args& a, const C3Config& cfg) {
                           engine.total_experts());
             log_line(buf);
         }
+        if (engine.cpu_miss_active())
+            log_line("gpu: cpu-miss pool: " + std::to_string(engine.cpu_miss_threads()) +
+                     " workers run a token's off-card routed experts while the card serves "
+                     "its hits (STRATA_CPU_EXPERTS)");
         if (a.expert_cache_mb != kDefaultExpertCacheMb)
             log_line("gpu: --expert-cache-mb sizes the cpu backend's FP32 streaming cache and does "
                      "not apply here: the cuda backend pins the whole routed set and --vram-experts-mb "
@@ -3311,9 +3317,10 @@ int run_serve_gpu(const Args& a, const C3Config& cfg) {
         const double h2d_mib_per_tok =
             steps > 0 ? static_cast<double>(st.h2d_bytes) / (1024.0 * 1024.0) / static_cast<double>(steps) : 0.0;
         std::fprintf(stderr, "[c3] perf: decode_tok_s=%.2f hit_rate=%.1f%% hits=%llu misses=%llu "
-                             "h2d_mib_per_tok=%.2f\n",
+                             "cpu_experts=%llu h2d_mib_per_tok=%.2f\n",
                      tok_s, hit_rate, (unsigned long long)st.expert_hits,
-                     (unsigned long long)st.expert_misses, h2d_mib_per_tok);
+                     (unsigned long long)st.expert_misses, (unsigned long long)st.cpu_expert_runs,
+                     h2d_mib_per_tok);
         std::fflush(stderr);
     };
 

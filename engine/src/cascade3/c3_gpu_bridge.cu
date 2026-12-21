@@ -88,6 +88,14 @@ int c3_gpu_bridge_pool_slots(C3GpuBridge engine) {
     return engine == nullptr ? 0 : impl(engine).pool_slots();
 }
 
+int c3_gpu_bridge_cpu_miss_active(C3GpuBridge engine) {
+    return engine == nullptr ? 0 : (impl(engine).cpu_miss_active() ? 1 : 0);
+}
+
+int c3_gpu_bridge_cpu_miss_threads(C3GpuBridge engine) {
+    return engine == nullptr ? 0 : impl(engine).cpu_miss_threads();
+}
+
 C3GpuPerfStats c3_gpu_bridge_perf_stats(C3GpuBridge engine) {
     return engine == nullptr ? C3GpuPerfStats{} : impl(engine).perf_stats();
 }

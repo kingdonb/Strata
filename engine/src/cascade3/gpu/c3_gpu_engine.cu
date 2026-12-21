@@ -1183,6 +1183,16 @@ cudaError_t C3GpuEngine::init(const C3GpuConfig& cfg, int resident_expert_slots,
     argmax_blocks_ = argmax_grid < kC3GpuMaxArgmaxBlocks ? argmax_grid : kC3GpuMaxArgmaxBlocks;
     lru_.reset(resident_slots_, total_experts_);
     kv_pos_.assign((size_t)cfg_.n_slots, 0);
+    // The decode-side CPU-miss MoE's activation: one static decision, every input known
+    // here (the plan's resident slots, the storage dtype, the env var, the pool depth).
+    // Dormant engines keep today's decode path byte for byte (no threads, no staging, no
+    // counters); an active one starts its workers at the end of init (the pinned staging
+    // allocates beside the other pinned stages below).
+    const C3CpuExpertsEnv cpu_env = c3_parse_cpu_experts_env(std::getenv("STRATA_CPU_EXPERTS"));
+    cpu_miss_active_ = c3_cpu_miss_active(cpu_env, resident_slots_, total_experts_,
+                                          cfg_.expert_dtype, lru_.capacity());
+    cpu_miss_threads_ = 0;
+    miss_count_.clear();
 
     // The prefill chunk's cap: the constant ceiling, or wherever the scratch budget puts
     // it when that binds first.
@@ -1355,6 +1365,37 @@ cudaError_t C3GpuEngine::init(const C3GpuConfig& cfg, int resident_expert_slots,
         }
         pinned_bytes_ += store_bytes;
     }
+    // The CPU-miss pool's pinned staging (one decoded x_norm row + one output row per
+    // top-k slot, ~75 kB): init-allocated only when the mode is active, so a dormant
+    // engine pays nothing.  Zero extra VRAM either way.  miss_count_ is plain host RAM.
+    if (cpu_miss_active_) {
+        const cudaError_t xn_rc = cudaHostAlloc((void**)&h_x_norm_,
+                                                (size_t)A::kDModel * sizeof(float),
+                                                cudaHostAllocDefault);
+        if (xn_rc != cudaSuccess) {
+            err = std::string("c3 gpu engine: pinning the cpu-miss x_norm stage failed: ") +
+                  cudaGetErrorString(xn_rc);
+            destroy();
+            return xn_rc;
+        }
+        pinned_bytes_ += (size_t)A::kDModel * sizeof(float);
+        const cudaError_t out_rc =
+            cudaHostAlloc((void**)&h_cpu_moe_out_,
+                          (size_t)E::kTopK * (size_t)A::kDModel * sizeof(float),
+                          cudaHostAllocDefault);
+        if (out_rc != cudaSuccess) {
+            err = std::string("c3 gpu engine: pinning the cpu-moe out stage failed: ") +
+                  cudaGetErrorString(out_rc);
+            destroy();
+            return out_rc;
+        }
+        pinned_bytes_ += (size_t)E::kTopK * (size_t)A::kDModel * sizeof(float);
+        miss_count_.assign((size_t)total_experts_, 0);
+        cpu_miss_threads_ = cpu_env.mode == C3CpuExpertsMode::Fixed
+                                ? cpu_env.threads
+                                : c3_cpu_miss_default_threads();
+        cpu_pool_.start(cpu_miss_threads_);
+    }
 
     // A fresh slot's Mamba-2 states are all zeros (the KV planes are not zeroed:
     // attention reads only the written prefix).  Setup runs on the caller's stream.
@@ -1390,6 +1431,10 @@ cudaError_t C3GpuEngine::init(const C3GpuConfig& cfg, int resident_expert_slots,
 }
 
 void C3GpuEngine::destroy() {
+    // The CPU-miss workers join first (pure CPU state, never a dispatch in flight here:
+    // wait() completes inside decode_step before it returns, and init/destroy run between
+    // steps).  A pool never started stays dormant forever.
+    cpu_pool_.start(0);
     if (h2d_stream_ != nullptr) {
         cudaStreamDestroy(h2d_stream_);
         h2d_stream_ = nullptr;
@@ -1502,6 +1547,14 @@ void C3GpuEngine::destroy() {
         cudaFreeHost(h_expert_store_);
         h_expert_store_ = nullptr;
     }
+    if (h_x_norm_ != nullptr) {
+        cudaFreeHost(h_x_norm_);
+        h_x_norm_ = nullptr;
+    }
+    if (h_cpu_moe_out_ != nullptr) {
+        cudaFreeHost(h_cpu_moe_out_);
+        h_cpu_moe_out_ = nullptr;
+    }
     vram_bytes_ = 0;
     pinned_bytes_ = 0;
     n_blocks_ = 0;
@@ -1518,6 +1571,9 @@ void C3GpuEngine::destroy() {
     weights_ = C3GpuTrunkDeviceWeights{};
     lru_.reset(0, 0);
     perf_ = C3GpuPerfStats{};
+    miss_count_.clear();
+    cpu_miss_active_ = false;
+    cpu_miss_threads_ = 0;
     inited_ = false;
 }
 
@@ -1709,6 +1765,14 @@ cudaError_t C3GpuEngine::decode_step_impl_(int slot, int token, int* out_token, 
         case BlockKind::MOE: {
             const C3GpuMoeDeviceBlock& eb = weights_.moe[e_i++];
             if (eb.e_score_correction_bias == nullptr) return cudaErrorInvalidValue;
+            // CPU-miss mode piggybacks this block's pre-norm row back before the gate runs:
+            // the copy is stream-ordered ahead of the h_stage_ readback's sync below, so it
+            // costs no extra sync - and it carries the same FP32 d_x_norm_ the CUDA Q4G32
+            // GEMV would read, which is what keeps a CPU-run expert's rows in the GPU
+            // rows' parity class.
+            if (cpu_miss_active_)
+                C3_GPU_CUDA_CHECK(cudaMemcpyAsync(h_x_norm_, d_x_norm_, d_model * sizeof(float),
+                                                  cudaMemcpyDeviceToHost, stream));
             C3_GPU_CUDA_CHECK(c3_gpu_launch_f32_to_bf16(d_x_norm_, d_x_bf16_, d_model, stream));
             C3_GPU_CUDA_CHECK(c3_gpu_cublas_rc(
                 blas_.gemv_bf16(eb.gate, d_x_bf16_, d_gate_logits_, E::kNExperts, d_model, stream)));
@@ -1793,15 +1857,23 @@ cudaError_t C3GpuEngine::decode_step_impl_(int slot, int token, int* out_token, 
                 C3_GPU_CUDA_CHECK(run_shared_expert());
             } else {
                 // The overlap: pin this token's hits and every in-flight miss slot while the
-                // pass seats the misses up front (a pool at least top-k deep always has a
-                // slot for each), then run the hits and the shared expert while h2d_stream_
-                // fetches, and run each miss only behind its own copy's event.  Every miss
-                // keeps its original combine row, so the combine is unchanged.
+                // pass seats the GPU-path misses up front (a pool at least top-k deep always
+                // has a slot for each), then run the hits and the shared expert while
+                // h2d_stream_ fetches, and run each miss only behind its own copy's event.
+                // Every miss keeps its original combine row, so the combine is unchanged.
+                // CPU-miss mode splits the token's absent experts three ways: a resident
+                // expert is a hit, its first three consecutive misses run on the worker
+                // pool (no LRU eviction, no 5.35 MiB PCIe copy), and a fourth consecutive
+                // miss promotes through the seat-and-copy path below - one-off misses never
+                // thrash PCIe, a shifted hot set still lands in VRAM.  The pool never
+                // touches the LRU: this thread stays the cache's only writer.
                 int gids[E::kTopK];
                 int hit_slot[E::kTopK];
                 int miss_k[E::kTopK];
                 int miss_slot[E::kTopK];
-                int n_miss = 0, n_pooled = 0, fail_m = -1;
+                int cpu_miss_k[E::kTopK];
+                C3CpuExpertJob cpu_jobs[E::kTopK];
+                int n_miss = 0, n_cpu = 0, n_pooled = 0, fail_m = -1;
                 for (int k = 0; k < E::kTopK; ++k) {
                     gids[k] = expert_gid(e_i - 1, h_stage_[k]);
                     hit_slot[k] = -1;
@@ -1810,10 +1882,31 @@ cudaError_t C3GpuEngine::decode_step_impl_(int slot, int token, int* out_token, 
                         hit_slot[k] = acq.slot;
                         lru_.pin(gids[k]);  // a miss's seat must not take this token's hits
                         ++perf_.expert_hits;
+                        if (cpu_miss_active_) miss_count_[gids[k]] = 0;
+                    } else if (cpu_miss_active_ &&
+                               ++miss_count_[gids[k]] < kC3CpuMissPromoteThreshold) {
+                        // The pool computes this expert from the pinned store against the
+                        // piggybacked x_norm row; the routing-weight multiply stays with the
+                        // combine kernel below, like every GPU row's.
+                        cpu_miss_k[n_cpu] = k;
+                        cpu_jobs[n_cpu].expert =
+                            h_expert_store_ + (size_t)gids[k] * expert_bytes_;
+                        cpu_jobs[n_cpu].out = h_cpu_moe_out_ + (size_t)k * (size_t)d_model;
+                        ++n_cpu;
+                        ++perf_.expert_misses;
+                        ++perf_.cpu_expert_runs;
                     } else {
+                        if (cpu_miss_active_) miss_count_[gids[k]] = 0;
                         miss_k[n_miss++] = k;
                     }
                 }
+                // The CPU misses start before any GPU enqueue: the workers crunch the
+                // pinned store while the main thread builds the stream below, and wait()
+                // only runs at the block's end, after all of it.
+                if (n_cpu > 0)
+                    cpu_pool_.start_async(cpu_jobs, n_cpu, h_x_norm_, d_model,
+                                          E::kMoeIntermediate,
+                                          quant::c3_q4g32_row_bytes(d_model));
                 for (int m = 0; m < n_miss; ++m) {
                     const int k = miss_k[m];
                     const C3GpuExpertLru::Acquired acq = lru_.acquire(gids[k]);
@@ -1859,6 +1952,20 @@ cudaError_t C3GpuEngine::decode_step_impl_(int slot, int token, int* out_token, 
                             h_expert_store_ + (size_t)gids[miss_k[m + 2]] * expert_bytes_,
                             expert_bytes_, cudaMemcpyHostToDevice, h2d_stream_));
                         C3_GPU_CUDA_CHECK(cudaEventRecord(ev_copy_done_[m & 1], h2d_stream_));
+                    }
+                }
+                // The CPU misses' rows land last: wait() joins the workers (their outputs are
+                // complete), then one 10.75 kB pinned -> obuf copy per slot feeds its combine
+                // row.  Nothing else writes d_moe_obuf_ this block, so the combine sees the
+                // whole token's six rows exactly as the all-GPU path built them.
+                if (n_cpu > 0) {
+                    cpu_pool_.wait();
+                    for (int c = 0; c < n_cpu; ++c) {
+                        const int k = cpu_miss_k[c];
+                        C3_GPU_CUDA_CHECK(cudaMemcpyAsync(
+                            d_moe_obuf_ + (size_t)k * (size_t)d_model,
+                            h_cpu_moe_out_ + (size_t)k * (size_t)d_model,
+                            d_model * sizeof(float), cudaMemcpyHostToDevice, stream));
                     }
                 }
             }
