@@ -509,6 +509,16 @@ __global__ void c3_gpu_bf16_to_f32_kernel(const __nv_bfloat16* src, float* dst, 
 __global__ void c3_gpu_residual_add_kernel(float* x, const float* m, int n);
 __global__ void c3_gpu_sigmoid_kernel(const float* logits, float* scores, int n);
 __global__ void c3_gpu_rmsnorm_kernel(const float* x, const float* w, float* out, int n, float eps);
+// The decode path's fused pre-norm: the optional residual add (m, null on a block with
+// nothing to add) and the BF16 mirror fold into the single kernel's pass, and the updated
+// residual stream is written back to x in place (d_x_ must leave every block holding the
+// pre-final-norm stream - debug_read_hidden's contract).
+__global__ void c3_gpu_rmsnorm_dual_kernel(const float* x, const float* m, const float* w,
+                                           float* out_f32, __nv_bfloat16* out_bf16, int n,
+                                           float eps);
+// The expert activations' squ_relu pass with the BF16 mirror folded in (one launch where
+// c3_moe_cuda_squ_relu + f32_to_bf16 ran two).
+__global__ void c3_gpu_squ_relu_bf16_kernel(float* h, __nv_bfloat16* h_bf16, int n);
 __global__ void c3_gpu_kv_append_bf16_kernel(__nv_bfloat16* cache, int slot, int layer, int pos,
                                              int capacity, const float* k, const float* v);
 __global__ void c3_gpu_moe_combine_kernel(const float* obuf, const float* shared_out, const float* w,
@@ -884,7 +894,11 @@ private:
 
     // The chunked prefill's scratch (max_chunk_ tokens), allocated in init.  The chunk
     // runs block-major, so one block kind's buffers are dead by the next block's turn;
-    // every buffer here is per-chunk scratch, never the decode step's.
+    // every buffer here is per-chunk scratch, never the decode step's - with ONE decode
+    // alias: d_moe_h_chunk_'s first top_k * kMoeIntermediate floats hold the batched
+    // Q4G32 decode's resident hits' up/relu2 activations (a prefill and a decode never
+    // share the stream, so the two uses never overlap; max_chunk_ >= 1 keeps the rows
+    // the hits' up pass needs always available - zero extra VRAM).
     int max_chunk_ = 0;                                  // init's derived cap (<= 256)
     int* d_tok_chunk_ = nullptr;                         // [max_chunk_] the token ids
     float* d_x_chunk_ = nullptr;                         // [max_chunk_ * d_model] the residual stream
@@ -907,6 +921,8 @@ private:
     float* d_expert_weights_chunk_ = nullptr;            // [max_chunk_ * top_k]
     float* d_moe_obuf_chunk_ = nullptr;                  // [max_chunk_ * top_k * d_model], perm-ordered
     float* d_moe_h_chunk_ = nullptr;                     // [max_chunk_ * top_k * kMoeIntermediate]
+                                                         //   (decode alias: the batched Q4G32
+                                                         //   hits' activation rows)
     __nv_bfloat16* d_moe_h_bf16_chunk_ = nullptr;        // [max_chunk_ * top_k * kMoeIntermediate]
     __nv_bfloat16* d_moe_xg_chunk_ = nullptr;            // [max_chunk_ * top_k * d_model], perm-ordered
     int* d_moe_perm_chunk_ = nullptr;                    // [max_chunk_ * top_k]

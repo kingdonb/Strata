@@ -44,6 +44,10 @@
 //           (as written by c3_quantize; the caller maps the entry's data_offset + data_bytes)
 //   x       [cols]  the input vector
 //   out     [n_rows] one dot product per row
+// The batched launcher (c3_q4g32_cuda_gemv_batched) runs n_hits of these shapes in one
+// launch: n_hits packed bases and n_hits output rows ride in the by-value C3Q4BatchedPtrs,
+// x_stride = 0 shares one x across the hits (the decode's d_x_norm_) and a per-hit row is
+// x_base + hit * x_stride, apply_relu2 folds the squ_relu pass into the up pass's store.
 #pragma once
 
 #include "c3_q4g32.hpp"
@@ -84,6 +88,30 @@ __global__ void c3_q4g32_gemv_kernel(const uint8_t* __restrict__ packed,
                                      const float* __restrict__ x, float* __restrict__ out,
                                      int cols, int n_rows);
 
+// The batched decode GEMV's pointer bundle, passed BY VALUE in the kernel's args: one
+// packed-matrix base and one output row per resident expert, so a multi-expert launch
+// needs no device pointer table and no H2D copy of one.  row_idx[h] picks the output
+// row's base in out_stride units - the activation row for the up pass, the original
+// combine row k for the down pass - and entries past n_hits are never read (the launch
+// grid is exactly n_hits deep in blockIdx.y).
+inline constexpr int kC3Q4BatchMax = 6;  // Cascade-3's top_k; the engine static_asserts its bound
+
+struct C3Q4BatchedPtrs {
+    const uint8_t* ptr[kC3Q4BatchMax];
+    int row_idx[kC3Q4BatchMax];
+};
+
+// All n_hits resident experts' GEMVs in one launch: grid (ceil(n_rows / 4), n_hits), block
+// 128 (4 warps = 4 rows per block, one hit per grid.y).  The same lane math as the single
+// kernel (c3_q4g32_dot_row), so the same bits come back; apply_relu2 folds the squ_relu
+// pass into lane 0's store on the up pass, and the down pass writes each expert's rows
+// straight into out_base + row_idx[hit] * out_stride so a caller's combine order survives
+// untouched.  blockDim.x must be a multiple of 32; cols must satisfy c3_q4g32_cols_ok.
+__global__ void c3_q4g32_batched_gemv_kernel(C3Q4BatchedPtrs ptrs, const float* __restrict__ x_base,
+                                             size_t x_stride, float* __restrict__ out_base,
+                                             size_t out_stride, int cols, int n_rows, int n_hits,
+                                             bool apply_relu2);
+
 // h[i] = max(h[i], 0)^2 over a device buffer (the expert MLP's activation), grid-stride -
 // the pass c3_moe_cuda_squ_relu runs, kept here so a Q4G32 caller can apply it after the up
 // GEMV without pulling the MoE header in.
@@ -98,6 +126,18 @@ __global__ void c3_q4g32_cuda_relu2_kernel(float* __restrict__ x, int n);
 cudaError_t c3_q4g32_cuda_gemv(const uint8_t* __restrict__ d_packed, const float* __restrict__ d_x,
                                float* __restrict__ d_out, int cols, int n_rows,
                                cudaStream_t stream);
+
+// The batched shape of the same GEMV: n_hits (1..kC3Q4BatchMax) packed matrices in one
+// launch on stream.  x_stride = 0 points every hit's input at the shared x (the decode's
+// d_x_norm_); a per-hit input row is x_base + hit * x_stride.  Output row bases are
+// out_base + row_idx[hit] * out_stride.  cudaErrorInvalidValue for a null d_x_base /
+// d_out_base / per-hit packed base, an out-of-range n_hits, a non-positive n_rows, or a
+// cols the group format does not apply to.  No sync: the caller reads the results through
+// its own stream ordering.
+cudaError_t c3_q4g32_cuda_gemv_batched(C3Q4BatchedPtrs ptrs, const float* __restrict__ d_x_base,
+                                       size_t x_stride, float* __restrict__ d_out_base,
+                                       size_t out_stride, int cols, int n_rows, int n_hits,
+                                       bool apply_relu2, cudaStream_t stream);
 
 // One squared-ReLU pass over n floats of a device buffer, on stream (the up GEMV's output
 // before the down GEMV, in the engine's expert MLP shape). cudaErrorInvalidValue for a null
@@ -117,17 +157,14 @@ cudaError_t c3_q4g32_cuda_dequant_bf16(const uint8_t* __restrict__ d_packed,
 
 #ifdef C3_Q4G32_CUDA_IMPLEMENTATION
 
-__global__ void c3_q4g32_gemv_kernel(const uint8_t* __restrict__ packed, const float* __restrict__ x,
-                                     float* __restrict__ out, int cols, int n_rows) {
+// One packed row's dot with x[cols]: the single GEMV kernel's loop moved verbatim (same
+// nibble decode, same FP16 widen, same x read shapes, same fmaf sequence, same 16/8/4/2/1
+// fold), so the single and the batched kernels answer the same bits.  The whole warp calls
+// it together - the callers' row guards are warp-uniform - so the full-mask shuffles hold;
+// lane 0 returns the row's sum, the other lanes' returns are unused.
+__device__ __forceinline__ float c3_q4g32_dot_row(const uint8_t* __restrict__ prow,
+                                                  const float* __restrict__ x, int gmax) {
     const int lane = static_cast<int>(threadIdx.x & 31u);
-    const int warps_per_block = static_cast<int>(blockDim.x >> 5);
-    const int row = static_cast<int>(blockIdx.x) * warps_per_block +
-                    static_cast<int>(threadIdx.x >> 5);
-    if (row >= n_rows) return;
-
-    const int gmax = cols / kC3Q4GroupSize;  // the launcher checked cols % 32 == 0
-    const uint8_t* prow = packed + static_cast<size_t>(row) *
-                                       (static_cast<size_t>(gmax) * kC3Q4GroupBytes);
     // The x read path: one float2 per lane pair when x's base is 8-byte aligned (a cudaMalloc
     // buffer is; the launcher's contract does not promise it), one scalar __ldg per lane
     // otherwise.  The check is uniform over the grid, so the branch inside the loop is one
@@ -163,7 +200,43 @@ __global__ void c3_q4g32_gemv_kernel(const uint8_t* __restrict__ packed, const f
     acc += __shfl_down_sync(0xFFFFFFFFu, acc, 4);
     acc += __shfl_down_sync(0xFFFFFFFFu, acc, 2);
     acc += __shfl_down_sync(0xFFFFFFFFu, acc, 1);
-    if (lane == 0) out[row] = acc;
+    return acc;
+}
+
+__global__ void c3_q4g32_gemv_kernel(const uint8_t* __restrict__ packed, const float* __restrict__ x,
+                                     float* __restrict__ out, int cols, int n_rows) {
+    const int warps_per_block = static_cast<int>(blockDim.x >> 5);
+    const int row = static_cast<int>(blockIdx.x) * warps_per_block +
+                    static_cast<int>(threadIdx.x >> 5);
+    if (row >= n_rows) return;
+
+    const int gmax = cols / kC3Q4GroupSize;  // the launcher checked cols % 32 == 0
+    const uint8_t* prow = packed + static_cast<size_t>(row) *
+                                       (static_cast<size_t>(gmax) * kC3Q4GroupBytes);
+    const float acc = c3_q4g32_dot_row(prow, x, gmax);
+    if ((threadIdx.x & 31u) == 0u) out[row] = acc;
+}
+
+__global__ void c3_q4g32_batched_gemv_kernel(C3Q4BatchedPtrs ptrs, const float* __restrict__ x_base,
+                                             size_t x_stride, float* __restrict__ out_base,
+                                             size_t out_stride, int cols, int n_rows, int n_hits,
+                                             bool apply_relu2) {
+    const int lane = static_cast<int>(threadIdx.x & 31u);
+    const int warps_per_block = static_cast<int>(blockDim.x >> 5);
+    const int hit = static_cast<int>(blockIdx.y);
+    const int row = static_cast<int>(blockIdx.x) * warps_per_block +
+                    static_cast<int>(threadIdx.x >> 5);
+    if (row >= n_rows) return;  // warp-uniform (row and hit both are): the warp leaves together
+
+    const int gmax = cols / kC3Q4GroupSize;  // the launcher checked cols % 32 == 0
+    const uint8_t* prow = ptrs.ptr[hit] + static_cast<size_t>(row) *
+                                          (static_cast<size_t>(gmax) * kC3Q4GroupBytes);
+    float acc = c3_q4g32_dot_row(prow, x_base + static_cast<size_t>(hit) * x_stride, gmax);
+    if (lane == 0) {
+        if (apply_relu2) acc = acc > 0.0f ? acc * acc : 0.0f;  // the squ_relu pass, fused
+        out_base[static_cast<size_t>(ptrs.row_idx[hit]) * out_stride + static_cast<size_t>(row)] =
+            acc;
+    }
 }
 
 cudaError_t c3_q4g32_cuda_gemv(const uint8_t* __restrict__ d_packed, const float* __restrict__ d_x,
@@ -175,6 +248,23 @@ cudaError_t c3_q4g32_cuda_gemv(const uint8_t* __restrict__ d_packed, const float
     const unsigned grid = static_cast<unsigned>((n_rows + (block / 32) - 1) / (block / 32));
     c3_q4g32_gemv_kernel<<<dim3(grid), dim3(static_cast<unsigned>(block)), 0, stream>>>(
         d_packed, d_x, d_out, cols, n_rows);
+    return cudaGetLastError();
+}
+
+cudaError_t c3_q4g32_cuda_gemv_batched(C3Q4BatchedPtrs ptrs, const float* __restrict__ d_x_base,
+                                       size_t x_stride, float* __restrict__ d_out_base,
+                                       size_t out_stride, int cols, int n_rows, int n_hits,
+                                       bool apply_relu2, cudaStream_t stream) {
+    if (d_x_base == nullptr || d_out_base == nullptr) return cudaErrorInvalidValue;
+    if (n_hits <= 0 || n_hits > kC3Q4BatchMax) return cudaErrorInvalidValue;
+    if (n_rows <= 0 || !c3_q4g32_cols_ok(cols)) return cudaErrorInvalidValue;
+    for (int i = 0; i < n_hits; ++i)
+        if (ptrs.ptr[i] == nullptr) return cudaErrorInvalidValue;
+    const int block = 128;  // 4 warps = 4 rows per block; one hit per grid.y
+    const unsigned gx = static_cast<unsigned>((n_rows + (block / 32) - 1) / (block / 32));
+    const dim3 grid(gx, static_cast<unsigned>(n_hits));
+    c3_q4g32_batched_gemv_kernel<<<grid, dim3(static_cast<unsigned>(block)), 0, stream>>>(
+        ptrs, d_x_base, x_stride, d_out_base, out_stride, cols, n_rows, n_hits, apply_relu2);
     return cudaGetLastError();
 }
 
