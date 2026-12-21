@@ -177,8 +177,9 @@ cudaError_t c3_gpu_launch_kv_append_chunk(__nv_bfloat16* cache, int slot, int la
     return cudaGetLastError();
 }
 
-// The chunked attention: one block per (Q head, chunk token) - the decode kernel's block
-// shape per token, with the token on the grid's second dimension.
+// The chunked attention: one block per (KV head, chunk token), 16 warps (512 threads) =
+// all kQPerKV=16 Q heads sharing one K/V head.  Each KV tile of 16 tokens loads once into
+// shared memory (16x fewer global KV reads and 16x fewer barriers than 1-block-per-Q-head).
 cudaError_t c3_gpu_launch_attn_prefill(const __nv_bfloat16* cache, const float* q, float* out,
                                        int capacity, int pos, int slot, int layer, float scale,
                                        int n_tokens, cudaStream_t stream) {
@@ -186,8 +187,8 @@ cudaError_t c3_gpu_launch_attn_prefill(const __nv_bfloat16* cache, const float* 
         return cudaErrorInvalidValue;
     if (slot < 0 || layer < 0 || layer >= C3AttnDims::kNLayers) return cudaErrorInvalidValue;
     if (pos < 0 || pos + n_tokens > capacity) return cudaErrorInvalidValue;
-    const dim3 grid((unsigned)C3AttnDims::kNHeads, (unsigned)n_tokens);
-    c3_gpu_attn_prefill_kernel<<<grid, dim3((unsigned)C3AttnDims::kHeadDim), 0, stream>>>(
+    const dim3 grid((unsigned)C3AttnDims::kNKVHeads, (unsigned)n_tokens);
+    c3_gpu_attn_prefill_kernel<<<grid, dim3((unsigned)(C3AttnDims::kQPerKV * 32)), 0, stream>>>(
         cache, q, out, capacity, pos, slot, layer, scale, n_tokens);
     return cudaGetLastError();
 }
@@ -572,23 +573,35 @@ __global__ void c3_gpu_kv_append_chunk_kernel(__nv_bfloat16* __restrict__ cache,
     }
 }
 
-// The chunked prefill attention: the decode kernel's online-softmax body per (Q head,
-// chunk token) block - query token t attends the causal prefix [0, pos + t + 1).  The
-// BF16 cache form only: the engine's KV planes are BF16.
+// The chunked prefill attention (GQA-shared, KV-tiled): one block per (KV head, chunk
+// token), 16 warps (512 threads) = all 16 Q heads of the KV group, each lane holding 4
+// elements of head_dim=128 in registers.  Tiles of 16 KV positions load cooperatively into
+// shared memory once for all 16 Q heads (16x less KV VRAM bandwidth and 16x fewer barriers).
 __global__ void c3_gpu_attn_prefill_kernel(const __nv_bfloat16* __restrict__ cache,
                                            const float* __restrict__ q, float* __restrict__ out,
                                            int capacity, int pos, int slot, int layer, float scale,
                                            int n_tokens) {
     using A = C3AttnDims;
-    __shared__ float warp_red[A::kHeadDim / 32];
-    __shared__ float bcast[2];
-    const int h = static_cast<int>(blockIdx.x);
+    constexpr int kTile = 16;
+    __shared__ __nv_bfloat16 s_k[kTile][A::kHeadDim];
+    __shared__ __nv_bfloat16 s_v[kTile][A::kHeadDim];
+
+    const int kvh = static_cast<int>(blockIdx.x);
     const int t = static_cast<int>(blockIdx.y);
     if (t >= n_tokens) return;
-    const int kvh = h / A::kQPerKV;
-    const int d = static_cast<int>(threadIdx.x);
+
+    const int tid = static_cast<int>(threadIdx.x);
+    const int warp = tid >> 5;   // 0..15 = Q head offset within this KV group
+    const int lane = tid & 31;   // 0..31 = 4 elements per lane (lane + 0/32/64/96)
+    const int h = kvh * A::kQPerKV + warp;
     const int cache_pos = pos + t + 1;  // token t sees [0, cache_pos): itself included
+
     const float* qh = q + (size_t)t * (size_t)A::kQDim + (size_t)h * (size_t)A::kHeadDim;
+    const float q0 = qh[lane];
+    const float q1 = qh[lane + 32];
+    const float q2 = qh[lane + 64];
+    const float q3 = qh[lane + 96];
+
     const size_t k_base = c3_attn_kv_plane_base(slot, layer, 0, kvh, A::kNLayers, A::kNKVHeads,
                                                 capacity, A::kHeadDim);
     const size_t v_base = c3_attn_kv_plane_base(slot, layer, 1, kvh, A::kNLayers, A::kNKVHeads,
@@ -597,37 +610,173 @@ __global__ void c3_gpu_attn_prefill_kernel(const __nv_bfloat16* __restrict__ cac
     const float neg_inf = __int_as_float(0xff800000);
     float m = neg_inf;
     float l = 0.0f;
-    float acc = 0.0f;
+    float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
 
-    for (int kt = 0; kt < cache_pos; ++kt) {
-        const __nv_bfloat16* krow = cache + k_base + (size_t)kt * (size_t)A::kHeadDim;
-        float prod = qh[d] * __bfloat162float(krow[d]);
-#pragma unroll
-        for (int off = 16; off > 0; off >>= 1) prod += __shfl_down_sync(0xffffffffu, prod, off);
-        if ((d & 31) == 0) warp_red[d >> 5] = prod;
+    for (int tile_start = 0; tile_start < cache_pos; tile_start += kTile) {
+        const int tile_len = (tile_start + kTile <= cache_pos) ? kTile : (cache_pos - tile_start);
+        const int elems = tile_len * A::kHeadDim;
+        for (int i = tid; i < elems; i += 512) {
+            const int tk = i / A::kHeadDim;
+            const int d = i - tk * A::kHeadDim;
+            const size_t off = (size_t)(tile_start + tk) * (size_t)A::kHeadDim + (size_t)d;
+            s_k[tk][d] = cache[k_base + off];
+            s_v[tk][d] = cache[v_base + off];
+        }
         __syncthreads();
-        if (d == 0) {
-            float s = 0.0f;
+
+        for (int tk = 0; tk < tile_len; ++tk) {
+            float prod = q0 * __bfloat162float(s_k[tk][lane]) +
+                         q1 * __bfloat162float(s_k[tk][lane + 32]) +
+                         q2 * __bfloat162float(s_k[tk][lane + 64]) +
+                         q3 * __bfloat162float(s_k[tk][lane + 96]);
 #pragma unroll
-            for (int w = 0; w < A::kHeadDim / 32; ++w) s += warp_red[w];
-            s *= scale;
+            for (int off = 16; off > 0; off >>= 1) prod += __shfl_down_sync(0xffffffffu, prod, off);
+            const float s = __shfl_sync(0xffffffffu, prod, 0) * scale;
             const float m_new = fmaxf(m, s);
             const float corr = expf(m - m_new);
             const float p = expf(s - m_new);
             l = l * corr + p;
             m = m_new;
-            bcast[0] = corr;
-            bcast[1] = p;
+            a0 = a0 * corr + p * __bfloat162float(s_v[tk][lane]);
+            a1 = a1 * corr + p * __bfloat162float(s_v[tk][lane + 32]);
+            a2 = a2 * corr + p * __bfloat162float(s_v[tk][lane + 64]);
+            a3 = a3 * corr + p * __bfloat162float(s_v[tk][lane + 96]);
         }
         __syncthreads();
-        const __nv_bfloat16* vrow = cache + v_base + (size_t)kt * (size_t)A::kHeadDim;
-        acc = acc * bcast[0] + bcast[1] * __bfloat162float(vrow[d]);
     }
 
-    __syncthreads();
-    if (d == 0) bcast[0] = 1.0f / l;
-    __syncthreads();
-    out[(size_t)t * (size_t)A::kQDim + (size_t)h * (size_t)A::kHeadDim + (size_t)d] = acc * bcast[0];
+    const float inv_l = 1.0f / l;
+    float* oh = out + (size_t)t * (size_t)A::kQDim + (size_t)h * (size_t)A::kHeadDim;
+    oh[lane] = a0 * inv_l;
+    oh[lane + 32] = a1 * inv_l;
+    oh[lane + 64] = a2 * inv_l;
+    oh[lane + 96] = a3 * inv_l;
+}
+
+// FlashDecoding Split-K GQA decode attention (for cache_pos > 256):
+// Pass 1: grid (kNKVHeads=2, n_splits), block 512 (16 warps = all 16 Q heads of the KV head).
+// Each block reads 1/n_splits of the KV prefix in 16-token shared-memory tiles ONCE for all 16
+// Q heads and writes (acc[0..127], m, l) into `partials` (reusing d_attn_heads_chunk_).
+__global__ void c3_gpu_attn_decode_split_kernel(const __nv_bfloat16* __restrict__ cache,
+                                                const float* __restrict__ q,
+                                                float* __restrict__ partials, int capacity,
+                                                int cache_pos, int slot, int layer, float scale,
+                                                int n_splits) {
+    using A = C3AttnDims;
+    constexpr int kTile = 16;
+    __shared__ __nv_bfloat16 s_k[kTile][A::kHeadDim];
+    __shared__ __nv_bfloat16 s_v[kTile][A::kHeadDim];
+
+    const int kvh = static_cast<int>(blockIdx.x);
+    const int sp = static_cast<int>(blockIdx.y);
+    const int tid = static_cast<int>(threadIdx.x);
+    const int warp = tid >> 5;
+    const int lane = tid & 31;
+    const int h = kvh * A::kQPerKV + warp;
+
+    const int per_split = (cache_pos + n_splits - 1) / n_splits;
+    const int start = sp * per_split;
+    const int end = (start + per_split < cache_pos) ? (start + per_split) : cache_pos;
+
+    float* p_out = partials + ((size_t)sp * (size_t)A::kNHeads + (size_t)h) *
+                                  (size_t)(A::kHeadDim + 2);
+    const float neg_inf = __int_as_float(0xff800000);
+    if (start >= end) {
+        p_out[lane] = 0.0f;
+        p_out[lane + 32] = 0.0f;
+        p_out[lane + 64] = 0.0f;
+        p_out[lane + 96] = 0.0f;
+        if (lane == 0) {
+            p_out[A::kHeadDim] = neg_inf;
+            p_out[A::kHeadDim + 1] = 0.0f;
+        }
+        return;
+    }
+
+    const float* qh = q + (size_t)h * (size_t)A::kHeadDim;
+    const float q0 = qh[lane];
+    const float q1 = qh[lane + 32];
+    const float q2 = qh[lane + 64];
+    const float q3 = qh[lane + 96];
+
+    const size_t k_base = c3_attn_kv_plane_base(slot, layer, 0, kvh, A::kNLayers, A::kNKVHeads,
+                                                capacity, A::kHeadDim);
+    const size_t v_base = c3_attn_kv_plane_base(slot, layer, 1, kvh, A::kNLayers, A::kNKVHeads,
+                                                capacity, A::kHeadDim);
+
+    float m = neg_inf;
+    float l = 0.0f;
+    float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+
+    for (int tile_start = start; tile_start < end; tile_start += kTile) {
+        const int tile_len = (tile_start + kTile <= end) ? kTile : (end - tile_start);
+        const int elems = tile_len * A::kHeadDim;
+        for (int i = tid; i < elems; i += 512) {
+            const int tk = i / A::kHeadDim;
+            const int d = i - tk * A::kHeadDim;
+            const size_t off = (size_t)(tile_start + tk) * (size_t)A::kHeadDim + (size_t)d;
+            s_k[tk][d] = cache[k_base + off];
+            s_v[tk][d] = cache[v_base + off];
+        }
+        __syncthreads();
+
+        for (int tk = 0; tk < tile_len; ++tk) {
+            float prod = q0 * __bfloat162float(s_k[tk][lane]) +
+                         q1 * __bfloat162float(s_k[tk][lane + 32]) +
+                         q2 * __bfloat162float(s_k[tk][lane + 64]) +
+                         q3 * __bfloat162float(s_k[tk][lane + 96]);
+#pragma unroll
+            for (int off = 16; off > 0; off >>= 1) prod += __shfl_down_sync(0xffffffffu, prod, off);
+            const float s = __shfl_sync(0xffffffffu, prod, 0) * scale;
+            const float m_new = fmaxf(m, s);
+            const float corr = expf(m - m_new);
+            const float p = expf(s - m_new);
+            l = l * corr + p;
+            m = m_new;
+            a0 = a0 * corr + p * __bfloat162float(s_v[tk][lane]);
+            a1 = a1 * corr + p * __bfloat162float(s_v[tk][lane + 32]);
+            a2 = a2 * corr + p * __bfloat162float(s_v[tk][lane + 64]);
+            a3 = a3 * corr + p * __bfloat162float(s_v[tk][lane + 96]);
+        }
+        __syncthreads();
+    }
+
+    p_out[lane] = a0;
+    p_out[lane + 32] = a1;
+    p_out[lane + 64] = a2;
+    p_out[lane + 96] = a3;
+    if (lane == 0) {
+        p_out[A::kHeadDim] = m;
+        p_out[A::kHeadDim + 1] = l;
+    }
+}
+
+// Pass 2: grid (kNHeads=32), block (kHeadDim=128) - merges the n_splits online-softmax states.
+__global__ void c3_gpu_attn_decode_reduce_kernel(const float* __restrict__ partials,
+                                                 float* __restrict__ out, int n_splits) {
+    using A = C3AttnDims;
+    const int h = static_cast<int>(blockIdx.x);
+    const int d = static_cast<int>(threadIdx.x);
+    const size_t stride = (size_t)A::kNHeads * (size_t)(A::kHeadDim + 2);
+    const size_t h_off = (size_t)h * (size_t)(A::kHeadDim + 2);
+
+    float m_max = __int_as_float(0xff800000);
+    for (int sp = 0; sp < n_splits; ++sp) {
+        const float* p = partials + (size_t)sp * stride + h_off;
+        if (p[A::kHeadDim + 1] > 0.0f) m_max = fmaxf(m_max, p[A::kHeadDim]);
+    }
+    float l_sum = 0.0f;
+    float acc = 0.0f;
+    for (int sp = 0; sp < n_splits; ++sp) {
+        const float* p = partials + (size_t)sp * stride + h_off;
+        const float l_sp = p[A::kHeadDim + 1];
+        if (l_sp > 0.0f) {
+            const float w = expf(p[A::kHeadDim] - m_max);
+            l_sum += l_sp * w;
+            acc += p[d] * w;
+        }
+    }
+    out[(size_t)h * (size_t)A::kHeadDim + (size_t)d] = acc / l_sum;
 }
 
 // Gathers the chunk tokens' BF16 x_norm rows into the perm's order - the grouped expert
@@ -864,6 +1013,16 @@ cudaError_t C3GpuEngine::init(const C3GpuConfig& cfg, int resident_expert_slots,
         C3_GPU_CUDA_CHECK(alloc_dev_((void**)&d_moe_perm_inv_chunk_,
                                      mc * (size_t)E::kTopK * sizeof(int)));
         C3_GPU_CUDA_CHECK(alloc_dev_((void**)&d_moe_shared_chunk_, mc * d_model * sizeof(float)));
+        if (total_experts_ > 0) {
+            C3_GPU_CUDA_CHECK(alloc_dev_((void**)&d_prefill_scratch_[0], expert_bytes_));
+            C3_GPU_CUDA_CHECK(alloc_dev_((void**)&d_prefill_scratch_[1], expert_bytes_));
+            if (cfg_.expert_dtype == C3GpuExpertDtype::Q4G32) {
+                C3_GPU_CUDA_CHECK(alloc_dev_((void**)&d_moe_dequant_up_,
+                                             (size_t)E::kMoeIntermediate * d_model * 2u));
+                C3_GPU_CUDA_CHECK(alloc_dev_((void**)&d_moe_dequant_down_,
+                                             d_model * (size_t)E::kMoeIntermediate * 2u));
+            }
+        }
         return cudaSuccess;
     };
     const cudaError_t alloc_rc = alloc_all();
@@ -945,11 +1104,34 @@ cudaError_t C3GpuEngine::init(const C3GpuConfig& cfg, int resident_expert_slots,
         destroy();
         return cudaErrorUnknown;
     }
+    if (cudaStreamCreateWithFlags(&h2d_stream_, cudaStreamNonBlocking) != cudaSuccess ||
+        cudaEventCreateWithFlags(&ev_copy_done_[0], cudaEventDisableTiming) != cudaSuccess ||
+        cudaEventCreateWithFlags(&ev_copy_done_[1], cudaEventDisableTiming) != cudaSuccess ||
+        cudaEventCreateWithFlags(&ev_comp_done_[0], cudaEventDisableTiming) != cudaSuccess ||
+        cudaEventCreateWithFlags(&ev_comp_done_[1], cudaEventDisableTiming) != cudaSuccess) {
+        err = "c3 gpu engine: creating async H2D stream/events failed";
+        destroy();
+        return cudaErrorUnknown;
+    }
     inited_ = true;
     return cudaSuccess;
 }
 
 void C3GpuEngine::destroy() {
+    if (h2d_stream_ != nullptr) {
+        cudaStreamDestroy(h2d_stream_);
+        h2d_stream_ = nullptr;
+    }
+    for (int i = 0; i < 2; ++i) {
+        if (ev_copy_done_[i] != nullptr) {
+            cudaEventDestroy(ev_copy_done_[i]);
+            ev_copy_done_[i] = nullptr;
+        }
+        if (ev_comp_done_[i] != nullptr) {
+            cudaEventDestroy(ev_comp_done_[i]);
+            ev_comp_done_[i] = nullptr;
+        }
+    }
     if (blas_.handle != nullptr) {
         cublasDestroy(blas_.handle);
         blas_.handle = nullptr;
@@ -969,7 +1151,9 @@ void C3GpuEngine::destroy() {
                         (void*)d_expert_ids_chunk_, (void*)d_expert_weights_chunk_,
                         (void*)d_moe_obuf_chunk_, (void*)d_moe_h_chunk_, (void*)d_moe_h_bf16_chunk_,
                         (void*)d_moe_xg_chunk_, (void*)d_moe_perm_chunk_,
-                        (void*)d_moe_perm_inv_chunk_, (void*)d_moe_shared_chunk_};
+                        (void*)d_moe_perm_inv_chunk_, (void*)d_moe_shared_chunk_,
+                        (void*)d_prefill_scratch_[0], (void*)d_prefill_scratch_[1],
+                        (void*)d_moe_dequant_up_, (void*)d_moe_dequant_down_};
     for (void* p : dev_ptrs)
         if (p != nullptr) cudaFree(p);
     d_x_ = nullptr;
@@ -1023,6 +1207,10 @@ void C3GpuEngine::destroy() {
     d_moe_perm_chunk_ = nullptr;
     d_moe_perm_inv_chunk_ = nullptr;
     d_moe_shared_chunk_ = nullptr;
+    d_prefill_scratch_[0] = nullptr;
+    d_prefill_scratch_[1] = nullptr;
+    d_moe_dequant_up_ = nullptr;
+    d_moe_dequant_down_ = nullptr;
     if (h_stage_ != nullptr) {
         cudaFreeHost(h_stage_);
         h_stage_ = nullptr;
@@ -1214,16 +1402,31 @@ cudaError_t C3GpuEngine::decode_step(int slot, int token, int* out_token, cudaSt
                 blas_.gemv_bf16(ab.wv, d_x_bf16_, d_attn_v_, A::kKVDim, d_model, stream)));
             C3_GPU_CUDA_CHECK(c3_gpu_launch_kv_append(d_kv_, slot, a_i - 1, pos, cfg_.kv_capacity,
                                                       d_attn_k_, d_attn_v_, stream));
-            C3AttnDecodeArgs aa;
-            aa.cache = d_kv_;
-            aa.dtype = C3KVDType::BF16;
-            aa.q = d_attn_q_;
-            aa.out = d_attn_heads_;
-            aa.slot = slot;
-            aa.layer = a_i - 1;
-            aa.cache_pos = pos + 1;  // the kernel attends to [0, cache_pos): the token sees itself
-            aa.capacity = cfg_.kv_capacity;
-            C3_GPU_CUDA_CHECK(c3_attn_decode_launch(aa, stream));
+            const int cache_pos = pos + 1;  // the kernel attends to [0, cache_pos): the token sees itself
+            if (cache_pos > 256 && max_chunk_ >= 64) {
+                int n_splits = (cache_pos + 127) / 128;
+                if (n_splits > 32) n_splits = 32;
+                c3_gpu_attn_decode_split_kernel<<<dim3((unsigned)A::kNKVHeads, (unsigned)n_splits),
+                                                  dim3((unsigned)(A::kQPerKV * 32)), 0, stream>>>(
+                    d_kv_, d_attn_q_, d_attn_heads_chunk_, cfg_.kv_capacity, cache_pos, slot,
+                    a_i - 1, c3_attn_softmax_scale(), n_splits);
+                C3_GPU_CUDA_CHECK(cudaGetLastError());
+                c3_gpu_attn_decode_reduce_kernel<<<dim3((unsigned)A::kNHeads),
+                                                   dim3((unsigned)A::kHeadDim), 0, stream>>>(
+                    d_attn_heads_chunk_, d_attn_heads_, n_splits);
+                C3_GPU_CUDA_CHECK(cudaGetLastError());
+            } else {
+                C3AttnDecodeArgs aa;
+                aa.cache = d_kv_;
+                aa.dtype = C3KVDType::BF16;
+                aa.q = d_attn_q_;
+                aa.out = d_attn_heads_;
+                aa.slot = slot;
+                aa.layer = a_i - 1;
+                aa.cache_pos = cache_pos;
+                aa.capacity = cfg_.kv_capacity;
+                C3_GPU_CUDA_CHECK(c3_attn_decode_launch(aa, stream));
+            }
             C3_GPU_CUDA_CHECK(c3_gpu_launch_f32_to_bf16(d_attn_heads_, d_vec_bf16_, A::kQDim, stream));
             C3_GPU_CUDA_CHECK(c3_gpu_cublas_rc(
                 blas_.gemv_bf16(ab.wo, d_vec_bf16_, d_m_out_, d_model, A::kQDim, stream)));
@@ -1547,50 +1750,83 @@ cudaError_t C3GpuEngine::prefill_chunk(int slot, const int* tokens, int n_tokens
                                               sizeof(int) * (size_t)C * (size_t)E::kTopK,
                                               cudaMemcpyHostToDevice, stream));
 
-            // The routed experts, grouped: one acquire (and one H2D on a miss) per
-            // needed gid, then all that expert's tokens before the next expert.  The
-            // stream's order puts each group's copy before its GEMMs, so a later group's
-            // slot reuse cannot race an earlier group's compute.
-            if (cfg_.expert_dtype == C3GpuExpertDtype::BF16)
-                C3_GPU_CUDA_CHECK(c3_gpu_launch_moe_gather_rows(d_x_bf16_chunk_, d_moe_perm_chunk_,
-                                                                d_moe_xg_chunk_, d_model, E::kTopK,
-                                                                C * E::kTopK, stream));
+            // Gather x_norm (BF16) in perm order for both BF16 and Q4G32 Tensor Core GEMMs.
+            C3_GPU_CUDA_CHECK(c3_gpu_launch_moe_gather_rows(d_x_bf16_chunk_, d_moe_perm_chunk_,
+                                                            d_moe_xg_chunk_, d_model, E::kTopK,
+                                                            C * E::kTopK, stream));
+            if (resident_slots_ <= 0) return cudaErrorInvalidValue;
+
+            // Scan-resistant scheduling:
+            //   1. Resident hits and empty-slot fills run directly in the VRAM pool (filling
+            //      the pool once during the first chunk; never evicting resident experts during
+            //      a prefill scan, which eliminates Belady/cyclic LRU thrashing).
+            //   2. Cold misses once the pool is full stream through the 2-slot double-buffered
+            //      d_prefill_scratch_[0..1] on h2d_stream_, overlapping PCIe H2D with Tensor Core
+            //      compute (starting with cold_groups[0..1] prefetched while hits compute!).
+            std::vector<int> res_groups;
+            std::vector<int> cold_groups;
+            res_groups.reserve((size_t)n_groups);
+            cold_groups.reserve((size_t)n_groups);
+            int free_slots = lru_.capacity() - lru_.resident_count();
             for (int g = 0; g < n_groups; ++g) {
-                const int g0 = group_start[(size_t)g];
-                const int n_g = group_count[(size_t)g];
-                const C3GpuExpertLru::Acquired acq = lru_.acquire(group_gid[(size_t)g]);
-                if (acq.slot < 0) return cudaErrorInvalidValue;  // every slot pinned: a caller bug
-                uint8_t* slot_base = d_expert_pool_ + (size_t)acq.slot * expert_bytes_;
-                if (acq.hit) {
-                    ++perf_.expert_hits;
+                const int gid = group_gid[(size_t)g];
+                if (lru_.slot_of(gid) >= 0) {
+                    res_groups.push_back(g);
+                } else if (free_slots > 0) {
+                    --free_slots;
+                    res_groups.push_back(g);
                 } else {
-                    ++perf_.expert_misses;
-                    perf_.h2d_bytes += expert_bytes_;
-                    C3_GPU_CUDA_CHECK(cudaMemcpyAsync(
-                        slot_base, h_expert_store_ + (size_t)group_gid[(size_t)g] * expert_bytes_,
-                        expert_bytes_, cudaMemcpyHostToDevice, stream));
+                    cold_groups.push_back(g);
                 }
+            }
+
+            auto run_expert_group = [&](const uint8_t* weight_base, int g0, int n_g,
+                                        cudaEvent_t src_free_ev) -> cudaError_t {
                 if (cfg_.expert_dtype == C3GpuExpertDtype::Q4G32) {
-                    // The pack's warp-per-row quant GEMV takes one token's vector: the
-                    // group's tokens run one after another while the expert stays
-                    // resident - the PCIe traffic (the point of the grouping) is already
-                    // saved, the packed rows are the only weight traffic.
-                    for (int p = g0; p < g0 + n_g; ++p) {
-                        const int t = h_perm[p] / E::kTopK;
+                    if (n_g >= 2) {
+                        C3_GPU_CUDA_CHECK(quant::c3_q4g32_cuda_dequant_bf16(
+                            weight_base, d_moe_dequant_up_, d_model, E::kMoeIntermediate, stream));
+                        C3_GPU_CUDA_CHECK(quant::c3_q4g32_cuda_dequant_bf16(
+                            weight_base + expert_up_bytes_, d_moe_dequant_down_,
+                            E::kMoeIntermediate, d_model, stream));
+                        // weight_base is no longer read after dequant: let h2d_stream_ reuse the
+                        // scratch buffer immediately while Tensor Cores crunch the GEMMs.
+                        if (src_free_ev != nullptr)
+                            C3_GPU_CUDA_CHECK(cudaEventRecord(src_free_ev, stream));
+                        C3_GPU_CUDA_CHECK(c3_gpu_cublas_rc(blas_.gemm_bf16(
+                            d_moe_dequant_up_, d_moe_xg_chunk_ + (size_t)g0 * (size_t)d_model,
+                            d_moe_h_chunk_ + (size_t)g0 * (size_t)E::kMoeIntermediate,
+                            E::kMoeIntermediate, d_model, n_g, stream)));
+                        C3_GPU_CUDA_CHECK(c3_moe_cuda_squ_relu(
+                            d_moe_h_chunk_ + (size_t)g0 * (size_t)E::kMoeIntermediate,
+                            n_g * E::kMoeIntermediate, stream));
+                        C3_GPU_CUDA_CHECK(c3_gpu_launch_f32_to_bf16(
+                            d_moe_h_chunk_ + (size_t)g0 * (size_t)E::kMoeIntermediate,
+                            d_moe_h_bf16_chunk_ + (size_t)g0 * (size_t)E::kMoeIntermediate,
+                            n_g * E::kMoeIntermediate, stream));
+                        C3_GPU_CUDA_CHECK(c3_gpu_cublas_rc(blas_.gemm_bf16(
+                            d_moe_dequant_down_,
+                            d_moe_h_bf16_chunk_ + (size_t)g0 * (size_t)E::kMoeIntermediate,
+                            d_moe_obuf_chunk_ + (size_t)g0 * (size_t)d_model, d_model,
+                            E::kMoeIntermediate, n_g, stream)));
+                    } else {
+                        const int t = h_perm[g0] / E::kTopK;
                         C3_GPU_CUDA_CHECK(quant::c3_q4g32_cuda_gemv(
-                            slot_base, d_x_norm_chunk_ + (size_t)t * (size_t)d_model,
+                            weight_base, d_x_norm_chunk_ + (size_t)t * (size_t)d_model,
                             d_moe_h_chunk_, d_model, E::kMoeIntermediate, stream));
                         C3_GPU_CUDA_CHECK(
                             c3_moe_cuda_squ_relu(d_moe_h_chunk_, E::kMoeIntermediate, stream));
                         C3_GPU_CUDA_CHECK(quant::c3_q4g32_cuda_gemv(
-                            slot_base + expert_up_bytes_, d_moe_h_chunk_,
-                            d_moe_obuf_chunk_ + (size_t)p * (size_t)d_model,
+                            weight_base + expert_up_bytes_, d_moe_h_chunk_,
+                            d_moe_obuf_chunk_ + (size_t)g0 * (size_t)d_model,
                             E::kMoeIntermediate, d_model, stream));
+                        if (src_free_ev != nullptr)
+                            C3_GPU_CUDA_CHECK(cudaEventRecord(src_free_ev, stream));
                     }
                 } else {
-                    const __nv_bfloat16* up = reinterpret_cast<const __nv_bfloat16*>(slot_base);
+                    const __nv_bfloat16* up = reinterpret_cast<const __nv_bfloat16*>(weight_base);
                     const __nv_bfloat16* down = reinterpret_cast<const __nv_bfloat16*>(
-                        slot_base + (size_t)E::kMoeIntermediate * (size_t)d_model * 2u);
+                        weight_base + (size_t)E::kMoeIntermediate * (size_t)d_model * 2u);
                     C3_GPU_CUDA_CHECK(c3_gpu_cublas_rc(blas_.gemm_bf16(
                         up, d_moe_xg_chunk_ + (size_t)g0 * (size_t)d_model,
                         d_moe_h_chunk_ + (size_t)g0 * (size_t)E::kMoeIntermediate,
@@ -1606,6 +1842,62 @@ cudaError_t C3GpuEngine::prefill_chunk(int slot, const int* tokens, int n_tokens
                         down, d_moe_h_bf16_chunk_ + (size_t)g0 * (size_t)E::kMoeIntermediate,
                         d_moe_obuf_chunk_ + (size_t)g0 * (size_t)d_model, d_model,
                         E::kMoeIntermediate, n_g, stream)));
+                    if (src_free_ev != nullptr)
+                        C3_GPU_CUDA_CHECK(cudaEventRecord(src_free_ev, stream));
+                }
+                return cudaSuccess;
+            };
+
+            // Kick off async H2D prefetch of the first up to 2 cold experts right away so PCIe
+            // runs in parallel with all resident experts below.
+            const size_t n_cold = cold_groups.size();
+            for (size_t k = 0; k < n_cold && k < 2; ++k) {
+                const int gid = group_gid[(size_t)cold_groups[k]];
+                ++perf_.expert_misses;
+                perf_.h2d_bytes += expert_bytes_;
+                C3_GPU_CUDA_CHECK(cudaMemcpyAsync(
+                    d_prefill_scratch_[k], h_expert_store_ + (size_t)gid * expert_bytes_,
+                    expert_bytes_, cudaMemcpyHostToDevice, h2d_stream_));
+                C3_GPU_CUDA_CHECK(cudaEventRecord(ev_copy_done_[k], h2d_stream_));
+            }
+
+            // 1. Resident hits (and empty-slot fills on the first chunk).
+            for (const int g : res_groups) {
+                const int g0 = group_start[(size_t)g];
+                const int n_g = group_count[(size_t)g];
+                const int gid = group_gid[(size_t)g];
+                const C3GpuExpertLru::Acquired acq = lru_.acquire(gid);
+                if (acq.slot < 0) return cudaErrorInvalidValue;
+                uint8_t* slot_base = d_expert_pool_ + (size_t)acq.slot * expert_bytes_;
+                if (acq.hit) {
+                    ++perf_.expert_hits;
+                } else {
+                    ++perf_.expert_misses;
+                    perf_.h2d_bytes += expert_bytes_;
+                    C3_GPU_CUDA_CHECK(cudaMemcpyAsync(
+                        slot_base, h_expert_store_ + (size_t)gid * expert_bytes_,
+                        expert_bytes_, cudaMemcpyHostToDevice, stream));
+                }
+                C3_GPU_CUDA_CHECK(run_expert_group(slot_base, g0, n_g, nullptr));
+            }
+
+            // 2. Cold misses via ping-pong double-buffered scratch (zero pool eviction).
+            for (size_t m = 0; m < n_cold; ++m) {
+                const size_t buf = m & 1u;
+                const int g = cold_groups[m];
+                const int g0 = group_start[(size_t)g];
+                const int n_g = group_count[(size_t)g];
+                C3_GPU_CUDA_CHECK(cudaStreamWaitEvent(stream, ev_copy_done_[buf], 0));
+                C3_GPU_CUDA_CHECK(run_expert_group(d_prefill_scratch_[buf], g0, n_g, ev_comp_done_[buf]));
+                if (m + 2 < n_cold) {
+                    const int next_gid = group_gid[(size_t)cold_groups[m + 2]];
+                    ++perf_.expert_misses;
+                    perf_.h2d_bytes += expert_bytes_;
+                    C3_GPU_CUDA_CHECK(cudaStreamWaitEvent(h2d_stream_, ev_comp_done_[buf], 0));
+                    C3_GPU_CUDA_CHECK(cudaMemcpyAsync(
+                        d_prefill_scratch_[buf], h_expert_store_ + (size_t)next_gid * expert_bytes_,
+                        expert_bytes_, cudaMemcpyHostToDevice, h2d_stream_));
+                    C3_GPU_CUDA_CHECK(cudaEventRecord(ev_copy_done_[buf], h2d_stream_));
                 }
             }
             // The shared expert: always on, no routing weight, one GEMM pair over the
