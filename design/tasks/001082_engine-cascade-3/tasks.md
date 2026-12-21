@@ -1,11 +1,11 @@
 # Implementation Tasks: Cascade-3 AVX2 Q4G32 dot_x4 Kernel and CPU MoE Worker Pool
 
-- [~] Create `engine/src/cascade3/quant/c3_q4g32_avx2.hpp`: header-only, includes only
+- [x] Create `engine/src/cascade3/quant/c3_q4g32_avx2.hpp`: header-only, includes only
       std headers + `c3_q4g32.hpp`; AVX2 body in a `__attribute__((target("avx2,fma,f16c")))`
       function guarded `#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))`;
       function-local `static const bool` dispatch via `__builtin_cpu_supports("avx2"/"fma"/"f16c")`;
       scalar fallback loops `c3_q4g32_dot_row_fp32` + optional squ_relu.
-- [~] Implement the pinned AVX2 group math in `c3_q4g32_gemv_rows_cpu`: F16C scale decode,
+- [x] Implement the pinned AVX2 group math in `c3_q4g32_gemv_rows_cpu`: F16C scale decode,
       the lo/hi nibble unpack (`xor 8, sub 8`, `unpacklo/hi_epi8` natural column order),
       int8 -> int32 -> float widening, x loaded once per group into 4 `__m256`, per-row
       horizontal-summed partial dot scaled by `_mm256_fmadd_ps`, tail rows < 4 handled with
