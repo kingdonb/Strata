@@ -2,7 +2,7 @@
 
 ## Shared decision logic (`engine/src/cascade3/c3_prefix_cache.hpp`)
 
-- [ ] Add `inline constexpr size_t kC3PrefixRingCapacity = 4` and `struct C3PrefixRing
+- [~] Add `inline constexpr size_t kC3PrefixRingCapacity = 4` and `struct C3PrefixRing
   { std::vector<C3PrefixCheckpoint> entries; uint64_t clock = 0; }` beside the existing types.
 - [ ] Add `c3_ring_save(ring, tokens, kv_pos, tag, &evicted_tag) -> entry index`: refresh the LRU
   stamp when an entry with identical tokens exists (dedupe), otherwise insert and LRU-evict at
