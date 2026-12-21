@@ -18,6 +18,7 @@
 
 namespace {
 
+using namespace strata::cascade3;
 using namespace strata::cascade3::gpu;
 
 // The pre-tiling kernel, frozen verbatim as the parity reference: one block per (KV head,
