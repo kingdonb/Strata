@@ -489,13 +489,17 @@ __global__ void c3_gpu_dt_decay_batch_kernel(const float* __restrict__ ip,
 // chunk).  The elementwise state update is the decode kernel's formula and order exactly;
 // only the y dot's reduce differs (block tree, not the decode kernel's serial loop) - the
 // one tolerance-level piece of the recurrence, and the state (what the parity check gates
-// tightest) is untouched by it.  The final state lands after the last token.
+// tightest) is untouched by it.  The warp partials are double-buffered by token parity, so
+// one __syncthreads per token orders them: the next token fills the other buffer, and the
+// one after that cannot reach this buffer before the reader passed the intervening
+// barriers - the partials, their order and the y sum stay the previous kernel's bitwise.
+// The final state lands after the last token.
 __global__ void c3_gpu_ssm_chunk_kernel(const float* __restrict__ conv_out,
                                         const float* __restrict__ dt, const float* __restrict__ decay,
                                         const float* __restrict__ d_skip, float* __restrict__ y,
                                         float* __restrict__ ssm_state, int n_tokens) {
     using D = C3Mamba2Dims;
-    __shared__ float warp_red[D::kDState / 32];  // the 4 warps' dot partials
+    __shared__ float warp_red[2][D::kDState / 32];  // the 4 warps' dot partials, by token parity
     const int idx = blockIdx.x;                  // head * head_dim + dim
     const int s = threadIdx.x;                   // this lane's state element
     const int h = idx / D::kHeadDim;
@@ -513,15 +517,16 @@ __global__ void c3_gpu_ssm_chunk_kernel(const float* __restrict__ conv_out,
         float p = c[s] * st;
 #pragma unroll
         for (int off = 16; off > 0; off >>= 1) p += __shfl_down_sync(0xffffffffu, p, off);
-        if ((s & 31) == 0) warp_red[s >> 5] = p;
+        if ((s & 31) == 0) warp_red[t & 1][s >> 5] = p;
         __syncthreads();
         if (s == 0) {
             float total = 0.0f;
 #pragma unroll
-            for (int wi = 0; wi < D::kDState / 32; ++wi) total += warp_red[wi];
+            for (int wi = 0; wi < D::kDState / 32; ++wi) total += warp_red[t & 1][wi];
             y[(size_t)t * (size_t)D::kDInner + (size_t)idx] = total + d_skip[h] * x;
         }
-        __syncthreads();
+        // no second barrier: token t + 1 writes the other buffer, and token t + 2's write to
+        // this one waits behind the two barriers its reader passes in between
     }
     ssm_state[(size_t)idx * (size_t)D::kDState + (size_t)s] = st;
 }
