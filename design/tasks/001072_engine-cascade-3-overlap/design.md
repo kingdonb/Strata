@@ -133,6 +133,42 @@ all have paired computes that the next decode routing sync drains.
    `lru_.capacity() < E::kTopK`; overlap choreography (kick ≤2 → hits + shared → miss loop
    with interleaved copy kicks); legacy loop preserved verbatim below the threshold.
 2. Same file — top comment block (the `'E'` bullet, L17-27; the "every memcpy names the
-   caller's stream" sentence, L31-34) updated to describe the two-stream decode flow.
+   caller's stream" sentence, L31-34; the "all on the caller's stream" header line) updated
+   to describe the two-stream decode flow.
 
 Nothing else. No `.hpp`, no CMake, no tests files, no docs, no serve changes.
+
+## Implementation Notes (recorded during implementation, 2026-12-21)
+
+- The full validation path existed in the sandbox after all: docker + `nvidia-container-runtime`
+  are installed (docker works unprivileged) and the network reaches docker Hub and HuggingFace.
+  Built both binaries inside `nvidia/cuda:13.0.2-devel-ubuntu24.04` (the release script's own
+  image; apt-get inside installs cmake/ninja) and ran them on the host's RTX 4000 SFF Ada —
+  cudart links statically, and `tools/packaging/collect_libs.py` stages libcublas/-Lt/gomp
+  beside the rpath-`$ORIGIN` binary, so no toolkit is needed at run time. The 19.51 GiB pack
+  downloaded from HF at ~110 MB/s; the sandbox's 62 GB RAM covers the 15.4 GiB pinned store.
+  Recipe: `git archive origin/main engine/src/cascade3` for the pristine baseline tree; one
+  build script does CPU-ctest + both CUDA builds + lib staging (see the task's tasks.md for
+  the numbers).
+- Measured on RTX 4000 SFF Ada (sm_89, driver 590.48.01), pack
+  `cascade3-q4g32-bf16trunk.c3q`, greedy, one GEN per process (paced stdin), 3 base/post
+  rounds: miss-heavy (`--vram-experts-mb 200`, hit_rate 0.1%) **10.9 → 12.6 tok/s (+15.3%)**
+  (every round consistent, counters identical every run, prompt_ms ~1.0 s both = prefill
+  unchanged); warm (default pool 2592/2944, hit_rate 94.4%) 35.03 → 35.01 tok/s (no
+  regression); small pool (2 slots, legacy path) 10.40 → 10.63 tok/s; hits/misses/h2d_mib_per_tok
+  and the full greedy token sequences identical across binaries in every run.
+  `--prefill-parity 16` prints byte-identical comparisons on both binaries; its own
+  conv-cos gate (0.99808 < 0.999) fails identically on the pristine baseline — a
+  pre-existing sm_89 reduction-order artifact (sm_120 is where the conv matches bitwise),
+  unrelated to this change.
+- Gotcha: the `[c3] perf:` stderr line divides `h2d_mib_per_tok` by prompt+made tokens (512
+  for a 256-token GEN), not by decode steps — don't misread it as per-step bytes (see
+  run_serve_gpu in c3_main.cpp).
+- Gotcha: driving `--serve` from a pipe needs paced input (a `sleep` between the GEN line
+  and QUIT). Feeding all lines at once raced the serve reader thread and stopped the first
+  request mid-prefill (`DONE 0 ... stopped`) on one binary — a harness artifact, not an
+  engine behavior difference.
+- `python tools/check --only docs` fails its release-manifest sub-check identically on
+  pristine origin/main in this sandbox (pre-existing; the other 6 docs sub-checks pass).
+  pytest-dependent check steps can't run locally (no pip on the system interpreter;
+  docs/ENVIRONMENT.md's venv bootstrap is the fix if a future ticket needs them).

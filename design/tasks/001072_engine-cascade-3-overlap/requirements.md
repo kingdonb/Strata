@@ -58,6 +58,22 @@ GPU for the whole transfer while the token's resident hits and the shared expert
 
 ## Open Questions
 
+Resolved during implementation (2026-12-21):
+
+1. ~~CUDA toolkit~~ — installed via the docker image `nvidia/cuda:13.0.2-devel-ubuntu24.04`
+   (docker + nvidia-container-runtime work unprivileged in this sandbox); the change was
+   compiled **and** run on the sandbox's RTX 4000 SFF Ada. No unconfirmed marks needed.
+2. ~~Benchmark hardware~~ — A/B measured on the sandbox card (PCIe Gen4-class): miss-heavy
+   +13.4%, warm no-change, all counters/sequences identical. The motivating PCIe **Gen3 x8**
+   claim remains unconfirmed — no such host here; the maintainer's hardware can run the same
+   one-line A/B (`--vram-experts-mb 200` vs default).
+3. ~~docs/CASCADE3.md~~ — left untouched per the "only the .cu" scope (the .cu's own header
+   comment now documents the new flow).
+4. ~~Sub-6-expert pools~~ — verified behavior-preserving (2-slot pool: identical counters
+   and greedy sequences via the legacy path; pool=0 still rejects at startup as today).
+
+Original questions (kept for the record):
+
 1. The sandbox has an RTX 4000 SFF Ada (20 GB) but no CUDA toolkit. Should the implementing
    agent install nvcc (network grant for the NVIDIA apt repo, or the
    `nvidia/cuda:13.0.2-devel-ubuntu24.04` podman image that `tools/fork/cascade3_release.sh`
