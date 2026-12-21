@@ -10,7 +10,7 @@
       int8 -> int32 -> float widening, x loaded once per group into 4 `__m256`, per-row
       horizontal-summed partial dot scaled by `_mm256_fmadd_ps`, tail rows < 4 handled with
       masked stores, fused `apply_squ_relu` (`v > 0 ? v*v : 0`) at store time.
-- [ ] Extend `engine/src/cascade3/quant/c3_q4g32_test.cpp`: AVX2-vs-scalar parity
+- [x] Extend `engine/src/cascade3/quant/c3_q4g32_test.cpp`: AVX2-vs-scalar parity
       (max_abs_diff < 1e-4) for cols=2688/rows=1856 and cols=1856/rows=2688, tail row
       counts 1/3/5/7, edge rows (all-zero scale, all-negative q, extreme FP16 scales),
       squ_relu on/off and negative-zeroing cases.
