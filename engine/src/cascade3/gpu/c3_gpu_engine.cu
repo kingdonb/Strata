@@ -6,7 +6,11 @@
 // missed experts' H2D copies ride the engine's H2D stream underneath, see the 'E' bullet):
 //
 //   0. the token's embedding row (BF16) -> the residual stream (FP32);
-//   1. per block: the pre-norm RMSNorm kernel, then the mixer, then the residual add;
+//   1. per block: the fused pre-norm kernel (the RMSNorm writes BOTH norm outputs - the
+//      FP32 row the Q4G32 routed GEMVs read and the BF16 mirror the cuBLAS projections
+//      read - and folds the previous block's residual add in from the second block on,
+//      writing the updated stream back to d_x_ in place; no separate f32_to_bf16 or
+//      residual-add launches), then the mixer;
 //      - 'M': cuBLAS in_proj (BF16 [10304 x 2688] -> FP32 [10304]) into the sibling
 //        scratch layout (ip | conv_out | dt | decay | y), then the existing
 //        c3_mamba2_{conv_decode,dt_decay,ssm_decode,gated_norm}_kernel, then cuBLAS
@@ -25,14 +29,21 @@
 //        each miss waits its copy's event and runs the up/down pair - cuBLAS GEMVs on the
 //        checkpoint's BF16 bytes (expert_dtype BF16), or the Q4G32 warp-per-row GEMV
 //        straight over the pack's packed bytes with the FP32 inputs (expert_dtype Q4G32,
-//        no dequant scratch) - with the existing c3_moe_squ_relu kernel between them, and
+//        no dequant scratch; the resident HITS run as two batched launches - all hits' up
+//        projections in one launch with the squ_relu pass fused into its store, then all
+//        hits' down projections in one launch into their original combine rows, the
+//        activations living in the prefill-only d_moe_h_chunk_ scratch) - with the
+//        existing c3_moe_squ_relu kernel between a miss's pair, and
 //        the down into the expert's original row of the combine buffer (experts are
 //        immutable, so a reseat is a relabel, never a write-back); a shallower pool keeps
 //        the old inline path, a miss copying on the caller's stream right before its pair;
-//        the shared expert the same way into its own buffer, always BF16/cuBLAS; the
+//        the shared expert the same way into its own buffer, always BF16/cuBLAS with the
+//        squ_relu pass and its BF16 mirror fused into one launch; the
 //        combine kernel sums the six rows in selection order and adds the shared output
 //        last;
-//   2. the final norm_f, cuBLAS lm_head ([131072 x 2688]), then one of three tails: the
+//   2. the final norm_f (the last block's residual add folded in, the BF16 mirror written
+//      in the same pass - or, when the step wants no logits, the standalone residual add
+//      keeps d_x_ at the full stream), cuBLAS lm_head ([131072 x 2688]), then one of three tails: the
 //      two-kernel greedy argmax (the token id comes back through the pinned stage and the
 //      stream is synchronized), the sampled path's full-row staging (want_logits_host), or
 //      the on-card sampled decode (decode_step_sample_gpu): three small kernels sample
@@ -77,6 +88,9 @@
 #include <vector>
 
 namespace strata::cascade3::gpu {
+
+static_assert(C3MoeDims::kTopK <= quant::kC3Q4BatchMax,
+              "the batched Q4G32 decode's pointer bundle must hold the router's top-k");
 
 namespace {
 
@@ -123,6 +137,32 @@ cudaError_t c3_gpu_launch_rmsnorm(const float* x, const float* w, float* out, in
                                   cudaStream_t stream) {
     if (x == nullptr || w == nullptr || out == nullptr || n <= 0) return cudaErrorInvalidValue;
     c3_gpu_rmsnorm_kernel<<<dim3(1), dim3(256), 0, stream>>>(x, w, out, n, eps);
+    return cudaGetLastError();
+}
+
+// The decode path's fused pre-norm: m (the previous block's d_m_out_) may be null on a
+// step's first block.  One block, 256 threads: the single kernel's exact geometry.
+cudaError_t c3_gpu_launch_rmsnorm_dual(float* x, const float* m, const float* w,
+                                       float* out_f32, __nv_bfloat16* out_bf16, int n, float eps,
+                                       cudaStream_t stream) {
+    if (x == nullptr || w == nullptr || out_f32 == nullptr || out_bf16 == nullptr || n <= 0)
+        return cudaErrorInvalidValue;
+    c3_gpu_rmsnorm_dual_kernel<<<dim3(1), dim3(256), 0, stream>>>(x, m, w, out_f32, out_bf16, n, eps);
+    return cudaGetLastError();
+}
+
+// The expert activations' squ_relu pass with the BF16 mirror folded in: one launch where
+// c3_moe_cuda_squ_relu + c3_gpu_launch_f32_to_bf16 ran two (the shared expert, and the
+// BF16 routed experts' up chain).
+cudaError_t c3_gpu_launch_squ_relu_bf16(float* h, __nv_bfloat16* h_bf16, int n,
+                                        cudaStream_t stream) {
+    if (h == nullptr || h_bf16 == nullptr || n <= 0) return cudaErrorInvalidValue;
+    const int block = 256;
+    int grid = (n + block - 1) / block;
+    if (grid > 4096) grid = 4096;  // grid-stride: the tail elements loop
+    c3_gpu_squ_relu_bf16_kernel<<<dim3((unsigned)grid), dim3((unsigned)block), 0, stream>>>(h,
+                                                                                           h_bf16,
+                                                                                           n);
     return cudaGetLastError();
 }
 
@@ -278,6 +318,76 @@ __global__ void c3_gpu_rmsnorm_kernel(const float* __restrict__ x, const float* 
     }
     __syncthreads();
     for (int i = threadIdx.x; i < n; i += blockDim.x) out[i] = w[i] * (x[i] * inv_rms);
+}
+
+// The decode path's pre-norm, the single kernel above with the two staging launches folded
+// in: an optional residual add (m, null on a block whose predecessor left nothing to add)
+// and the BF16 mirror the BF16/cuBLAS projections read - the f32_to_bf16 launch over the
+// same 2688 floats and its full re-read of out_f32 both disappear.  The updated residual
+// stream is written back to x IN PLACE: d_x_ must leave every block holding the pre-final-
+// norm stream (debug_read_hidden's contract, and the chunked-vs-sequential parity reads
+// it).  Same shape, same reduce order, same expressions as the single kernel - a float's
+// store/load roundtrip is exact, so the folded add's t and the BF16 conversion of the
+// normed value are the old kernels' own bits.  The m-null branch stays separate from the
+// add branch so a pure norm never touches x (an x[i] + 0.0f would flip -0.0 to +0.0).
+__global__ void c3_gpu_rmsnorm_dual_kernel(float* __restrict__ x, const float* __restrict__ m,
+                                           const float* __restrict__ w, float* __restrict__ out_f32,
+                                           __nv_bfloat16* __restrict__ out_bf16, int n, float eps) {
+    __shared__ float warp_red[32];  // the warps' partial sums (blockDim <= 1024)
+    __shared__ float inv_rms;       // thread 0's result, broadcast
+    float sq = 0.0f;
+    if (m == nullptr) {
+        for (int i = threadIdx.x; i < n; i += blockDim.x) sq += x[i] * x[i];
+    } else {
+        for (int i = threadIdx.x; i < n; i += blockDim.x) {
+            const float t = x[i] + m[i];
+            sq += t * t;
+        }
+    }
+#pragma unroll
+    for (int off = 16; off > 0; off >>= 1) sq += __shfl_down_sync(0xffffffffu, sq, off);
+    const int lane = threadIdx.x & 31;
+    const int warp = threadIdx.x >> 5;
+    if (lane == 0) warp_red[warp] = sq;
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        float total = 0.0f;
+        const int warps = ((int)blockDim.x + 31) >> 5;
+        for (int wi = 0; wi < warps; ++wi) total += warp_red[wi];
+        inv_rms = 1.0f / sqrtf(total / (float)n + eps);  // sqrt + divide, not rsqrtf: the CPU's form
+    }
+    __syncthreads();
+    if (m == nullptr) {
+        for (int i = threadIdx.x; i < n; i += blockDim.x) {
+            const float v = w[i] * (x[i] * inv_rms);
+            out_f32[i] = v;
+            out_bf16[i] = __float2bfloat16(v);
+        }
+    } else {
+        for (int i = threadIdx.x; i < n; i += blockDim.x) {
+            const float t = x[i] + m[i];
+            x[i] = t;  // the residual add's in-place write, folded in
+            const float v = w[i] * (t * inv_rms);
+            out_f32[i] = v;
+            out_bf16[i] = __float2bfloat16(v);
+        }
+    }
+}
+
+// The expert activations' squ_relu pass with the BF16 mirror folded in: h[i] = max(h[i], 0)^2
+// (c3_moe_squ_relu_kernel's expression) and h_bf16[i] = bf16(that) in one launch - the
+// separate f32_to_bf16 over the same floats and its re-read of h disappear.  The old pair's
+// composition on the same value (the intermediate r is what the old pair stored and
+// re-read), so the bits are unchanged.
+__global__ void c3_gpu_squ_relu_bf16_kernel(float* __restrict__ h,
+                                            __nv_bfloat16* __restrict__ h_bf16, int n) {
+    const int stride = gridDim.x * blockDim.x;
+    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += stride) {
+        const float v = h[i];
+        const float r = v > 0.0f ? v * v : 0.0f;
+        h[i] = r;
+        h_bf16[i] = __float2bfloat16(r);
+    }
 }
 
 // Appends one token's K and V ([kv_dim] each, [kv_head][head_dim]) to the slot's BF16
@@ -1771,7 +1881,14 @@ cudaError_t C3GpuEngine::decode_step_impl_(int slot, int token, int* out_token, 
         const BlockKind kind = cfg_.block_kinds[(size_t)bi];
         const float* norm_w =
             weights_.block_norms + (size_t)bi * (size_t)d_model;
-        C3_GPU_CUDA_CHECK(c3_gpu_launch_rmsnorm(d_x_, norm_w, d_x_norm_, d_model, C3Mamba2Dims::kRmsEps, stream));
+        // The fused pre-norm: every block after the first folds its predecessor's residual
+        // add (d_m_out_) in, and the kernel writes both norm outputs - the FP32 d_x_norm_
+        // the Q4G32 routed GEMVs read, the BF16 d_x_bf16_ the cuBLAS projections read - so
+        // the per-branch f32_to_bf16 staging launches below are gone.  d_x_ keeps the
+        // updated stream in place (debug_read_hidden's contract).
+        C3_GPU_CUDA_CHECK(c3_gpu_launch_rmsnorm_dual(
+            d_x_, bi == 0 ? nullptr : d_m_out_, norm_w, d_x_norm_, d_x_bf16_, d_model,
+            C3Mamba2Dims::kRmsEps, stream));
         switch (kind) {
         case BlockKind::MAMBA2: {
             const C3GpuMambaDeviceBlock& mb = weights_.mamba[m_i++];
@@ -1782,7 +1899,6 @@ cudaError_t C3GpuEngine::decode_step_impl_(int slot, int token, int* out_token, 
             float* y = decay + D::kDt;               // [4096]
             float* conv_state = conv_state_(slot, m_i - 1);
             float* ssm_state = ssm_state_(slot, m_i - 1);
-            C3_GPU_CUDA_CHECK(c3_gpu_launch_f32_to_bf16(d_x_norm_, d_x_bf16_, d_model, stream));
             C3_GPU_CUDA_CHECK(c3_gpu_cublas_rc(
                 blas_.gemv_bf16(mb.in_proj, d_x_bf16_, ip, D::kInProjRows, d_model, stream)));
             c3_mamba2_conv_decode_kernel<<<dim3((unsigned)((D::kXBC + 255) / 256)), dim3(256), 0, stream>>>(
@@ -1803,7 +1919,6 @@ cudaError_t C3GpuEngine::decode_step_impl_(int slot, int token, int* out_token, 
         }
         case BlockKind::ATTENTION: {
             const C3GpuAttnDeviceBlock& ab = weights_.attn[a_i++];
-            C3_GPU_CUDA_CHECK(c3_gpu_launch_f32_to_bf16(d_x_norm_, d_x_bf16_, d_model, stream));
             C3_GPU_CUDA_CHECK(c3_gpu_cublas_rc(
                 blas_.gemv_bf16(ab.wq, d_x_bf16_, d_attn_q_, A::kQDim, d_model, stream)));
             C3_GPU_CUDA_CHECK(c3_gpu_cublas_rc(
@@ -1853,7 +1968,6 @@ cudaError_t C3GpuEngine::decode_step_impl_(int slot, int token, int* out_token, 
             if (cpu_miss_active_)
                 C3_GPU_CUDA_CHECK(cudaMemcpyAsync(h_x_norm_, d_x_norm_, d_model * sizeof(float),
                                                   cudaMemcpyDeviceToHost, stream));
-            C3_GPU_CUDA_CHECK(c3_gpu_launch_f32_to_bf16(d_x_norm_, d_x_bf16_, d_model, stream));
             C3_GPU_CUDA_CHECK(c3_gpu_cublas_rc(
                 blas_.gemv_bf16(eb.gate, d_x_bf16_, d_gate_logits_, E::kNExperts, d_model, stream)));
             C3_GPU_CUDA_CHECK(c3_gpu_launch_sigmoid(d_gate_logits_, d_gate_scores_, E::kNExperts, stream));
@@ -1891,9 +2005,8 @@ cudaError_t C3GpuEngine::decode_step_impl_(int slot, int token, int* out_token, 
                         slot_base + (size_t)E::kMoeIntermediate * (size_t)d_model * 2u);
                     C3_GPU_CUDA_CHECK(c3_gpu_cublas_rc(blas_.gemv_bf16(
                         up, d_x_bf16_, d_moe_h_, E::kMoeIntermediate, d_model, stream)));
-                    C3_GPU_CUDA_CHECK(c3_moe_cuda_squ_relu(d_moe_h_, E::kMoeIntermediate, stream));
-                    C3_GPU_CUDA_CHECK(
-                        c3_gpu_launch_f32_to_bf16(d_moe_h_, d_moe_h_bf16_, E::kMoeIntermediate, stream));
+                    C3_GPU_CUDA_CHECK(c3_gpu_launch_squ_relu_bf16(d_moe_h_, d_moe_h_bf16_,
+                                                                  E::kMoeIntermediate, stream));
                     C3_GPU_CUDA_CHECK(c3_gpu_cublas_rc(
                         blas_.gemv_bf16(down, d_moe_h_bf16_,
                                         d_moe_obuf_ + (size_t)k * (size_t)d_model, d_model,
@@ -1905,9 +2018,8 @@ cudaError_t C3GpuEngine::decode_step_impl_(int slot, int token, int* out_token, 
             auto run_shared_expert = [&]() -> cudaError_t {
                 C3_GPU_CUDA_CHECK(c3_gpu_cublas_rc(blas_.gemv_bf16(
                     eb.shared_up, d_x_bf16_, d_moe_h_, E::kSharedIntermediate, d_model, stream)));
-                C3_GPU_CUDA_CHECK(c3_moe_cuda_squ_relu(d_moe_h_, E::kSharedIntermediate, stream));
-                C3_GPU_CUDA_CHECK(
-                    c3_gpu_launch_f32_to_bf16(d_moe_h_, d_moe_h_bf16_, E::kSharedIntermediate, stream));
+                C3_GPU_CUDA_CHECK(c3_gpu_launch_squ_relu_bf16(d_moe_h_, d_moe_h_bf16_,
+                                                              E::kSharedIntermediate, stream));
                 C3_GPU_CUDA_CHECK(c3_gpu_cublas_rc(blas_.gemv_bf16(
                     eb.shared_down, d_moe_h_bf16_, d_moe_shared_, d_model, E::kSharedIntermediate,
                     stream)));
@@ -2012,11 +2124,40 @@ cudaError_t C3GpuEngine::decode_step_impl_(int slot, int token, int* out_token, 
                         expert_bytes_, cudaMemcpyHostToDevice, h2d_stream_));
                     C3_GPU_CUDA_CHECK(cudaEventRecord(ev_copy_done_[m & 1], h2d_stream_));
                 }
-                // The resident hits need no copy ...
+                // The resident hits need no copy.  The Q4G32 experts run as TWO batched
+                // launches (all hits' up projections with the squ_relu pass fused into the
+                // up kernel's store, then all hits' down projections straight into their
+                // original combine rows - same lane math, same bits as the per-expert
+                // chain), into the prefill-only d_moe_h_chunk_ scratch: dead during decode,
+                // and its max_chunk_ * kTopK * kMoeIntermediate floats are always at least
+                // the n_hits rows the up pass writes.  The BF16 experts keep the per-k
+                // chain (their up GEMV is cuBLAS).
+                int hit_k[E::kTopK];
+                int n_hits = 0;
                 for (int k = 0; k < E::kTopK; ++k)
-                    if (hit_slot[k] >= 0)
+                    if (hit_slot[k] >= 0) hit_k[n_hits++] = k;
+                if (cfg_.expert_dtype == C3GpuExpertDtype::Q4G32 && n_hits > 0) {
+                    quant::C3Q4BatchedPtrs up_ptrs{};     // the tail past n_hits is never read
+                    quant::C3Q4BatchedPtrs down_ptrs{};
+                    for (int h = 0; h < n_hits; ++h) {
+                        const uint8_t* slot_base =
+                            d_expert_pool_ + (size_t)hit_slot[hit_k[h]] * expert_bytes_;
+                        up_ptrs.ptr[h] = slot_base;       // the up matrix starts the slot
+                        up_ptrs.row_idx[h] = h;           // the activation row the down pass reads
+                        down_ptrs.ptr[h] = slot_base + expert_up_bytes_;
+                        down_ptrs.row_idx[h] = hit_k[h];  // the original combine row
+                    }
+                    C3_GPU_CUDA_CHECK(quant::c3_q4g32_cuda_gemv_batched(
+                        up_ptrs, d_x_norm_, 0, d_moe_h_chunk_, (size_t)E::kMoeIntermediate,
+                        d_model, E::kMoeIntermediate, n_hits, true, stream));
+                    C3_GPU_CUDA_CHECK(quant::c3_q4g32_cuda_gemv_batched(
+                        down_ptrs, d_moe_h_chunk_, (size_t)E::kMoeIntermediate, d_moe_obuf_,
+                        (size_t)d_model, E::kMoeIntermediate, d_model, n_hits, false, stream));
+                } else {
+                    for (int h = 0; h < n_hits; ++h)
                         C3_GPU_CUDA_CHECK(run_expert_k(
-                            d_expert_pool_ + (size_t)hit_slot[k] * expert_bytes_, k));
+                            d_expert_pool_ + (size_t)hit_slot[hit_k[h]] * expert_bytes_, hit_k[h]));
+                }
                 // ... and the shared expert rides along while h2d_stream_ fetches.
                 C3_GPU_CUDA_CHECK(run_shared_expert());
                 // Each miss waits its own copy (the same-parity record for m + 2 is only
@@ -2054,20 +2195,27 @@ cudaError_t C3GpuEngine::decode_step_impl_(int slot, int token, int* out_token, 
             break;
         }
         }
-        C3_GPU_CUDA_CHECK(c3_gpu_launch_residual_add(d_x_, d_m_out_, d_model, stream));
+        // The block's residual add is folded into the NEXT block's pre-norm (see the loop
+        // top), not launched here.
     }
 
     if (!need_logits) {
+        // No final norm to fold the last block's residual add into: keep the standalone
+        // add so d_x_ still leaves the step holding the full pre-final-norm residual
+        // stream (debug_read_hidden's contract, and the next step's embedding write
+        // overwrite it regardless).
+        C3_GPU_CUDA_CHECK(c3_gpu_launch_residual_add(d_x_, d_m_out_, d_model, stream));
         *out_token = 0;
         kv_pos_[(size_t)slot] = pos + 1;
         return cudaSuccess;
     }
 
-    // The final norm_f, then the lm_head GEMV; the tail (the greedy argmax, the sampled
-    // row staging, or the on-card sampled decode) brings the step to a close.
-    C3_GPU_CUDA_CHECK(
-        c3_gpu_launch_rmsnorm(d_x_, weights_.final_norm, d_x_norm_, d_model, C3Mamba2Dims::kRmsEps, stream));
-    C3_GPU_CUDA_CHECK(c3_gpu_launch_f32_to_bf16(d_x_norm_, d_x_bf16_, d_model, stream));
+    // The final norm_f folds the last block's residual add in (the loop no longer runs it)
+    // and writes the BF16 mirror the lm_head GEMV reads, in the same pass; the tail (the
+    // greedy argmax, the sampled row staging, or the on-card sampled decode) brings the
+    // step to a close.
+    C3_GPU_CUDA_CHECK(c3_gpu_launch_rmsnorm_dual(d_x_, d_m_out_, weights_.final_norm, d_x_norm_,
+                                                 d_x_bf16_, d_model, C3Mamba2Dims::kRmsEps, stream));
     C3_GPU_CUDA_CHECK(c3_gpu_cublas_rc(
         blas_.gemv_bf16(weights_.lm_head, d_x_bf16_, d_logits_, kC3GpuVocab, d_model, stream)));
     if (tail == C3DecodeTail::LogitsHost) {
