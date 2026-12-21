@@ -683,9 +683,10 @@ public:
           attn_(cfg_.num_attention),
           moe_(cfg_.num_moe),
           experts_(static_cast<size_t>(expert_cache_mb * 1024.0 * 1024.0)),
-          slot_ckpts_(static_cast<size_t>(n_slots > 0 ? n_slots : 1)) {
+          slot_rings_(static_cast<size_t>(n_slots > 0 ? n_slots : 1)) {
         x_.assign(static_cast<size_t>(cfg_.hidden_size), 0.0f);
         logits_.assign(static_cast<size_t>(cfg_.vocab_size), 0.0f);
+        ckpt_pools_.resize(slot_rings_.size());
         prob_.assign(static_cast<size_t>(cfg_.vocab_size), 0.0f);
     }
 
@@ -753,22 +754,31 @@ private:
             // preserves the old planes, so a hit keeps the checkpointed prefix.
             const long long need = static_cast<long long>(req.prompt.size()) + req.max_new + 1;
             if (!ensure_kv(std::min(need, max_ctx_), err)) return false;
-            C3PrefixCheckpoint& ck = slot_ckpts_[static_cast<size_t>(cur_slot_)];
+            C3PrefixRing& ring = slot_rings_[static_cast<size_t>(cur_slot_)];
             size_t reuse = 0;
             size_t start = 0;
-            if (c3_prefix_cache_hit(ck, req.prompt, reuse)) {
-                restore_slot_checkpoint_(reuse);
+            size_t entry_idx = 0;
+            if (c3_ring_hit(ring, req.prompt, reuse, &entry_idx)) {
+                restore_slot_checkpoint_(ring.entries[entry_idx].tag, reuse);
                 start = reuse;
                 std::fprintf(stderr, "[c3] prefix_cache: hit %zu/%zu tokens\n", reuse,
                              req.prompt.size());
             } else {
-                const size_t lcp = ck.valid ? c3_prefix_lcp(ck.tokens, req.prompt) : 0;
-                drop_slot_checkpoint_(ck);
+                size_t lcp = 0;
+                for (const C3PrefixRingEntry& e : ring.entries)
+                    if (e.ck.valid) lcp = std::max(lcp, c3_prefix_lcp(e.ck.tokens, req.prompt));
                 cur_pos_ = 0;
                 for (MambaLayer& l : mamba_.layers) l.states.reset(cur_slot_);
                 std::fprintf(stderr, "[c3] prefix_cache: miss lcp=%zu/%zu tokens\n", lcp,
                              req.prompt.size());
             }
+            // The KV-plane provenance rule (c3_prefix_cache.hpp): this request's prefill
+            // rewrites the slot's planes, so only entries that are strict prefixes of the new
+            // prompt stay sound; the hit entry is one of them.  Recycle what goes.
+            std::vector<size_t> pruned;
+            c3_ring_prune(ring, req.prompt, &pruned);
+            for (const size_t tag : pruned)
+                ckpt_pools_[static_cast<size_t>(cur_slot_)].free_pairs.push_back(tag);
             const size_t n_prompt = req.prompt.size();
             const auto pp_t0 = std::chrono::steady_clock::now();
             auto pp_fire = [&](size_t done) {
@@ -871,46 +881,64 @@ private:
         return true;
     }
 
-    // ---- the per-slot prompt-prefix checkpoint ----
+    // ---- the per-slot prompt-prefix checkpoints (the multi-checkpoint ring) ----
     //
-    // One checkpoint per slot, saved after every completed prefill (a prefill=1 warm-up
-    // included): the prompt's tokens, the KV position, and the layers' conv/SSM floats as they
-    // stood at the end of the prefill.  The float pools are per slot and layer-major - about
-    // 47.6 MiB of host RAM per slot (the plan's MAMBA2_STATE_BYTES_PER_SLOT) - allocated on the
-    // first save and kept for the next one.  A save is a copy: the slot keeps generating after
-    // it, and a later restore puts the boundary's states back exactly.
+    // Up to kC3PrefixRingCapacity checkpoints per slot (c3_prefix_cache.hpp), saved after every
+    // completed prefill (a prefill=1 warm-up included): each entry keeps the prompt's tokens, the
+    // KV position and - in its own buffer pair of the slot's pool - the layers' conv/SSM floats
+    // as they stood at the end of that prefill.  The pool grows lazily to the ring capacity
+    // (about 47.6 MiB of host RAM per pair, the plan's MAMBA2_STATE_BYTES_PER_SLOT); evicted and
+    // pruned entries hand their pair back via the free list for the slot's next save.  A save is
+    // a copy: the slot keeps generating after it, and a later restore puts the boundary's states
+    // back exactly.
 
-    void drop_slot_checkpoint_(C3PrefixCheckpoint& ck) { ck = C3PrefixCheckpoint{}; }
+    // A free buffer pair for the slot's next save: off the free list when one waits, else a
+    // fresh pair - or, at pool capacity with nothing free, the ring's LRU entry's pair (the
+    // ring is evicted here so the pool never exceeds kC3PrefixRingCapacity pairs).
+    size_t take_ckpt_pair_() {
+        const size_t slot = static_cast<size_t>(cur_slot_);
+        CkptPool& pool = ckpt_pools_[slot];
+        if (!pool.free_pairs.empty()) {
+            const size_t pair = pool.free_pairs.back();
+            pool.free_pairs.pop_back();
+            return pair;
+        }
+        if (pool.conv.size() >= kC3PrefixRingCapacity) {
+            size_t evicted = kC3PrefixRingNoTag;
+            if (c3_ring_evict_lru(slot_rings_[slot], &evicted)) return evicted;
+            // unreachable: a full pool with nothing free means the ring is full; fall through
+            // and grow rather than hand out a pair no entry owns
+        }
+        pool.conv.emplace_back();
+        pool.ssm.emplace_back();
+        return pool.conv.size() - 1;
+    }
 
     void save_slot_checkpoint_(const std::vector<int>& tokens) {
         const size_t slot = static_cast<size_t>(cur_slot_);
-        if (ckpt_conv_.empty()) {
-            ckpt_conv_.resize(slot_ckpts_.size());
-            ckpt_ssm_.resize(slot_ckpts_.size());
-        }
+        const size_t pair = take_ckpt_pair_();
         const size_t nl = mamba_.layers.size();
         const size_t nc = static_cast<size_t>(C3Mamba2Dims::kConvStatePerSlot);
         const size_t ns = static_cast<size_t>(C3Mamba2Dims::kSsmStatePerSlot);
-        std::vector<float>& conv = ckpt_conv_[slot];
-        std::vector<float>& ssm = ckpt_ssm_[slot];
+        std::vector<float>& conv = ckpt_pools_[slot].conv[pair];
+        std::vector<float>& ssm = ckpt_pools_[slot].ssm[pair];
         conv.assign(nl * nc, 0.0f);
         ssm.assign(nl * ns, 0.0f);
         for (size_t li = 0; li < nl; ++li)
             c3_mamba2_layer_save(mamba_.layers[li].states, cur_slot_, conv.data() + li * nc,
                                  ssm.data() + li * ns);
-        C3PrefixCheckpoint& ck = slot_ckpts_[slot];
-        ck.tokens = tokens;
-        ck.kv_pos = cur_pos_;
-        ck.valid = true;
+        size_t evicted = kC3PrefixRingNoTag;
+        c3_ring_save(slot_rings_[slot], tokens, cur_pos_, pair, &evicted);
+        if (evicted != kC3PrefixRingNoTag) ckpt_pools_[slot].free_pairs.push_back(evicted);
     }
 
-    void restore_slot_checkpoint_(size_t reuse) {
+    void restore_slot_checkpoint_(size_t pair, size_t reuse) {
         const size_t slot = static_cast<size_t>(cur_slot_);
         const size_t nl = mamba_.layers.size();
         const size_t nc = static_cast<size_t>(C3Mamba2Dims::kConvStatePerSlot);
         const size_t ns = static_cast<size_t>(C3Mamba2Dims::kSsmStatePerSlot);
-        const std::vector<float>& conv = ckpt_conv_[slot];
-        const std::vector<float>& ssm = ckpt_ssm_[slot];
+        const std::vector<float>& conv = ckpt_pools_[slot].conv[pair];
+        const std::vector<float>& ssm = ckpt_pools_[slot].ssm[pair];
         for (size_t li = 0; li < nl; ++li)
             c3_mamba2_layer_restore(mamba_.layers[li].states, cur_slot_, conv.data() + li * nc,
                                     ssm.data() + li * ns);
@@ -1156,12 +1184,17 @@ private:
     std::vector<float> prob_;   // the sampling workspace (one per step, reused)
     std::vector<int> order_;    // the top-k/top-p sort workspace (lazily sized)
 
-    // the per-slot prompt-prefix checkpoints (c3_prefix_cache.hpp): the tokens + kv_pos
-    // bookkeeping here, the Mamba-2 floats in the two pools (per slot, layer-major, ~47.6 MiB
-    // of host RAM per slot, allocated on the first save)
-    std::vector<C3PrefixCheckpoint> slot_ckpts_;
-    std::vector<std::vector<float>> ckpt_conv_;  // [slot][layer * kConvStatePerSlot]
-    std::vector<std::vector<float>> ckpt_ssm_;   // [slot][layer * kSsmStatePerSlot]
+    // the per-slot prompt-prefix checkpoints (c3_prefix_cache.hpp): the ring's tokens +
+    // kv_pos bookkeeping per slot, and the Mamba-2 floats in each slot's buffer-pair pool
+    // (up to kC3PrefixRingCapacity pairs, ~47.6 MiB of host RAM per pair, allocated on the
+    // first saves; evicted/pruned pairs wait in free_pairs for the slot's next save)
+    struct CkptPool {
+        std::vector<std::vector<float>> conv;  // [pair][layer * kConvStatePerSlot]
+        std::vector<std::vector<float>> ssm;   // [pair][layer * kSsmStatePerSlot]
+        std::vector<size_t> free_pairs;        // pair indexes free for the next save
+    };
+    std::vector<C3PrefixRing> slot_rings_;  // [slot]
+    std::vector<CkptPool> ckpt_pools_;      // [slot]
     bool loaded_ = false;
 };
 
@@ -1974,13 +2007,12 @@ class GpuEngine {
 public:
     GpuEngine(const C3Config& cfg, int n_slots, long long ctx_asked)
         : cfg_(cfg), n_slots_(n_slots),
-          slot_ckpts_(static_cast<size_t>(n_slots > 0 ? n_slots : 1)) {
+          slot_rings_(static_cast<size_t>(n_slots > 0 ? n_slots : 1)) {
         kv_cap_ = ctx_asked < static_cast<long long>(cfg.context_length)
                       ? static_cast<int>(ctx_asked)
                       : cfg.context_length;
         ctx_clamped_ = static_cast<long long>(kv_cap_) < ctx_asked;
-        ckpt_conv_dev_.resize(static_cast<size_t>(n_slots_), nullptr);
-        ckpt_ssm_dev_.resize(static_cast<size_t>(n_slots_), nullptr);
+        ckpt_pools_.resize(slot_rings_.size());
     }
 
     GpuEngine(const GpuEngine&) = delete;
@@ -1989,10 +2021,12 @@ public:
         if (eng_ != nullptr) gpu::bridge::c3_gpu_bridge_destroy(eng_);  // frees the engine's pools and pinned store
         eng_ = nullptr;
         trunk_.destroy();  // the trunk's device buffers, after the engine that borrowed them
-        for (float* p : ckpt_conv_dev_)
-            if (p != nullptr) cudaFree(p);
-        for (float* p : ckpt_ssm_dev_)
-            if (p != nullptr) cudaFree(p);
+        for (CkptPool& pool : ckpt_pools_) {
+            for (float* p : pool.conv)
+                if (p != nullptr) cudaFree(p);
+            for (float* p : pool.ssm)
+                if (p != nullptr) cudaFree(p);
+        }
         if (stream_ != nullptr) {
             cudaStreamSynchronize(stream_);
             cudaStreamDestroy(stream_);
@@ -2081,16 +2115,18 @@ public:
             ++requests_;
             reset_perf_stats();  // the request's DONE perf line reports this request alone
             rng_ = gpu::c3_gpu_splitmix_seed(req.seed);  // the draw stream this request replays
-            C3PrefixCheckpoint& ck = slot_ckpts_[static_cast<size_t>(cur_slot_)];
+            C3PrefixRing& ring = slot_rings_[static_cast<size_t>(cur_slot_)];
             size_t reuse = 0;
             size_t start = 0;
-            if (c3_prefix_cache_hit(ck, req.prompt, reuse)) {
+            size_t entry_idx = 0;
+            if (c3_ring_hit(ring, req.prompt, reuse, &entry_idx)) {
                 // The checkpoint's device snapshot is exactly the prompt's [0, reuse): copy
-                // it back over the slot's pools (device to device), rewind the KV position
-                // to the boundary, and feed only the new suffix.
+                // its pair back over the slot's pools (device to device), rewind the KV
+                // position to the boundary, and feed only the new suffix.
+                const size_t pair = ring.entries[entry_idx].tag;
                 const int rc = gpu::bridge::c3_gpu_bridge_restore_slot_states(
-                    eng_, cur_slot_, ckpt_conv_dev_[static_cast<size_t>(cur_slot_)],
-                    ckpt_ssm_dev_[static_cast<size_t>(cur_slot_)], stream_);
+                    eng_, cur_slot_, ckpt_pools_[static_cast<size_t>(cur_slot_)].conv[pair],
+                    ckpt_pools_[static_cast<size_t>(cur_slot_)].ssm[pair], stream_);
                 if (rc != 0) {
                     err = std::string("gpu prefix-cache restore: ") +
                           cudaGetErrorString(static_cast<cudaError_t>(rc));
@@ -2101,15 +2137,25 @@ public:
                 std::fprintf(stderr, "[c3] prefix_cache: hit %zu/%zu tokens\n", reuse,
                              req.prompt.size());
             } else {
-                // A miss's full prefill rewrites the KV the checkpoint's prefix validity rests
-                // on: drop the checkpoint before the reset.  A hit's failed prefill leaves the
-                // old one in place - it is self-contained, restores come from the snapshot.
-                const size_t lcp = ck.valid ? c3_prefix_lcp(ck.tokens, req.prompt) : 0;
-                drop_slot_checkpoint_(ck);
+                // A miss's full prefill rewrites the KV the old checkpoints' prefix validity
+                // rests on: only entries that are strict prefixes of the new prompt stay
+                // sound, and c3_ring_prune below drops the rest before the reset.  A hit's
+                // failed prefill leaves its checkpoint in place - it is self-contained,
+                // restores come from the snapshot.
+                size_t lcp = 0;
+                for (const C3PrefixRingEntry& e : ring.entries)
+                    if (e.ck.valid) lcp = std::max(lcp, c3_prefix_lcp(e.ck.tokens, req.prompt));
                 if (!reset_slot_(cur_slot_, err)) return false;
                 std::fprintf(stderr, "[c3] prefix_cache: miss lcp=%zu/%zu tokens\n", lcp,
                              req.prompt.size());
             }
+            // The KV-plane provenance rule (c3_prefix_cache.hpp): this request's prefill
+            // rewrites the slot's planes, so only entries that are strict prefixes of the new
+            // prompt stay sound; the hit entry is one of them.  Recycle what goes.
+            std::vector<size_t> pruned;
+            c3_ring_prune(ring, req.prompt, &pruned);
+            for (const size_t tag : pruned)
+                ckpt_pools_[static_cast<size_t>(cur_slot_)].free_pairs.push_back(tag);
             int tok = 0;
             const size_t n_prompt = req.prompt.size();
             const auto pp_t0 = std::chrono::steady_clock::now();
@@ -2933,47 +2979,77 @@ private:
         return true;
     }
 
-    // ---- the per-slot prompt-prefix checkpoint (device side) ----
+    // ---- the per-slot prompt-prefix checkpoints (device side, the multi-checkpoint ring) ----
     //
-    // Bookkeeping (tokens + kv_pos) here; the Mamba-2 floats in one lazily-allocated device
-    // buffer pair per slot (n_mamba x kConvStatePerSlot and n_mamba x kSsmStatePerSlot floats,
-    // ~47.6 MiB per slot), caller-owned like the trunk's mirrors so the engine's vram_bytes and
-    // the plan check stay untouched.  A save copies the slot's pools into the buffers (device
-    // to device, sub-millisecond); a drop frees nothing - the buffers wait for the slot's next
-    // save, and the destructor frees them.
+    // Bookkeeping (the ring's tokens + kv_pos) here; the Mamba-2 floats in each slot's pool of
+    // device buffer pairs (up to kC3PrefixRingCapacity pairs per slot, n_mamba x
+    // kConvStatePerSlot and n_mamba x kSsmStatePerSlot floats, ~47.6 MiB a pair), caller-owned
+    // like the trunk's mirrors so the engine's vram_bytes and the plan check stay untouched.
+    // A save copies the slot's pools into the entry's pair (device to device, sub-millisecond);
+    // evicted and pruned entries hand their pair back via the free list for the slot's next
+    // save, and the destructor frees every pair.
 
-    void drop_slot_checkpoint_(C3PrefixCheckpoint& ck) { ck = C3PrefixCheckpoint{}; }
-
-    bool save_slot_checkpoint_(const std::vector<int>& tokens, std::string& err) {
+    // A free device buffer pair for the slot's next save: off the free list when one waits,
+    // else a fresh cudaMalloc'd pair - or, at pool capacity with nothing free, the ring's LRU
+    // entry's pair (the ring is evicted here so the pool never exceeds the ring capacity).
+    bool take_ckpt_pair_(size_t& pair_out, std::string& err) {
         const size_t slot = static_cast<size_t>(cur_slot_);
-        float*& conv = ckpt_conv_dev_[slot];
-        float*& ssm = ckpt_ssm_dev_[slot];
-        if (conv == nullptr) {
+        CkptPool& pool = ckpt_pools_[slot];
+        if (!pool.free_pairs.empty()) {
+            pair_out = pool.free_pairs.back();
+            pool.free_pairs.pop_back();
+            return true;
+        }
+        if (pool.conv.size() < kC3PrefixRingCapacity) {
             const size_t conv_bytes = static_cast<size_t>(cfg_.num_mamba) *
                                       static_cast<size_t>(C3Mamba2Dims::kConvStatePerSlot) *
                                       sizeof(float);
             const size_t ssm_bytes = static_cast<size_t>(cfg_.num_mamba) *
                                      static_cast<size_t>(C3Mamba2Dims::kSsmStatePerSlot) *
                                      sizeof(float);
+            float* conv = nullptr;
+            float* ssm = nullptr;
             cudaError_t rc = cudaMalloc(&conv, conv_bytes);
             if (rc == cudaSuccess) rc = cudaMalloc(&ssm, ssm_bytes);
             if (rc != cudaSuccess) {
+                if (conv != nullptr) cudaFree(conv);
+                if (ssm != nullptr) cudaFree(ssm);
                 err = std::string("gpu prefix-cache checkpoint alloc: ") +
                       cudaGetErrorString(rc);
                 return false;
             }
+            pool.conv.push_back(conv);
+            pool.ssm.push_back(ssm);
+            pair_out = pool.conv.size() - 1;
+            return true;
         }
-        const int rc =
-            gpu::bridge::c3_gpu_bridge_save_slot_states(eng_, cur_slot_, conv, ssm, stream_);
+        size_t evicted = kC3PrefixRingNoTag;
+        if (!c3_ring_evict_lru(slot_rings_[slot], &evicted)) {
+            // unreachable: a full pool with nothing free means the ring is full
+            err = "gpu prefix-cache: no checkpoint to evict for the slot's next save";
+            return false;
+        }
+        pair_out = evicted;
+        return true;
+    }
+
+    bool save_slot_checkpoint_(const std::vector<int>& tokens, std::string& err) {
+        const size_t slot = static_cast<size_t>(cur_slot_);
+        size_t pair = 0;
+        if (!take_ckpt_pair_(pair, err)) return false;
+        float* conv = ckpt_pools_[slot].conv[pair];
+        float* ssm = ckpt_pools_[slot].ssm[pair];
+        int rc = gpu::bridge::c3_gpu_bridge_save_slot_states(eng_, cur_slot_, conv, ssm, stream_);
         if (rc != 0) {
+            ckpt_pools_[slot].free_pairs.push_back(pair);  // the save failed: the pair stays free
             err = std::string("gpu prefix-cache save: ") +
                   cudaGetErrorString(static_cast<cudaError_t>(rc));
             return false;
         }
-        C3PrefixCheckpoint& ck = slot_ckpts_[slot];
-        ck.tokens = tokens;
-        ck.kv_pos = gpu::bridge::c3_gpu_bridge_kv_pos(eng_, cur_slot_);
-        ck.valid = true;
+        size_t evicted = kC3PrefixRingNoTag;
+        c3_ring_save(slot_rings_[slot], tokens,
+                     gpu::bridge::c3_gpu_bridge_kv_pos(eng_, cur_slot_), pair, &evicted);
+        if (evicted != kC3PrefixRingNoTag) ckpt_pools_[slot].free_pairs.push_back(evicted);
         return true;
     }
 
@@ -3064,12 +3140,17 @@ private:
     std::function<bool()> prefill_stop_;
     std::function<void(size_t, size_t, double, double)> prefill_progress_;
 
-    // the per-slot prompt-prefix checkpoints (c3_prefix_cache.hpp): the tokens + kv_pos
-    // bookkeeping here, the Mamba-2 floats in the device buffer pairs (per slot, lazily
-    // cudaMalloc'd on the first save)
-    std::vector<C3PrefixCheckpoint> slot_ckpts_;
-    std::vector<float*> ckpt_conv_dev_;  // [slot], nullptr until the first save
-    std::vector<float*> ckpt_ssm_dev_;   // [slot], nullptr until the first save
+    // the per-slot prompt-prefix checkpoints (c3_prefix_cache.hpp): the ring's tokens +
+    // kv_pos bookkeeping per slot, and the Mamba-2 floats in each slot's pool of device
+    // buffer pairs (up to kC3PrefixRingCapacity pairs, ~47.6 MiB a pair, lazily cudaMalloc'd
+    // on the first saves; evicted/pruned pairs wait in free_pairs for the slot's next save)
+    struct CkptPool {
+        std::vector<float*> conv;       // [pair], device, allocated on the first saves
+        std::vector<float*> ssm;        // [pair], device
+        std::vector<size_t> free_pairs; // pair indexes free for the next save
+    };
+    std::vector<C3PrefixRing> slot_rings_;  // [slot]
+    std::vector<CkptPool> ckpt_pools_;      // [slot]
 };
 
 // The cuda serve path: the card check, the engine load, the warmup decode, then the same

@@ -196,6 +196,126 @@ void test_decision_logic() {
           "a one-token checkpoint extends like any other");
 }
 
+// --- 1b. the multi-checkpoint ring ---
+
+void test_ring_logic() {
+    std::printf("c3_prefix_cache_test: the multi-checkpoint ring\n");
+    size_t reuse = 999;
+    size_t entry = kC3PrefixRingNoTag;
+    size_t evicted = kC3PrefixRingNoTag;
+
+    // (a) the hit picks the LONGEST strict prefix among multiple checkpoints
+    C3PrefixRing ring;
+    c3_ring_save(ring, {10}, 1, 0, nullptr);
+    c3_ring_save(ring, {10, 20}, 2, 1, nullptr);
+    c3_ring_save(ring, {10, 20, 30}, 3, 2, nullptr);
+    check(ring.entries.size() == 3, "the ring holds every distinct checkpoint");
+    check(c3_ring_hit(ring, {10, 20, 30, 40}, reuse, &entry) && reuse == 3 && entry == 2,
+          "the longest matching checkpoint wins");
+    check(c3_ring_hit(ring, {10, 20, 99}, reuse, &entry) && reuse == 2 && entry == 1,
+          "a divergence inside a longer entry falls back to the shorter one");
+    check(c3_ring_hit(ring, {10, 99}, reuse, &entry) && reuse == 1 && entry == 0,
+          "a one-token shared prefix still hits");
+    check(!c3_ring_hit(ring, {10}, reuse, &entry),
+          "an equal-length repeat of the shortest entry is a miss");
+    check(c3_ring_hit(ring, {10, 20}, reuse, &entry) && reuse == 1 && entry == 0,
+          "a shorter matching prompt still hits the shorter checkpoint");
+    check(!c3_ring_hit(ring, {11, 22, 33, 44}, reuse, &entry),
+          "a prompt matching no entry is a miss");
+    check(!c3_ring_hit(C3PrefixRing{}, {10, 20}, reuse, &entry),
+          "an empty ring is a miss");
+
+    // (b) retry/branch after a tail edit (a truncated think block, a regenerated tool call):
+    //     the latest checkpoint misses but the retained older one - the shared prefix - hits
+    C3PrefixRing ring4;
+    const std::vector<int> hist1 = {1, 2, 3};        // a first turn's prompt
+    const std::vector<int> hist2 = {1, 2, 3, 4, 5};  // the next turn: a strict extension
+    c3_ring_save(ring4, hist1, 3, 0, nullptr);
+    check(c3_ring_hit(ring4, hist2, reuse, &entry) && reuse == 3,
+          "the next turn hits the first turn's checkpoint");
+    c3_ring_save(ring4, hist2, 5, 1, nullptr);
+    const std::vector<int> hist2b = {1, 2, 3, 4, 9};  // the same history with an edited tail
+    check(c3_ring_hit(ring4, hist2b, reuse, &entry) && reuse == 3,
+          "the edited-tail retry hits the retained older checkpoint, not the stale latest");
+    std::vector<size_t> pruned;
+    check(c3_ring_prune(ring4, hist2b, &pruned) == 1 && pruned.size() == 1 && pruned[0] == 1,
+          "the prune drops the stale latest checkpoint and reports its pair");
+    check(ring4.entries.size() == 1 && ring4.entries[0].ck.tokens == hist1,
+          "the shared-prefix checkpoint survives the prune");
+    c3_ring_save(ring4, hist2b, 5, 2, nullptr);
+    check(c3_ring_hit(ring4, {1, 2, 3, 4, 9, 10}, reuse, &entry) && reuse == 5,
+          "the retried turn's checkpoint extends like any other");
+
+    // (b2) a prompt sharing no strict prefix with the ring prunes everything
+    C3PrefixRing ring5;
+    c3_ring_save(ring5, {1, 2, 3}, 3, 0, nullptr);
+    check(!c3_ring_hit(ring5, {1, 2, 9}, reuse, &entry),
+          "an interior divergence is a miss");
+    pruned.clear();
+    check(c3_ring_prune(ring5, {1, 2, 9}, &pruned) == 1 && pruned[0] == 0,
+          "the prune drops an entry that is no strict prefix of the new prompt");
+    check(ring5.entries.empty(), "the ring is empty after a full prune");
+    check(c3_ring_prune(ring5, {1, 2, 9}, &pruned) == 0,
+          "pruning an empty ring removes nothing");
+
+    // (c) LRU eviction at capacity, and dedupe (a refresh displaces the old pair, not an entry)
+    C3PrefixRing ring6;
+    for (int t = 1; t <= 4; ++t) {
+        evicted = kC3PrefixRingNoTag;
+        c3_ring_save(ring6, {t}, 1, static_cast<size_t>(t - 1), &evicted);
+        check(evicted == kC3PrefixRingNoTag, "saving below capacity evicts nothing");
+    }
+    check(ring6.entries.size() == kC3PrefixRingCapacity, "the ring holds its capacity");
+    evicted = kC3PrefixRingNoTag;
+    c3_ring_save(ring6, {5}, 1, 4, &evicted);
+    check(evicted == 0 && ring6.entries.size() == kC3PrefixRingCapacity,
+          "saving past capacity evicts the LRU entry and reports its tag");
+    check(!c3_ring_hit(ring6, {1, 9}, reuse, &entry), "the evicted checkpoint no longer hits");
+    check(c3_ring_hit(ring6, {2, 9}, reuse, &entry) && reuse == 1,
+          "the survivors still hit");
+    evicted = kC3PrefixRingNoTag;
+    c3_ring_save(ring6, {2}, 1, 9, &evicted);  // touch {2}: a refresh, not an insert
+    check(evicted == 1 && ring6.entries.size() == kC3PrefixRingCapacity,
+          "re-saving a live entry refreshes it in place and reports its displaced pair");
+    evicted = kC3PrefixRingNoTag;
+    c3_ring_save(ring6, {6}, 1, 5, &evicted);
+    check(evicted == 2, "the refreshed entry is not the LRU victim - the untouched one is");
+    check(c3_ring_hit(ring6, {3, 9}, reuse, &entry) == false,
+          "the newly evicted checkpoint no longer hits");
+    check(c3_ring_hit(ring6, {2, 9}, reuse, &entry) && reuse == 1,
+          "the refreshed checkpoint still hits");
+
+    // (d) the strict-extension invariant: a hit's reuse length is always an exact saved
+    //     boundary - never an interior common prefix of a checkpoint, never a rewind to a
+    //     boundary no snapshot was taken at
+    C3PrefixRing ring7;
+    c3_ring_save(ring7, {7, 8}, 2, 0, nullptr);
+    c3_ring_save(ring7, {7, 8, 9}, 3, 1, nullptr);
+    check(c3_ring_hit(ring7, {7, 8, 9, 10}, reuse, &entry) && reuse == 3 && entry == 1,
+          "reuse is the longest saved boundary, not the prompt's interior common prefix");
+    check(c3_ring_hit(ring7, {7, 8, 9, 1}, reuse, &entry) && reuse == 3,
+          "a later divergence after the boundary does not extend the reuse length");
+    size_t entry7 = entry;
+    check(ring7.entries[entry7].ck.tokens.size() == reuse,
+          "every reuse length equals the matched checkpoint's own boundary");
+
+    // (d2) an entry equal in length to the prompt is not a strict prefix: pruned, then its
+    //      re-save re-references it fresh (the engine's same-prompt retry path)
+    C3PrefixRing ring8;
+    const std::vector<int> same = {4, 5, 6};
+    c3_ring_save(ring8, same, 3, 0, nullptr);
+    pruned.clear();
+    check(c3_ring_prune(ring8, same, &pruned) == 1,
+          "an entry equal in length to the prompt is pruned (no boundary below it)");
+    check(ring8.entries.empty(), "the equal-length entry is gone");
+    c3_ring_save(ring8, same, 3, 1, nullptr);
+    check(ring8.entries.size() == 1 && ring8.entries[0].ck.tokens == same &&
+              ring8.entries[0].tag == 1,
+          "the re-saved prompt re-references the fresh pair");
+    check(!c3_ring_hit(ring8, same, reuse, &entry),
+          "the equal-length prompt still cannot hit its own checkpoint");
+}
+
 // --- 2. the Mamba-2 snapshot/restore equivalence ---
 
 void test_mamba2_restore_equivalence() {
@@ -343,6 +463,7 @@ void test_attention_boundary_equivalence() {
 
 int main() {
     test_decision_logic();
+    test_ring_logic();
     test_mamba2_restore_equivalence();
     test_attention_boundary_equivalence();
     std::printf("c3_prefix_cache_test: %d checks, %d failures\n", checks, failures);
