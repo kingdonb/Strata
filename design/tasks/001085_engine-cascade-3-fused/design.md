@@ -136,6 +136,43 @@ cudaError_t c3_q4g32_cuda_gemv_batched(C3Q4BatchedPtrs ptrs, const float* d_x_ba
   GPU greedy-parity run on chudmax); official benchmarks remain chudmax's job, per task
   001084's precedent.
 
+## Implementation Notes (recorded during implementation)
+
+- All changes landed in one commit on `feature/001085-cascade-3-gpu-decode`
+  (`perf(engine): fuse Cascade-3 decode norm staging and batch the resident-hit Q4G32 GEMVs`):
+  5 files, +590/−35 — the quant header, the engine .cu/.hpp, the gpu CMakeLists, and the new
+  test. No CPU reference, plan, bridge or serve file changed.
+- **Signature gotcha:** the fused norm kernel writes `x` in place, so its param must be
+  `float* __restrict__ x` — `const float*` fails nvcc with "expression must be a modifiable
+  lvalue" (caught by the Docker compile, fixed, rebuilt clean).
+- **Compile/validation environment (this sandbox):** no nvcc, no cmake locally; docker only.
+  Ad-hoc `docker run` containers lose /tmp and apt installs between runs — mount a host dir
+  for the build tree and install cmake+ninja inside the same run. The sandbox's NVIDIA driver
+  is too old for the CUDA 13 runtime, so every GPU ctest entry exercises its skip path
+  ("no CUDA device (CUDA driver version is insufficient...), skipped") — exactly the designed
+  behavior, and the reason the GPU parity run needs chudmax.
+- **Commit hook:** local commits must be conventional (`perf(engine): ...`); the `[Engine]`
+  title lives on the PR (server-side squash titles bypass the local hook, as history shows).
+- **Validation run here:** `python tools/check_no_ggml.py --sources` → 0 problems; the full
+  Docker image builds (the gpu/ standalone loop compiles the engine AND the new test, 0
+  warnings from touched files; the only warnings are the pre-existing
+  `runtime/c3_forward.hpp:168` #550-D ones); the image's default CPU test run passes ("all
+  Cascade-3 CPU tests passed"); gpu standalone ctest 4/4 (LRU ran, three CUDA tests skipped
+  without a card); quant standalone ctest 2/2.
+- **Launch-count by construction (static analysis, not a measurement):** at 6 resident hits
+  the fused+batched decode removes ~495 enqueues/token — routed MoE 414 → 46 (2 × 23
+  blocks), shared relu2+bf16 46 → 23, norm/residual/bf16 staging 158 → 53 (+1 residual when
+  the step wants no logits) — vs the request's ~650+ baseline accounting. The measured
+  per-token counts and the greedy-parity result belong to the chudmax run.
+- **chudmax parity runbook** (the one GPU check the request asks for):
+  1. Build the baseline binary from the parent commit (`git worktree add` at 5b4325937, or
+     rebuild the image with that source) and this branch's `strata-cascade3`.
+  2. Same weights, same tokens: `strata-cascade3 --prefill-parity N --pack FILE.c3q
+     [--parity-tokens-file FILE]` on both binaries (the real-weights chunked-vs-sequential
+     parity: first argmax, an 8-token greedy continuation, hidden/conv/ssm agreement).
+  3. Expect identical printed tokens on both builds; record the parity lines + an
+     `nsys profile --stats` kernel-launch count of one parity run per build in the PR.
+
 ## Learnings / Codebase Notes (for future agents)
 
 - The Q4G32 CUDA kernels are header-only under `C3_Q4G32_CUDA_IMPLEMENTATION`; exactly one

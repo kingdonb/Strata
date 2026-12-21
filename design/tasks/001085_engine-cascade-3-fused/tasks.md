@@ -60,13 +60,18 @@
 
 ## Validation
 
-- [~] CPU: build + ctest the cascade3 tree (config/e2e/prefix-cache/pool/miss-policy/gpu-lru
-      + new test) and the quant tree.
-- [ ] Cleanroom: `python tools/check_no_ggml.py --sources` → 0 problems.
-- [ ] CUDA Docker build (`engine/src/cascade3/docker/Dockerfile`, sm_120) with 0 warnings.
+- [x] CPU: build + ctest the cascade3 tree (config/e2e/prefix-cache/pool/miss-policy/gpu-lru
+      + new test) and the quant tree.  **Done:** image default run "all Cascade-3 CPU tests
+      passed"; gpu standalone 4/4 (CUDA entries skip without a card, as designed); quant
+      standalone 2/2.
+- [x] Cleanroom: `python tools/check_no_ggml.py --sources` → 0 problems.
+- [x] CUDA Docker build (`engine/src/cascade3/docker/Dockerfile`, sm_120) with 0 warnings —
+      only the pre-existing `runtime/c3_forward.hpp:168` #550-D warnings remain.
 - [ ] GPU (chudmax): old-vs-new same-weights greedy spot check — identical tokens over a
       fixed prompt; in-repo chunked-vs-sequential parity still passes; record per-token
       kernel-launch counts before/after (nsys or an env-gated counter) in the PR.
-- [ ] PR to kingdonb/Strata only (title `[Engine] Cascade-3: fused dual RMSNorm + batched
+      **Blocked here: this sandbox has no usable GPU (CUDA 13 runtime needs a newer driver);
+      the runbook is in design.md's Implementation Notes.**
+- [~] PR to kingdonb/Strata only (title `[Engine] Cascade-3: fused dual RMSNorm + batched
       multi-expert Q4G32 decode`), `.github/pull_request_template.md` verbatim; launch-count
       and speedup figures labeled as measured vs static analysis.
