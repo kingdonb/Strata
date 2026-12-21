@@ -2,7 +2,7 @@
 
 ## Pure logic + test (no GPU needed)
 
-- [ ] Add `engine/src/cascade3/c3_host_snap_cache.hpp`: `C3HostSnap`/`C3HostSnapCache`,
+- [~] Add `engine/src/cascade3/c3_host_snap_cache.hpp`: `C3HostSnap`/`C3HostSnapCache`,
       `c3_host_snap_kv_bytes` (`KV_BYTES_PER_TOKEN × kv_pos`), `c3_host_snap_try_save`
       (drift guard `tokens.size() == kv_pos`, `kv_pos > 0`, budget + 4-entry caps, LRU
       eviction, skip-oversize, identical-token refresh) and `c3_host_snap_lookup` (longest
