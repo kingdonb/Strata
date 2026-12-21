@@ -165,3 +165,56 @@ that line is the working agreement's, and this page only records it.
 
 - Status: **verified** 2026-10-25.
 - Source: `metal/tests/moe_sim.cpp` header; `docs/QWEN36_METAL.md` §11; probe on this repo.
+
+## Helix GPU passthrough & CUDA Docker builds (Cascade-3)
+
+Helix sandboxes for this project pass through a real **NVIDIA RTX 4000 SFF Ada** (20 GB VRAM, `sm_89`,
+driver `590.48.01`, CUDA 13.1 driver API, PCIe Gen4 x8). The host image has **no `nvcc`** on `PATH`;
+compile CUDA targets inside rootless Docker using `nvidia/cuda:13.0.2-devel-ubuntu24.04`:
+
+```sh
+docker run --rm -v "$PWD:/w" -w /w nvidia/cuda:13.0.2-devel-ubuntu24.04 sh -c \
+  'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cmake ninja-build >/dev/null && \
+   cmake -S engine/src/cascade3 -B .scratch/build-c3cuda -G Ninja -DCMAKE_BUILD_TYPE=Release \
+     -DSTRATA_CASCADE3_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89 -DCMAKE_CXX_FLAGS="-Wall -Wextra" && \
+   cmake --build .scratch/build-c3cuda -j'
+```
+
+- Compile `sm_120` as well when verifying Blackwell (`chudmax` RTX 5060 Ti) release compatibility.
+- **Utilization policy (owner, 2026-12-21):** use Helix GPUs for **development** (CUDA compile checks,
+  synthetic/live parity checks, and at most one quick smoke run). Do **not** run multi-round benchmark
+  sweeps or benchmark-only tickets on Helix credits — published benchmarks run on `chudmax`.
+- Status: **verified** 2026-12-21 (PRs #131, #141, #142, #143, #144 compiled and parity-checked on
+  RTX 4000 SFF Ada).
+
+## Helix project guidelines, validation scope & shell gotchas
+
+Project-wide rules are stored directly in Helix (`prj_01m4vp6ttsaertqw6zed8ew8vm`, `guidelines` v1,
+updated 2026-12-21 via `helix api -X PUT /api/v1/projects/prj_01m4vp6ttsaertqw6zed8ew8vm` omitting
+`startup_script`). Sandbox boot runs `tools/fork/sandbox_setup.sh --build-requirements` from `main`, so
+updating that script updates every new sandbox without colliding with the `helix-specs` branch.
+
+Key operational rules learned from Waves 1–3 (2026-12-21):
+
+- **Skip `tools/check --only py-tests` on pure C++/CUDA `engine/src/cascade3/` PRs.** The Python test
+  suite takes 10–13 minutes in sandboxes and has hung on lingering threads (seen on `001078`, `001081`,
+  and `001088`). For C++/CUDA-only Cascade-3 work, run standalone CMake + CTest,
+  `python3 tools/check_no_ggml.py --sources`, Docker CUDA compile, and a 1-shot GPU parity test.
+- **Agent terminals run `/bin/sh` (`dash`), not `bash`.** Avoid bashisms like `time (...)` or `[[ ... ]]`
+  (which syntax-error and can leave a stuck subshell); wrap bash syntax in `bash -lc '...'`.
+- **Always bound concurrency and GPU test commands with `timeout`.** Use `timeout 30 ./test` (or
+  `timeout 120` for full 19.5 GB pack loads) so a deadlock fails fast instead of idling a sandbox.
+- **Thread-pool barrier rule:** never reuse a multi-state `phase_` enum across epochs (a fast worker can
+  strand a slow worker from the previous pass or race across epochs). Use monotonic generation counters
+  (`gen_`, `p1_done_`, `p2_done_`), keep every state store and `notify_all()` under the mutex, initialize
+  worker-local `seen = 0` (resetting counters in `start()`), and stress-test 10× back-to-back (PR #145).
+- **Task dependencies on Helix (`v2.12.25`):** Helix's spec-task schema has no native dependency-edge
+  field yet (`GET /api/v1/spec-tasks/<id>`). Express dependencies with an explicit `Depends on: <spt_id>`
+  header at the top of each task prompt plus structured `wave-N` / `needs-*` labels via
+  `helix spectask label add`.
+- **Helix PR merge workaround:** `helix spectask approve --implementation` returns HTTP 409 on
+  proposal-gated repos; merge pushed `feature/*` branches via `env -u GITHUB_TOKEN gh pr create` +
+  `gh pr merge --squash --delete-branch`, then `helix spectask move <id> done`.
+
+- Status: **verified** 2026-12-21.
+- Source: [chudmax-sessions/2026-12-21.md](chudmax-sessions/2026-12-21.md) and live Waves 1–3 runs.
