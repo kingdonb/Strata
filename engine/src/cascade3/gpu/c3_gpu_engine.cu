@@ -142,7 +142,7 @@ cudaError_t c3_gpu_launch_rmsnorm(const float* x, const float* w, float* out, in
 
 // The decode path's fused pre-norm: m (the previous block's d_m_out_) may be null on a
 // step's first block.  One block, 256 threads: the single kernel's exact geometry.
-cudaError_t c3_gpu_launch_rmsnorm_dual(const float* x, const float* m, const float* w,
+cudaError_t c3_gpu_launch_rmsnorm_dual(float* x, const float* m, const float* w,
                                        float* out_f32, __nv_bfloat16* out_bf16, int n, float eps,
                                        cudaStream_t stream) {
     if (x == nullptr || w == nullptr || out_f32 == nullptr || out_bf16 == nullptr || n <= 0)
@@ -330,7 +330,7 @@ __global__ void c3_gpu_rmsnorm_kernel(const float* __restrict__ x, const float* 
 // store/load roundtrip is exact, so the folded add's t and the BF16 conversion of the
 // normed value are the old kernels' own bits.  The m-null branch stays separate from the
 // add branch so a pure norm never touches x (an x[i] + 0.0f would flip -0.0 to +0.0).
-__global__ void c3_gpu_rmsnorm_dual_kernel(const float* __restrict__ x, const float* __restrict__ m,
+__global__ void c3_gpu_rmsnorm_dual_kernel(float* __restrict__ x, const float* __restrict__ m,
                                            const float* __restrict__ w, float* __restrict__ out_f32,
                                            __nv_bfloat16* __restrict__ out_bf16, int n, float eps) {
     __shared__ float warp_red[32];  // the warps' partial sums (blockDim <= 1024)

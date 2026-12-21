@@ -513,7 +513,7 @@ __global__ void c3_gpu_rmsnorm_kernel(const float* x, const float* w, float* out
 // nothing to add) and the BF16 mirror fold into the single kernel's pass, and the updated
 // residual stream is written back to x in place (d_x_ must leave every block holding the
 // pre-final-norm stream - debug_read_hidden's contract).
-__global__ void c3_gpu_rmsnorm_dual_kernel(const float* x, const float* m, const float* w,
+__global__ void c3_gpu_rmsnorm_dual_kernel(float* x, const float* m, const float* w,
                                            float* out_f32, __nv_bfloat16* out_bf16, int n,
                                            float eps);
 // The expert activations' squ_relu pass with the BF16 mirror folded in (one launch where

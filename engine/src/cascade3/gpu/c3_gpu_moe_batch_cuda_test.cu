@@ -96,8 +96,8 @@ int main() {
     uint8_t* d_slots[kTopK] = {};
     for (int e = 0; e < kTopK; ++e) {
         if (cudaMalloc((void**)&d_slots[e], slots[e].size()) != cudaSuccess ||
-            cudaMemcpy(d_slots[e], slots[e].data(), slots[e].size(), cudaMemcpyHostToDevice) !=
-                cudaSuccess) {
+            cudaMemcpyAsync(d_slots[e], slots[e].data(), slots[e].size(),
+                            cudaMemcpyHostToDevice, g_stream) != cudaSuccess) {
             std::fprintf(stderr, "FAIL: the expert slots' H2D failed\n");
             return 1;
         }
@@ -109,6 +109,8 @@ int main() {
     std::vector<float> x_down((size_t)kTopK * kMoeIntermediate);
     for (float& v : x_down) v = rand_pm1() * 3.0f;  // negatives exercise relu2's zeroing
 
+    // All setup copies ride the test's stream; one sync makes them visible to the kernels
+    // below (a non-blocking stream does not synchronize with the legacy default stream).
     float* d_x_up = nullptr;
     float* d_x_down = nullptr;
     float* d_single_up = nullptr;    // [kTopK * kMoeIntermediate] the single kernel's answers
@@ -123,10 +125,11 @@ int main() {
         cudaMalloc((void**)&d_batch_up, up_out) != cudaSuccess ||
         cudaMalloc((void**)&d_single_down, down_out) != cudaSuccess ||
         cudaMalloc((void**)&d_batch_down, down_out) != cudaSuccess ||
-        cudaMemcpy(d_x_up, x_up.data(), x_up.size() * sizeof(float), cudaMemcpyHostToDevice) !=
-            cudaSuccess ||
-        cudaMemcpy(d_x_down, x_down.data(), x_down.size() * sizeof(float),
-                   cudaMemcpyHostToDevice) != cudaSuccess) {
+        cudaMemcpyAsync(d_x_up, x_up.data(), x_up.size() * sizeof(float),
+                        cudaMemcpyHostToDevice, g_stream) != cudaSuccess ||
+        cudaMemcpyAsync(d_x_down, x_down.data(), x_down.size() * sizeof(float),
+                        cudaMemcpyHostToDevice, g_stream) != cudaSuccess ||
+        cudaStreamSynchronize(g_stream) != cudaSuccess) {
         std::fprintf(stderr, "FAIL: the test buffers' alloc/H2D failed\n");
         return 1;
     }
@@ -172,10 +175,16 @@ int main() {
             std::fprintf(stderr, "FAIL: the batched launch failed (n_hits %d)\n", n_hits);
             return 1;
         }
+        // All kernel results come back only after the stream syncs (the legacy-stream
+        // cudaMemcpy below does not order against a non-blocking stream).
+        if (cudaStreamSynchronize(g_stream) != cudaSuccess) {
+            std::fprintf(stderr, "FAIL: the result sync failed (n_hits %d)\n", n_hits);
+            return 1;
+        }
         std::vector<float> h_single_up((size_t)n_hits * kMoeIntermediate);
         std::vector<float> h_batch_up((size_t)n_hits * kMoeIntermediate);
         std::vector<float> h_single_down((size_t)n_hits * kDModel);
-        std::vector<float> h_batch_down((size_t)n_hits * kDModel);
+        std::vector<float> h_batch_down((size_t)kTopK * kDModel);  // full: rows land at perm[h]
         if (cudaMemcpy(h_single_up.data(), d_single_up, h_single_up.size() * sizeof(float),
                        cudaMemcpyDeviceToHost) != cudaSuccess ||
             cudaMemcpy(h_batch_up.data(), d_batch_up, h_batch_up.size() * sizeof(float),
@@ -228,7 +237,8 @@ int main() {
             std::fprintf(stderr, "FAIL: the relu2 batched launch failed (n_hits %d)\n", n_hits);
             return 1;
         }
-        if (cudaMemcpy(h_batch_up.data(), d_batch_up, h_batch_up.size() * sizeof(float),
+        if (cudaStreamSynchronize(g_stream) != cudaSuccess ||
+            cudaMemcpy(h_batch_up.data(), d_batch_up, h_batch_up.size() * sizeof(float),
                        cudaMemcpyDeviceToHost) != cudaSuccess) {
             std::fprintf(stderr, "FAIL: the relu2 readback failed (n_hits %d)\n", n_hits);
             return 1;
