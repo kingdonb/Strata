@@ -1,0 +1,21 @@
+# Implementation Tasks: Cascade-3 Wire Concurrent AVX2 CPU-Miss MoE into decode_step
+
+Branch from `main` (after #140/#141, base `1b3f51606`) in the kingdonb/Strata fork; PR title
+starts with `[Engine]`; never push to upstream Niko1221/Strata.
+
+- [ ] `gpu/c3_gpu_engine.hpp` (non-CUDA section): add `C3CpuExpertsMode`, `c3_parse_cpu_experts_env` (upstream `parse_cpu_experts_env` contract: unset/''/auto/default → Auto, 0/off/false/no → Off, integer → Fixed, garbage → Auto), `c3_cpu_miss_default_threads()` = min(hardware_concurrency, 8) with ≥1 floor, `c3_cpu_miss_active(...)` dormancy predicate (resident_slots_ >= total_experts_ || dtype != Q4G32 || Off || pool_slots < kTopK → dormant), and `kC3CpuMissPromoteThreshold = 4`
+- [ ] `gpu/c3_gpu_engine.hpp`: add `uint64_t cpu_expert_runs = 0` to `C3GpuPerfStats`
+- [ ] `gpu/c3_gpu_engine.hpp` (CUDA section): include `c3_cpu_moe_pool.hpp`; add members `C3CpuMoePool cpu_pool_`, `float* h_x_norm_`, `float* h_cpu_moe_out_`, `std::vector<uint16_t> miss_count_`, `bool cpu_miss_active_`, `int cpu_miss_threads_`; accessors `cpu_miss_active()` / `cpu_miss_threads()`
+- [ ] `gpu/c3_gpu_engine.cu` `init()`: after `lru_.reset(...)` parse the env, evaluate activation; when active, `cudaHostAlloc` `h_x_norm_` (10,752 B) and `h_cpu_moe_out_` (64,512 B) tracking `pinned_bytes_`, `miss_count_.assign(total_experts_, 0)`, `cpu_pool_.start(threads)`
+- [ ] `gpu/c3_gpu_engine.cu` `destroy()`: `cpu_pool_.start(0)` (join workers), free both staging buffers, clear `miss_count_`, reset `cpu_miss_active_`/`cpu_miss_threads_`
+- [ ] `gpu/c3_gpu_engine.cu` `decode_step_impl_()` MOE case: enqueue the D2H piggyback `h_x_norm_ <- d_x_norm_` right after the block RMSNorm and before the gate GEMV, guarded by `cpu_miss_active_`
+- [ ] `gpu/c3_gpu_engine.cu` `decode_step_impl_()` MOE case (overlap branch, active only): classify the 6 slots — hit (reset `miss_count_`), cpu-miss (`++miss_count_ < 4`, no LRU touch, count `expert_misses` + `cpu_expert_runs`), gpu-miss (`miss_count_ >= 4`, reset, existing seat/copy machinery); build `C3CpuExpertJob`s (`expert = h_expert_store_ + gid * expert_bytes_`, `out = h_cpu_moe_out_ + k * d_model`) and call `cpu_pool_.start_async(jobs, n_cpu, h_x_norm_, d_model, E::kMoeIntermediate, c3_q4g32_row_bytes(d_model))` before the GPU enqueue (note: `up_bytes` is the up matrix's ROW size, not `expert_up_bytes_`)
+- [ ] `gpu/c3_gpu_engine.cu` `decode_step_impl_()` MOE case: after the existing GPU enqueue (seats, first-2 H2D copies, hits, shared expert, gpu-miss runs), call `cpu_pool_.wait()` when `n_cpu > 0`, then enqueue one `d_model * sizeof(float)` H2D per cpu-miss into `d_moe_obuf_ + k * d_model`, keeping `c3_gpu_launch_moe_combine()` unchanged
+- [ ] Verify the dormant paths are untouched: `STRATA_CPU_EXPERTS=0`, BF16 dtype, all-resident, and `pool_slots < kTopK` all take today's code byte-for-byte (no env read per step, no counters, no pool calls)
+- [ ] `c3_main.cpp`: extend the `[c3] perf` line with `cpu_experts=%llu`; add the startup line when active (`[c3] cpu-miss pool: N threads (STRATA_CPU_EXPERTS=...)`) using the new accessors
+- [ ] Add `gpu/c3_cpu_miss_policy_test.cpp` (env-parse matrix + dormancy predicate, CPU-only) and register it in `cascade3/CMakeLists.txt` like `c3_cpu_moe_pool_test` (with TIMEOUT), keeping the gpu/ standalone CMakeLists working for a CPU-only configure
+- [ ] CPU validation: `cmake -S engine/src/cascade3 -B build-cascade3 && cmake --build build-cascade3 -j && ctest --test-dir build-cascade3 --output-on-failure` — 100% pass
+- [ ] Cleanroom: `python3 tools/check_no_ggml.py --sources` reports 0 problems
+- [ ] CUDA Docker compile (tools/check `cuda-compile` path) with 0 warnings — confirms nvcc's host pass accepts the AVX2 pool header in the CUDA TU
+- [ ] ONE quick GPU parity check: same short prompt, greedy, `STRATA_CPU_EXPERTS=0` vs `auto` — identical token ids (report any step's logits max-abs-diff if a near-tie flips); `[c3] perf` shows `cpu_experts > 0` and reduced `h2d_mib_per_tok` with `auto` on a spilling config
+- [ ] Run the whole check `python3 tools/check` (not just the changed folder), then open the PR to kingdonb/Strata with `.github/pull_request_template.md` filled verbatim; keep Draft if any touched backend was not run on hardware
