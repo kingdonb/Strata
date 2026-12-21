@@ -7,15 +7,15 @@ Branch from `main` (`1a24be6b4`). Files touched: `engine/src/cascade3/serve/c3_s
 
 ## Engine: protocol header (`serve/c3_serve_proto.hpp`)
 
-- [~] Add `inline constexpr size_t kC3PrefillChunk = 64;` and
+- [x] Add `inline constexpr size_t kC3PrefillChunk = 64;` and
       `inline constexpr const char* kC3StoppedErr = "stopped";` in
       `namespace strata::cascade3::serve`.
-- [ ] Add the pure format helpers `c3_pp_line(done, total, ms, tok_s)` →
+- [x] Add the pure format helpers `c3_pp_line(done, total, ms, tok_s)` →
       `"PP <done> <total> <ms> <tok_s>"` (`PP %zu %zu %.0f %.1f`) and
       `c3_pp_log_line(...)` → `"[c3] pp: <done>/<total> (<ms> ms, <tok_s> tok/s)"`.
-- [ ] Extend `C3SessionOptions` with optional `std::function<bool()> prefill_stop;` and
-      `std::function<void(size_t, size_t, double, double)> prefill_progress;` (comment them the
-      way `on_gen_done` is commented: fired/polled by the engine's prefill loop).
+- [x] Extend the prefill-stop contract with the reserved `kC3StoppedErr` mapping in `run_gen`
+      (the two `std::function` hooks live on the engines, not in `C3SessionOptions` — the session
+      is built after the engines, so `main()` wires them with `set_prefill_hooks`).
 - [ ] In `run_gen`: when the first (prefill) `step_` call fails with `err == kC3StoppedErr`,
       emit `DONE 0 <pt> <elapsed_ms> 0.00 stopped` via `emit_done(0, pt, C3Finish::Stopped, …)`
       and `fire_gen_done(0, pt, 0.0)` — mirroring the existing post-step stop path (L307-311) —
