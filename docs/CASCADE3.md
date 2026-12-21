@@ -1,9 +1,9 @@
-# Nemotron-Labs-Cascade-3 on the Wolf train
+# Nemotron-Labs-Cascade-3 on the Wolf and `mbp.rtx` trains
 
-Work in progress. The plan below was finalized on the branch `wolf/cascade-3` and merged as pull request #74;
-the bring-up ran as child tickets and merged as pull requests #75-#91 on kingdonb/Strata, all on 2026-12-20
-(measured results in the bring-up section below). The engine matches the reference on
-NVIDIA's BF16 weights; nothing ships yet — no quant, no release, no catalog entry.
+**Shipped (2026-12-21):** `v0.2.36-mbp.rtx.8` and `v0.2.36-wolf.12` ship **`strata-cascade3 0.1.88.1`** (portable
+multi-arch Linux x86_64 CUDA 13 `sm_75;80;86;89;120`), full `strata launch` integration, and the owner's public Q4G32
+pack (`kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata`, 19.51 GiB `.c3q`, OpenMDW-1.1). Live measurements on
+`chudmax` (RTX 5060 Ti 16 GB, PCIe Gen3 x8) are in the `0.1.88.1` shipping section below.
 
 **The goal.** Serve `nvidia/Nemotron-Labs-Cascade-3-30B-A3B` from a Wolf install on the `rtx` box (RTX 5060 Ti
 16 GB, Intel i5-10400, 76 GB RAM), fast enough to be the everyday model for Hermes. Then add it to the Wolf
@@ -278,21 +278,65 @@ STOP arrive mid-request at all; `QUIT`/`EXIT` cancel the running request first, 
 `--serve` is put on the command line by the launcher (server.py's spawn), so the kind's `engine_args` returns
 the config's arguments without it - a config that stores the flag does not get it doubled.
 
+## Shipping release: `strata-cascade3 0.1.88.1` (PRs #107–#126, 2026-12-20/21)
+
+Everything needed for everyday use on a 16 GB card shipped across PRs #107–#126 and was verified live on `chudmax`
+(RTX 5060 Ti 16 GB, `sm_120`, Intel i5-10400, 76 GB RAM, PCIe Gen3 x8, CUDA 13.0):
+
+- **Public model pack:** `https://huggingface.co/kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata`
+  - `cascade3-q4g32-bf16trunk.c3q`: `20,948,321,024` bytes (`19.51 GiB`), SHA-256
+    `7078e81d36ad1aa97a2ae45118bafc42b06de1417c5dbf21fd0acae4960d6b09` (BF16 trunk + Q4G32 routed experts, quantized
+    directly from NVIDIA's BF16 safetensors via `c3_quantize --keep-bf16-trunk`, zero `ggml`).
+  - Tokenizer converter (`terminal/tools/cascade3_tokenizer.py`, PR #117): converts HF `tokenizer.json` +
+    `chat_template.jinja` into `serve_tokenizer/` (`PRE = "nemochonk"`, 131,072 vocab, 269,443 merges).
+- **Engine optimizations in `0.1.88.1` (PRs #118–#126):**
+  1. **Scan-resistant expert cache + async H2D double-buffering** (`c3_gpu_engine.cu`): pure LRU suffered Belady
+     cyclic-scan thrashing across 23 MoE layers (`8.8%` hit rate even with 63% VRAM capacity). `prefill_chunk` now
+     fills empty VRAM pool slots once and never evicts resident experts on prefill scans; cold misses stream through a
+     2-slot ping-pong buffer on a dedicated `h2d_stream_` overlapped with compute (lifting hit rate to `68%–83%` and
+     cutting H2D traffic 10–15×).
+  2. **Q4G32 dequant-to-BF16 + cuBLAS Tensor Core GEMM** (`c3_q4g32_cuda.cuh`, `c3_gpu_engine.cu`): replaces the
+     per-token prefill GEMV loop with coalesced dequantization into a 19 MiB reusable BF16 scratch buffer + batched
+     `cublasGemmEx` (`n_g >= 2`), keeping direct Q4G32 GEMV for decode and `n_g == 1`.
+  3. **512-token prefill chunks** (`kC3ServePrefillChunk = 512`, `kGpuScratchBytes = 240 MiB`): amortizes off-card
+     expert PCIe transfers 4× over 128-token chunks while keeping ~1 s Monitor `PP` updates.
+  4. **GQA-shared KV-tiled attention prefill + FlashDecoding Split-K decode** (`c3_gpu_engine.cu`): loads 16-token KV
+     tiles once across all 16 Q heads per KV head; decode splits `cache_pos > 256` across up to 32 splits (reusing dead
+     `d_attn_heads_chunk_`, 0 extra VRAM) to keep decode flat past 21K+ context.
+  5. **Full serving UX:** multi-turn prompt prefix & device Mamba-2/KV checkpoint cache (`c3_prefix_cache.hpp`, PR #121),
+     GPU sampling (`temperature=0.6`, `top_p=0.95`, `top_k`, `seed`, PR #123), live `PP` progress & mid-prefill `STOP`
+     (PR #119), `INFO engine=0.1.88.1` banner fix (PR #120, #124), and full `strata launch` wiring (`home()` run config,
+     `model_shape() -> "cascade3"`, on-disk `.c3q` size check in `modelstate.py` / `catalog.py` / `discovery.py`, PR #125).
+
+### Measured on `chudmax` (RTX 5060 Ti 16 GB, `sm_120`, PCIe Gen3 x8, CUDA 13.0, 2026-12-21)
+
+Direct `--serve` benchmark across genuinely diverse vocabulary tokens (activating all 128 experts/layer):
+
+| Workload | `0.1.88` (before PR #126) | `0.1.88.1` (PR #126) | Speedup |
+| --- | ---: | ---: | ---: |
+| 646 tok English prefill | ~120 tok/s | **564.1 tok/s** (1.15 s) | **4.7×** |
+| 5,662 diverse tok cold prefill | 45.6 tok/s (~124 s) | **463.5 tok/s** (12.2 s) | **10.2×** |
+| 13,692 ctx (+8,030 new, prefix hit) | ~44 tok/s (~182 s) | **453.1 tok/s** (17.7 s) | **10.3×** |
+| 21,367 ctx (+7,675 new, prefix hit) | 40.0 tok/s (191.9 s) | **388.0 tok/s** (19.8 s) | **9.7×** |
+| Decode @ 5.6K / 13.7K / 21.4K ctx | 18.8 / 13.4 / 10.8 tok/s | **43.0 / 44.0 / 47.4 tok/s** | **2.3×–4.4×** |
+| Expert cache hit rate | 8.8%–47.4% | **67.9%–83.0%** | **+36–60 pp** |
+| PCIe H2D traffic/tok | 100.2 → 37.4 MiB/tok | **9.88 → 2.46 MiB/tok** | **10–15× less** |
+| Parity (`--prefill-parity 16`) | hidden cos 0.9998 | **hidden cos 0.999977, ssm cos 0.9999993, argmax + 8/8 match** | tighter |
+
+Live Strata Web UI + Monitor run (`v0.2.36-mbp.rtx.8`, `engine v0.1.88.1`, 5,662-token tool-calling prompt, `temperature=0.6`, `top_p=0.95`): **415 tok/s** live prefill (`381 tok/s` avg), **24.7 tok/s** decode avg, 15.5/16 GB VRAM, 62–76 W at 51–52 °C, back-to-back tool calls working cleanly.
+
 ## Status
 
 | Step | State |
 | --- | --- |
 | Branch, plan, owner's ruling recorded | done, 2026-12-20 (PR #74) |
 | License (OpenMDW-1.1) | read and approved by the owner, 2026-12-20 |
-| Engine shape | decided: a sibling engine borrowing NemoChonk's pieces (2026-12-20, review) |
-| Who quantizes it | open, non-blocking: a vetted source, or the fork — only the 16 GB shipping pack waits on it |
-| Weights on chudmax | done, 2026-12-20: NVIDIA's BF16 files, ungated — 31 files, 13 shards, 63.18 GB |
-| CPU bring-up, `engine/src/cascade3/` | merged (PRs #75, #78-#84, #86): config (`c3_config.hpp`), Mamba-2 (`mamba2/`), attention (`attn/`), MoE (`moe/`), weight table (`weights/`), memory planner and the `[c3] PLAN` line (`plan/`), the 52-block forward driver (`runtime/`), the unified CMake tree with `c3_e2e_test.cpp`, the BF16 safetensors loader (`loader/`) |
-| CPU bring-up, around the engine | merged (PRs #76-#77): the serve dialect (`terminal/serve/cascade3_dialect.py` with `cascade3_kind.py`) and the reference harness (`tools/fork/cascade3_reference.py`) |
-| 1. Reference outputs | done, 2026-12-20: captured on chudmax with NVIDIA's prefill patched to `repeat_interleave`; `c3_parity_check` compares against these files |
-| 2-7. Real-weights bring-up | done 2026-12-20 (PRs #85, #87-#91): full 52-block BF16 parity EXIT 0 (top-5 exact, `' Paris'` led), Mamba-2 CUDA decode bitwise exact on the card, 10/10 ctest in the CUDA 13.0 container, `--serve` over the line protocol, the container image ready; measured numbers in the section above |
-| Still open in 2-7 | the GPU cuBLAS trunk and on-card expert pool (the CPU reference path serves at about 12.8 s/token), the fast Mamba-2 SSD prefill scan, the 64-greedy-token gate |
-| 8. The Wolf catalog | not started |
+| Engine shape | decided: a sibling engine borrowing NemoChonk's pieces (2026-12-20) |
+| Public Q4G32 `.c3q` pack | live, 2026-12-20: `kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata` (19.51 GiB, `c3_quantize --keep-bf16-trunk`) |
+| CPU + GPU bring-up (`engine/src/cascade3/`) | done, 2026-12-20 (PRs #75–#102) |
+| Packaging, `strata launch`, Wolf + `mbp.rtx` wiring | done, 2026-12-20/21 (PRs #107–#117, #125) |
+| Prefill, prefix cache, GPU sampling, FlashDecoding (`0.1.88.1`) | done, 2026-12-21 (PRs #118–#124, #126); 388–564 tok/s prefill, 43–47 tok/s decode @ 5.6K–21.4K ctx on RTX 5060 Ti 16 GB |
+| Shipped releases | `v0.2.36-mbp.rtx.8` (`Latest`) and `v0.2.36-wolf.12` + rolling `wolf` |
 
 ## For the agent who picks this up
 

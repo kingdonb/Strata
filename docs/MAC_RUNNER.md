@@ -11,7 +11,7 @@ runner when GitHub's are busy.
 | Workflow | Mac job | In this fork |
 |---|---|---|
 | Fork release build (`fork-release-build.yml`) | Control / macos-arm64 | **Runs.** Each release needs it. `mac_runner` picks GitHub's `macos-15` (the default) or the owner's Mac (`self`). |
-| Fork Wolf release (`fork-wolf-release.yml`) | Control / macos-arm64 | **Runs on a tag push** `vX-wolf.N`, on GitHub's `macos-15`: the release needs it. A rehearsal (a `wolf-release/...` branch or a run by hand) builds for Linux only, unless the run by hand sets `mac`. It has no `mac_runner` choice yet. |
+| Fork Wolf release (`fork-wolf-release.yml`) | Control / macos-arm64 | **Runs on a tag push** `vX-wolf.N`, on GitHub's `macos-15` by default, or on the owner's Mac when repo variable `WOLF_MAC_RUNNER` is set to `self` (PR #127). A rehearsal (a `wolf-release/...` branch or a run by hand) builds for Linux only, unless the run by hand sets `mac`. |
 | Checks (`check.yml`) | macOS / Python terminal/tools/, macOS / host | Off. Upstream marks this job as reporting, not blocking. |
 | Backend compile checks (`backends.yml`) | Metal strata | Off. |
 | Metal build (`metal-build.yml`) | metal-link | Off. |
@@ -69,32 +69,52 @@ nothing stays registered between releases.
 
 ### Each release: stand it up
 
-As the owner, in this checkout, get a registration token. It lasts one hour:
+1. As the owner, write a 1-hour registration token to a temporary file (avoid shell `!` inside double quotes in zsh, and avoid copying two commands in a row over the clipboard):
 
 ```bash
-env -u GITHUB_TOKEN gh api -X POST repos/kingdonb/Strata/actions/runners/registration-token -q .token
+env -u GITHUB_TOKEN gh api -X POST repos/kingdonb/Strata/actions/runners/registration-token -q .token > /tmp/sr-tok && chmod 644 /tmp/sr-tok
 ```
 
-As `strata-runner`, in `~/actions-runner`, register and start it. Paste the token in place of `TOKEN`:
+2. As `strata-runner`, in `~/actions-runner`, clear any stale registration, register as ephemeral, and start it:
 
 ```bash
-./config.sh --url https://github.com/kingdonb/Strata --token TOKEN --name "mbp-$(date +%Y%m%d)" --labels strata-fork-mac --ephemeral --unattended
+T=$(cat /tmp/sr-tok) && rm -f .runner .credentials .credentials_rsaparams && ./config.sh --url https://github.com/kingdonb/Strata --token "$T" --name "mbp-$(date +%Y%m%d)" --labels strata-fork-mac --ephemeral --unattended && nice -n 10 ./run.sh
 ```
+
+Remove `/tmp/sr-tok` right after `./config.sh` succeeds. If `./config.sh` ever registers without the custom label (e.g., line-wrapped paste), you do not need to reconfigure — add the label directly via API:
 
 ```bash
-nice -n 10 ./run.sh
+RID=$(env -u GITHUB_TOKEN gh api repos/kingdonb/Strata/actions/runners --jq '.runners[0].id')
+env -u GITHUB_TOKEN gh api -X POST "repos/kingdonb/Strata/actions/runners/$RID/labels" -f 'labels[]=strata-fork-mac'
 ```
 
-The runner gets the labels `self-hosted`, `macOS`, `ARM64` and `strata-fork-mac`; the release build asks for all four.
-Then, as the owner, dispatch the release build with the Mac job on this runner:
+The runner gets the labels `self-hosted`, `macOS`, `ARM64` and `strata-fork-mac`; both release workflows ask for all four. Note: if a job was already queued before the runner came online, GitHub's matcher can take ~1–2 minutes before assigning it.
+
+#### Dispatching `Fork release build` (`mbp.rtx`) on the self-hosted Mac
 
 ```bash
 env -u GITHUB_TOKEN gh workflow run "Fork release build" --repo kingdonb/Strata --ref main -f mac_runner=self
 ```
 
+**Faster local fallback for `mbp.rtx` (no runner registration needed):** because `mbp.rtx` is signed locally on the owner's Mac anyway, if `Control / linux-x86_64` already passed in CI and `Control / macos-arm64` is stuck in GitHub's Mac queue, download `fork-control-linux-x86_64` from that CI run, build `macos-arm64` locally in a scratch checkout using `uv venv --python 3.12` + the exact four commands in `.github/workflows/fork-release-build.yml` (`fork_release.py bake .`, `package_terminal.py --target darwin-arm64 --commit <40-char-sha>`, `smoke_terminal.py`, `feed_tool.py pack-control --platform macos-arm64 --url-prefix=`), and cancel the queued GitHub Mac job. Measured ~40 s on the M2 MacBook.
+
+#### Running `Fork Wolf release` (`vX-wolf.N`) on the self-hosted Mac
+
+Because Wolf releases trigger on a tag push (not `workflow_dispatch`), switch the Mac runner via a temporary repository variable before pushing the tag:
+
+```bash
+env -u GITHUB_TOKEN gh variable set WOLF_MAC_RUNNER --repo kingdonb/Strata --body self
+```
+
+Stand up `strata-runner` (steps 1–2 above), push the `vX-wolf.N` tag, and once `Control / macos-arm64` succeeds, immediately delete the variable so future runs default back to GitHub's `macos-15`:
+
+```bash
+env -u GITHUB_TOKEN gh variable delete WOLF_MAC_RUNNER --repo kingdonb/Strata
+```
+
 ### Tear it down
 
-After its one job, an ephemeral runner removes itself, and `run.sh` exits. Check that none is left:
+After its one job, an ephemeral runner removes itself, and `run.sh` exits. Check that none is left (and if a runner was registered without `--ephemeral`, stop `./run.sh` with `Ctrl+C` and remove it with `gh api -X DELETE repos/kingdonb/Strata/actions/runners/<ID>`):
 
 ```bash
 env -u GITHUB_TOKEN gh api repos/kingdonb/Strata/actions/runners -q '.runners[] | "\(.id) \(.name) \(.status)"'
