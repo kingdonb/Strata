@@ -1,0 +1,15 @@
+# Implementation Tasks: Cascade-3 Elastic Q8 KV Cache and 256K/512K Contexts in strata launch & setup
+
+- [ ] `cascade3_family.py`: `MAX_CONTEXT = 524_288`, `MAX_CONTEXT_NEXT = 1_048_576`, `CONTEXTS` += (262144, 524288), `TRAINED_CONTEXT = 131_072`, `KV_DTYPE_RATES = {"bf16": 6144, "q8": 3120, "fp8": 3120}`, `KV_DTYPE_ALIASES` (q8_0/fp16 spellings); keep `KV_BYTES_PER_TOKEN = 6144` and `DEFAULT_CONTEXT` unchanged
+- [ ] `cascade3_fit.py`: `ENGINE_FLAGS` += `--kv-dtype` / `--elastic-kv`; `effective_kv_dtype(ctx, kv_dtype)` auto rule (`AUTO_KV_DTYPE_MIN_CONTEXT = 262_144`); `snap_mb_recommend(ram_gib)` (≥ 32 GiB → 4096, else None); `engine_args(..., kv_dtype=None, elastic_kv=None)` appends flags only when given; `plan_cascade3(..., kv_dtype="bf16")` uses the dtype rate
+- [ ] `setup.py`: `install_cascade3` passes dtype (`--kv` mapped, else auto above 131072) + `--elastic-kv on` when auto fires into `engine_args`; writes `cfg["kv_dtype"]`; writes `STRATA_C3_HOST_SNAP_MB=4096` into `cfg["env"]` when recommended and not already in the parent environment; add `--kv-dtype` argparse choice; `choices_from_config` cascade-3 branch reads `--kv-dtype` into `desc["kv_dtype"]`
+- [ ] `settings.py`: `KV_MODES` += `"q8"`; `--kv` help mentions Cascade-3's bf16/q8/fp8; `check_context` cascade-3 wording (past the trained context, no rope-scaling sentence)
+- [ ] `catalog.py`: `kv_gb` cascade-3 branch becomes dtype-aware via `effective_kv_dtype`
+- [ ] `runner.py`: `apply_choices` cascade-3 branch `put("--kv-dtype", mapped)` when `s.kv` names one; `desc_matches` compares `desc["kv_dtype"]` when the launch names a dtype (forces setup re-run), keeps cascade-3 in the generic-kv exclusion list
+- [ ] `screens.py` ContextScreen: cascade-3 `_kv_gb` per-row dtype rates, `refresh_body` BF16/Q8/FP8 line, `action_memory` bf16→q8→fp8 cycler, "past the trained context" note instead of "rope scaling"
+- [ ] `test_cascade3_control.py`: assert new CONTEXTS/MAX_CONTEXT/dtype rates; `engine_args` byte-compat without params and with `--kv-dtype q8 --elastic-kv on`; `plan_cascade3(kv_dtype="q8")` at 256K/512K (0.76/1.52 GiB KV); `effective_kv_dtype` rule; `snap_mb_recommend` (64→4096, 16→None)
+- [ ] `docs/CASCADE3.md`: add flag + context table section (plain words; state 256K/512K and Q8/FP8 quality as unverified, no new perf numbers)
+- [ ] Run targeted tests: `.venv/bin/python -m pytest terminal/tests/terminal/test_cascade3_control.py terminal/tests/terminal/test_fork_train_policy.py terminal/tests/terminal/test_fork_wolf_release.py terminal/serve/test_cascade3_kind.py -q` — all green
+- [ ] Run `python3 tools/check_no_ggml.py --sources` — 0 problems
+- [ ] Smoke: `strata launch --family cascade-3 --context 256k --plan` (256K not clamped, no rope wording) and verify a setup-written config carries `--kv-dtype q8 --elastic-kv on` and the env budget on a ≥32 GB host profile
+- [ ] Open PR at kingdonb/Strata titled `[TUI] Cascade-3: elastic Q8 KV and 256K/512K contexts in strata launch & setup` (never upstream Niko1221/Strata)
