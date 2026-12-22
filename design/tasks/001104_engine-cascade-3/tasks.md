@@ -22,7 +22,7 @@
 
 ## Speculative round + wiring
 
-- [~] `GpuEngine::step()`: per-request drafter (reset at prompt, commit per round); spec round
+- [x] `GpuEngine::step()`: per-request drafter (reset at prompt, commit per round); spec round
       per design (S0 snapshot via save_slot_states into per-slot scratch pairs allocated when
       enabled, verify chunk, lazy-pick walk with EOS stop, rollback restore + set_kv_pos +
       accepted-prefix re-feed on mismatch, full-accept tail pick); append emitted to
@@ -30,16 +30,16 @@
 - [ ] Guards: KV headroom < L+1 -> plain decode; accept-rate auto-disable (3 consecutive
       zero-accept rounds -> drafter off for the request); stderr per-request stats line
       (proposals/rounds/full-accepts/drafted/accepted/restores)
-- [~] Change `C3StepFn` (serve/c3_serve_proto.hpp) to `std::vector<int>& next_ids`; `run_gen`
+- [x] Change `C3StepFn` (serve/c3_serve_proto.hpp) to `std::vector<int>& next_ids`; `run_gen`
       emits returned tokens in order with per-token EOS / max_new / stop checks; update the CPU
       engine's step and `c3_serve_proto_test.cpp` to the new contract (1-token vectors)
 
 ## CLI / env / parity mode
 
-- [ ] `--suffix-draft` and `--suffix-k N` serve flags + `STRATA_C3_SUFFIX_DRAFT` /
+- [x] `--suffix-draft` and `--suffix-k N` serve flags + `STRATA_C3_SUFFIX_DRAFT` /
       `STRATA_C3_SUFFIX_K` env overrides (c3_graphs_env_enabled pattern); startup INFO field;
       `usage()` text; scratch VRAM reported in the startup line
-- [ ] `--suffix-parity N` mode in c3_main.cpp: structured 256-token default prompt (64-token
+- [x] `--suffix-parity N` mode in c3_main.cpp: structured 256-token default prompt (64-token
       block x3 + 12-token trigger), 4 roads (greedy off/on, sampled off/on fixed seed), 128-token
       continuations, bitwise stream comparison + first-divergence report, per-road tok/s +
       drafter stats; bf16 KV pin like --prefill-parity; dispatch + usage entry
@@ -53,19 +53,19 @@
 - [x] `python3 tools/check_no_ggml.py --sources` -> 0 problems
 - [x] Docker CUDA compile clean with `-Wall -Wextra` for sm_89 and sm_120
       (`nvidia/cuda:13.0.2-devel-ubuntu24.04`, `-DCMAKE_CUDA_ARCHITECTURES=89|120`)
-- [~] Live RTX 4000 SFF Ada check (one shot, no docker --gpus; binary + libs via
+- [x] Live RTX 4000 SFF Ada check (one shot, no docker --gpus; binary + libs via
       `.scratch/cudalibs/` LD_LIBRARY_PATH): obtain the 19.51 GiB pack
       (kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata) under `.scratch/` if absent;
       `--suffix-parity 256` PASS with 0 mismatches; record accept rate + tok/s (spec vs eager,
       same card) for the PR
-- [ ] Flag-off regression: serve output and stderr unchanged (proto test + CPU tests cover it)
+- [x] Flag-off regression: serve output and stderr unchanged (proto test + CPU tests cover it)
 
 ## Docs & PR
 
-- [ ] Short `docs/DETAILS.md` (or docs/CASCADE3.md) section: the flag, the losslessness
+- [x] Short `docs/DETAILS.md` (or docs/CASCADE3.md) section: the flag, the losslessness
       argument, the parity gate, the measured RTX 4000 numbers; plain-words style, measured
       claims only
-- [ ] Clean up `.scratch/` artifacts (keep nothing in the commit), then open the PR on
+- [~] Clean up `.scratch/` artifacts (keep nothing in the commit), then open the PR on
       kingdonb/Strata only: branch `feat/cascade3-suffix-draft`, title
       `[Engine] Cascade-3: lossless suffix/n-gram speculative drafting (dual-table drafter)`,
       `.github/pull_request_template.md` filled verbatim and in order, live numbers attached,

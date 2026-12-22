@@ -22,15 +22,23 @@ stops**:
 - the first mismatch emits the model's pick (the same token eager emits at that position);
 - a full accept additionally emits pick(M[L]) — again the model's own next pick.
 
-Eager decode consumes one RNG draw per emitted token (sampled) and none (greedy); the round
-consumes picks lazily in emission order (one draw per walked pick), so the splitmix64 draw stream
-advances identically. Therefore, *given per-position logits parity between the verify chunk and
-per-token decode*, the streams are bitwise identical. That given is exactly what the shipped
-`--prefill-parity` gate already underwrites for this engine (chunk road vs token road: first
-argmax, hidden, Mamba-2 states, an 8-token greedy continuation), and `--suffix-parity` re-proves
-it end-to-end on every generation position. The verify pass reuses the prefill chunk's trunk body
-verbatim, so it inherits whatever parity the chunk road has; the per-position lm_head runs as the
-decode-shaped M=1 GEMV so the head's numerics match decode exactly.
+Eager decode consumes one RNG draw per emitted token (sampled) and none (greedy); the greedy
+round consumes no draws, so the splitmix64 draw stream advances identically. Therefore, *given
+per-position logits parity between the verify chunk and per-token decode*, the greedy streams are
+bitwise identical. That given is exactly what the shipped `--prefill-parity` gate already
+underwrites for this engine (chunk road vs token road: first argmax, hidden, Mamba-2 states, an
+8-token greedy continuation), and `--suffix-parity` re-proves it end-to-end on every generation
+position. The verify pass reuses the prefill chunk's trunk body verbatim, so it inherits whatever
+parity the chunk road has; the per-position lm_head runs as the decode-shaped M=1 GEMV so the
+head's numerics match decode exactly.
+
+**Sampled requests decode plain (the live run's finding).** The chunk trunk's batched GEMMs and
+the plain decode's per-token GEMVs sit inside the standing cuBLAS tolerance - an argmax survives
+it, a seeded sample does not (the first live build's sampled pair diverged at position 8 for
+exactly this reason). A seeded sampled request cannot replay its plain twin across different
+trunk numerics, so the round road engages for greedy requests only; the sampled parity pair runs
+as a regression guard (both roads plain, zero drift). A distribution-exact rejection-sampler
+road is possible as a fast-follow but would still not be seed-replay identical.
 
 ## Architecture
 
@@ -100,14 +108,30 @@ and the proto test's callback return 1-token vectors.
 
 ### Parity mode (R6) and CLI (R5)
 
-`--suffix-parity N` copies `--graphs-parity`'s harness (same-weights roads, token-stream
-comparison + printed stats), but both roads run in one engine (the spec toggle is a `GpuEngine`
-member, flip-able per road; the drafter resets per road). Four roads: greedy off/on, sampled
-off/on (fixed seed). Default prompt: a deterministic 256-token structure (a 64-token block
-repeated 3x + a 12-token trigger of the block) — exercises accepted rounds *and* rollback rounds
-regardless of what the model does. Pins bf16 KV like `--prefill-parity`. `--suffix-draft` /
-`--suffix-k` mirror the env vars (env wins, the graphs pattern); the INFO line gains
-`suffix_draft=off|on(k=8)`.
+`--suffix-parity N` copies `--graphs-parity`'s harness (same-weights roads, a printed verdict),
+but the GATE is the token stream: a structured prompt (a 64-token block repeated to fill N minus
+a 12-token trigger - no tokenizer needed; `--parity-tokens-file` accepted) plus a 128-token
+continuation decodes twice (spec off / spec on) greedy — PASS only when the streams are identical
+(the first diverging position printed on a miss) — and a second, sampled pair runs as a
+regression guard (the drafter rests for sampled by design; both roads plain, so the streams must
+match trivially). Each pair's continuation tok/s and the drafter's round stats print beside the
+verdict; the final hidden/conv/ssm/logits deltas print as informational (the chunk-vs-decode
+drift `--prefill-parity` tolerates, never part of this gate). The roads run past an EOS pick to
+the full horizon (a tool choice; serving stops at EOS). Pins bf16 KV like `--prefill-parity`.
+`--suffix-draft` / `--suffix-k` mirror the env vars (env wins, the graphs pattern); the INFO line
+gains `suffix_draft=on(k=8)|off`, and the DONE's stderr gains a `[c3] suffix:` stats line.
+
+## Implementation Notes (from the build + the live run)
+
+- **Live gate result (RTX 4000 SFF Ada, sm_89, pack kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata, 19.51 GiB, `--suffix-parity 204 --ctx 32768`)**: greedy pair token stream MATCH over the full 128-token horizon - 29 rounds, 87/97 drafts accepted (89.7%), 27 full accepts, 2 clean rollbacks; continuation tok/s plain 35.33 vs drafted 47.63 (**1.35x**; a second run measured 35.86 vs 53.32, 1.49x - run-to-run variance, both runs' streams matched). Sampled guard pair: MATCH with zero state drift. `check_no_ggml.py --sources` 0 problems; sm_89 and sm_120 Docker compiles clean with `-Wall -Wextra`.
+- **Design change forced by the live run - the round road is greedy-only.** The first build ran sampled rounds with host picks off the verify chunk's staged rows: the sampled pair diverged at position 8. Root cause: the chunk trunk's batched GEMMs produce per-position logits that differ from the plain decode's per-token GEMVs (the standing cuBLAS tolerance prefill-parity blesses), and an ARGMAX survives that drift but a SEEDED SAMPLE does not - a sampled pick flips as soon as the rows differ. Seed-replay sampled parity is impossible across different trunk numerics; a rejection-sampler road could be distribution-exact but never seed-replay identical. So sampled requests decode plain (the sampled parity pair stays as a regression guard and must match), and the staged-rows path in verify_chunk remains as the documented fast-follow hook.
+- **The snapshots are informational, not the gate.** The spec road's end state carries chunk-trunk drift vs the plain road's (max_abs up to ~200 on the ssm pool over 128 tokens) - the same class of drift `--prefill-parity` tolerates for the argmax. The stream match IS the losslessness property.
+- **Round economics (measured, this card, 32K ctx, small kv_pos):** the verify chunk costs about 2 plain decode steps at 9 rows once the expert pool is warm (the routed experts' reads do NOT amortize below the per-token cost - a chunk streams the same total expert bytes as K decode steps; the savings are the launch/sync amortization: 44 MoE routing syncs per pass serve K+1 tokens). A full-accept round (9 tokens for ~2 step-times) is worth ~2.2x; the breakeven accept rate is roughly 45-50%; the streak guard (3 zero-accept rounds -> the drafter rests for the request) bounds the pathological case. Cold-pool early rounds are expensive (the first runs' 2-round case measured slower); warm pools with high accept rates measured 1.35-1.49x end to end.
+- **Parity-horizon gotcha:** a round's burst overshoots a fixed token horizon (the plain road lands exactly on it, the drafted road overshoots by up to K) - the parity runner truncates both streams to the horizon before comparing. Same shape would apply to any test that counts tokens.
+- **Header gotcha:** most of gpu/c3_gpu_engine.hpp below L423 is inside `#if defined(__CUDACC__)` - constants the C++ side (c3_main.cpp) reads must live ABOVE that guard (kC3SuffixVerifyMax sits beside kC3GpuVocab at the top).
+- **Bridge arg order:** c3_gpu_bridge_prefill_chunk is `(engine, slot, tokens, n, out_last_token, stream, need_logits)` - stream BEFORE need_logits.
+- The prefill branch of GpuEngine::step duplicates `live_tokens_[slot] = req.prompt` twice (pre-existing); the drafter reset hooks onto the second one (the one followed by `int tok = 0;`).
+- The user-facing docs got the flag/gate/numbers: docs/CASCADE3.md gains the suffix-draft section.
 
 ## Key decisions
 

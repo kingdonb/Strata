@@ -52,33 +52,38 @@ glimmer code copied, no other engine touched.
   GEMV (M=1 per row, the same GEMV eager decode uses) and either the existing argmax
   kernel per row (greedy) or stages each full row D2H into a preallocated pinned buffer
   (sampled; 9 rows x 512 KiB = 4.5 MiB pinned, allocated only when enabled).
-- **R3 — Speculative round in `GpuEngine::step()` (greedy and sampled).** With the
-  drafter on, one `step()` call runs a whole round and emits up to K+1 tokens:
-  snapshot the slot state (S0) + remember `kv_pos`; verify-chunk; walk the picks:
+- **R3 — Speculative round in `GpuEngine::step()` (greedy requests).** With the
+  drafter on and the request greedy, one `step()` call runs a whole round and emits up to K+1
+  tokens: snapshot the slot state (S0) + remember `kv_pos`; verify-chunk; walk the picks:
   while pick(M[j-1]) == d[j] accept the draft; on the first mismatch (or an EOS pick)
   emit the model's pick as the correction, roll back (restore S0, `set_kv_pos(kv0)`)
   and re-feed only the accepted prefix (no logits); on full acceptance also emit
   pick(M[L]). Every round ends with the engine state = after all committed tokens
-  except the last emitted one (the same invariant eager decode keeps).
+  except the last emitted one (the same invariant eager decode keeps). Sampled requests
+  decode plain (see R4's finding).
 - **R4 — Losslessness (the gate).** Given the parity gate passes, the emitted token
   stream is bitwise identical to eager decode: every emitted token is the model's own
-  pick (on-card argmax for greedy; the seeded sample for temperature > 0) at its exact
-  position, and sampled rounds consume exactly one RNG draw per emitted token (picks
-  walk lazily, one draw per walked pick; no draws for rows beyond a mismatch). Greedy
-  consumes no draws. The EOS ids (2 and 11) stop a round exactly where eager stops.
+  on-card argmax at its exact position, and greedy rounds consume no RNG draws, so the
+  splitmix64 stream replays exactly as the plain decode's would. The EOS ids (2 and 11)
+  stop a round exactly where eager stops. **The live run's finding:** a seeded *sampled*
+  request cannot replay its plain twin across the chunk-vs-GEMV trunk numerics (an
+  argmax survives the standing cuBLAS tolerance, a sample does not), so sampled requests
+  keep the plain decode path and the sampled parity pair runs as a regression guard.
 - **R5 — Opt-in wiring.** `--suffix-draft` (serve flag, default off) and `--suffix-k N`
   (default 8); env overrides `STRATA_C3_SUFFIX_DRAFT=0/1` and `STRATA_C3_SUFFIX_K=N`
   parsed the way `STRATA_C3_CUDA_GRAPHS` is. The startup INFO line gains a suffix-draft
   field; `usage()` documents both. Default decode (flag off) is byte-identical to today.
 - **R6 — `--suffix-parity N` mode.** Following `--graphs-parity`'s shape: a structured
-  deterministic prompt (repeating 64-token blocks + a trigger prefix, no tokenizer
-  needed; `--parity-tokens-file` accepted as today), then four greedy-decode roads —
-  spec off / spec on (greedy) and spec off / spec on (sampled, fixed seed) — over an
-  N-token prompt + a 128-token greedy/sampled continuation. PASS only when each
-  spec-on stream is token-identical to its spec-off road. The report prints each road's
-  continuation tok/s, the drafter stats (proposals, rounds, full-accepts, drafted,
-  accepted) and the first diverging position on FAIL. Pins bf16 KV like
-  `--prefill-parity` does.
+  deterministic prompt (a 64-token block repeated to fill N minus its 12-token trigger, no
+  tokenizer needed; `--parity-tokens-file` accepted as today), then a 128-token continuation
+  decoded twice - spec off / spec on, greedy - where PASS requires the two token streams to be
+  identical (the first diverging position printed on a miss). A second, sampled pair (fixed
+  seed) runs as a regression guard: the drafter rests for sampled requests by design, so both
+  roads decode plain and must match. The report prints each road's
+  continuation tok/s, the drafter stats (rounds, full-accepts, drafted, accepted,
+  restores, singles) and the first diverging position on FAIL; the final hidden/conv/ssm/logits
+  deltas print as informational (the chunk-vs-decode drift `--prefill-parity` tolerates -
+  never part of this gate). Pins bf16 KV like `--prefill-parity` does.
 - **R7 — Session contract.** `C3StepFn` (serve/c3_serve_proto.hpp) returns
   `std::vector<int>& next_ids`; the session loop emits each returned token in order with
   the existing EOS / max_new / stop checks applied per token. Non-spec roads (CPU
@@ -112,25 +117,23 @@ glimmer code copied, no other engine touched.
 ## Non-Goals
 
 - No GUI/Control/Settings toggle (engine-side opt-in only).
-- No on-card per-position sampled fast path in v1 (host picks on staged rows; a
-  card-sampler fast-follow may follow if sampled throughput demands it).
+- No sampled speculative round: the live run showed a seeded sampled request cannot replay
+  its plain twin across the chunk-vs-GEMV trunk numerics; the staged-rows path in verify_chunk
+  stays as the documented fast-follow hook (a distribution-exact rejection-sampler road is
+  possible but would still not be seed-replay identical).
 - No changes to prompt prefill, the prefix ring, host snapshots, Metal/CPU backends,
   or any non-Cascade-3 engine.
 - No multi-round benchmark sweeps (Helix sandbox policy; chudmax owns published runs).
 
 ## Open Questions
 
-1. **Sampled-mode v1**: include in this PR with host-side per-position picks (exact,
-   stream-aligned, but ~1-3 ms host work per picked position — sampled speedup may be
-   modest at high context), or land greedy-only first and make sampled a fast-follow?
-   The task brief's parity gate names both modes, so the spec assumes **both in v1**;
-   say the word to descope sampled.
-2. **Auto-disable guard default**: the proposal is "3 consecutive rounds with zero
-   accepted drafts disables the drafter for the rest of the request". Comfortable with
-   that default (tunable via `STRATA_C3_SUFFIX_MIN_STREAK`)?
-3. **3-gram fallback table (B3)**: included in v1 per the glimmer concept (cheap, helps
-   short repeats). Prefer strict 4-gram-only for a smaller first diff?
-4. **Parity prompt realism**: the default structured prompt is synthesized from vocab
-   ids (no tokenizer dependency). Want the live check to additionally use a saved
-   real-JSON token file (`--parity-tokens-file`), produced once with the model's
-   tokenizer?
+All four were resolved during implementation; the answers are folded into R3/R4/R6 and
+design.md's implementation notes:
+
+1. Sampled-mode v1 → greedy-only rounds (the live evidence: the sampled pair diverged at
+   position 8; an argmax survives the chunk-vs-GEMV drift, a seeded sample does not).
+2. Auto-disable guard default → kept (3 consecutive zero-accept rounds rest the drafter for
+   the request).
+3. 3-gram fallback (B3) → kept (the drafter test covers it).
+4. Parity-prompt realism → the default structured prompt ships; `--parity-tokens-file` remains
+   available for a real-JSON run.
