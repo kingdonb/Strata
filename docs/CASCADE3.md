@@ -436,6 +436,45 @@ measured run, 2026-12-22, on the current tree):
   build on some runs/archs. `--parity-detail` prints the per-layer conv/ssm rows and the top
   diverging conv elements so the next diagnosis starts from the numbers.
 
+## Serving it: CUDA Graphs on the decode loop (2026-12-22)
+
+One decode step used to enqueue roughly 300 kernels, memcpy and cuBLAS calls and then
+synchronize 24 times (23 MoE routing readbacks + the tail readback). The GEMVs are small, so
+the card often finishes a launch faster than the host can enqueue the next one - the decode
+loop was partly launch-bound. The fix captures the static stretches BETWEEN the routing syncs
+as CUDA Graphs and replays each with one `cudaGraphLaunch`:
+
+- **What is captured.** The trunk cuts at the 23 MoE routing syncs into 23 segments plus a
+  tail. A segment's launches never depend on the token or the KV position: the four per-token
+  scalars (the token id, the KV position, the attention split count) ride one 16-byte device
+  block the kernels read back, moved with a single tiny host-to-device copy per step - so no
+  graph is ever recaptured while `kv_pos` advances. The tail captures per mode (the no-logits
+  early return, the greedy argmax, the host-logits staging; the sampled path's three sampler
+  kernels take per-token draw values and launch outside the graph, before the same sync).
+- **What stays outside.** The routing syncs, the host's expert-cache decisions, the miss
+  copies on the H2D stream with their events and the CPU-miss dispatch are exactly where they
+  were - the stream order is the direct road's, byte for byte; only the enqueue count
+  collapses (about 300 launches to about 25 graph launches plus the dynamic expert work).
+- **The attention split kernel** captures once with the max split grid (32); the kernel reads
+  the split count from the device block and the splits past it exit through the same
+  start-past-end path the direct kernel already has, whose empty partials the reduce never
+  reads - the captured reduction is the direct road's, bit for bit, at every KV position.
+- **Opt-out and safety.** `STRATA_C3_CUDA_GRAPHS=0` runs today's direct road untouched (the
+  env parses like `STRATA_CPU_EXPERTS`: unset or garbage on, `0/off/false/no` off). Any capture
+  failure logs once (`[c3] graphs: capture failed ...`) and the engine finishes that step and
+  every later step on the direct road - a request never fails because of graphs, and the
+  fallback restores the handle's direct-road cuBLAS workspace. The extra VRAM is the graphs'
+  metadata plus a 4 MiB cuBLAS capture workspace (released if the graphs fall back).
+- **Proving it.** `strata-cascade3 --graphs-parity N` runs the same greedy decode twice
+  (graphs forced on, then forced off - one engine per road) and compares the token streams,
+  the hidden state, the Mamba-2 states and the logits row; PASS is bitwise only. On the
+  sandbox RTX 4000 SFF Ada (`sm_89`, CUDA 13.0.2, a synthetic Q4G32 pack): PASS at 64 prompt
+  tokens (1728 = 72 steps x 24 graph launches) and at 320 (7872 = 328 x 24, which crosses the
+  attention split-branch boundary) - every comparison bitwise identical. The smoke run (256
+  prompt + 128 generated tokens, same card and pack): decode 275.9 tok/s with the graphs
+  against 245.0 without (+12.6%), prefill 3245.9 vs 3267.5 tok/s (unchanged, the prefill path
+  is not graphed). Published numbers still come from `chudmax`.
+
 ## Status
 
 | Step | State |
@@ -447,6 +486,7 @@ measured run, 2026-12-22, on the current tree):
 | CPU + GPU bring-up (`engine/src/cascade3/`) | done, 2026-12-20 (PRs #75–#102) |
 | Packaging, `strata launch`, Wolf + `mbp.rtx` wiring | done, 2026-12-20/21 (PRs #107–#117, #125) |
 | Prefill, prefix cache, GPU sampling, FlashDecoding (`0.1.88.1`) | done, 2026-12-21 (PRs #118–#124, #126); 388–564 tok/s prefill, 43–47 tok/s decode @ 5.6K–21.4K ctx on RTX 5060 Ti 16 GB |
+| CUDA Graphs on the decode loop (dense segments between the routing syncs) | done, 2026-12-22; bitwise parity vs the direct road, decode +12.6% on the sandbox smoke (RTX 4000 SFF Ada, synthetic pack); `STRATA_C3_CUDA_GRAPHS=0` is the opt-out |
 | Shipped releases | `v0.2.36-mbp.rtx.8` (`Latest`) and `v0.2.36-wolf.12` + rolling `wolf` |
 
 ## For the agent who picks this up

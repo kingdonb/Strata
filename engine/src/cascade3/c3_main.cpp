@@ -253,6 +253,7 @@ struct Args {
     std::string kv_dtype;       // "", "bf16", "q8" or "fp8" ("" = bf16: the exact reference path)
     std::string elastic_kv;     // "", "on", "off" or "auto" ("" = auto: on from --ctx 65536)
     long long prefill_parity = 0;       // > 0: the --prefill-parity mode's prompt token count
+    long long graphs_parity = 0;        // > 0: the --graphs-parity mode's prompt token count
     std::string parity_tokens_file;     // the parity prompt's ids (default: a deterministic LCG)
     bool parity_detail = false;         // --parity-detail: the parity rows' per-layer breakdown
 };
@@ -267,6 +268,9 @@ void usage() {
         "\n"
         "                  [--slots N] [--expert-cache-mb N] [--vram-experts-mb N] [--cpu-fallback]\n"
         "  strata-cascade3 --prefill-parity N [--model-dir DIR | --pack FILE.c3q] [--ctx N]"
+        " [--slots N]\n"
+        "                  [--parity-tokens-file FILE]\n"
+        "  strata-cascade3 --graphs-parity N [--model-dir DIR | --pack FILE.c3q] [--ctx N]"
         " [--slots N]\n"
         "                  [--parity-tokens-file FILE]\n"
         "  strata-cascade3 --help\n"
@@ -323,6 +327,12 @@ void usage() {
         "  --parity-detail      the parity run's per-layer detail: every Mamba-2 layer's conv\n"
         "                       and ssm cos/max_abs, and the top diverging conv elements\n"
         "                       (default off; a --prefill-parity knob)\n"
+        "  --graphs-parity N    the CUDA-graphs parity mode: the same greedy decode through the\n"
+        "                       GPU engine twice - graphs forced on, then forced off (the\n"
+        "                       direct road) - comparing the token streams, the final hidden\n"
+        "                       state, the Mamba-2 states and the logits row bitwise; PASS\n"
+        "                       only when every comparison is identical (STRATA_C3_CUDA_GRAPHS\n"
+        "                       is overridden for the run)\n"
         "\n"
         "exit: 0 ran as asked, 2 an operational error.\n");
 }
@@ -408,6 +418,9 @@ Args parse_args(int argc, char** argv) {
         } else if (name == "--prefill-parity") {
             a.prefill_parity = int_value(name);
             if (a.prefill_parity < 2) die("--prefill-parity needs at least 2 prompt tokens");
+        } else if (name == "--graphs-parity") {
+            a.graphs_parity = int_value(name);
+            if (a.graphs_parity < 2) die("--graphs-parity needs at least 2 prompt tokens");
         } else if (name == "--parity-tokens-file") {
             a.parity_tokens_file = value(name);
         } else if (name == "--parity-detail") {
@@ -417,12 +430,20 @@ Args parse_args(int argc, char** argv) {
         }
     }
     if (a.plan_only && a.serve) die("--plan-only and --serve are two modes; pick one");
-    if (!a.plan_only && !a.serve && a.prefill_parity <= 0)
-        die("pick a mode: --plan-only, --serve or --prefill-parity (try --help)");
+    if (!a.plan_only && !a.serve && a.prefill_parity <= 0 && a.graphs_parity <= 0)
+        die("pick a mode: --plan-only, --serve, --prefill-parity or --graphs-parity (try --help)");
     if (a.prefill_parity > 0 && (a.plan_only || a.serve))
         die("--prefill-parity is its own mode; drop --serve/--plan-only");
     if (a.prefill_parity > 0 && a.model_dir.empty() && a.pack_path.empty())
         die("--prefill-parity needs a weight source: --model-dir or --pack");
+    if (a.graphs_parity > 0 && (a.plan_only || a.serve))
+        die("--graphs-parity is its own mode; drop --serve/--plan-only");
+    if (a.graphs_parity > 0 && a.model_dir.empty() && a.pack_path.empty())
+        die("--graphs-parity needs a weight source: --model-dir or --pack");
+    if (a.graphs_parity > 0 && a.kv_dtype == "q8")
+        die("--kv-dtype q8 and --graphs-parity are two modes; the parity tool pins bf16");
+    if (a.graphs_parity > 0 && a.kv_dtype == "fp8")
+        die("--kv-dtype fp8 and --graphs-parity are two modes; the parity tool pins bf16");
     if (a.prefill_parity > 0 && a.kv_dtype == "q8")
         die("--kv-dtype q8 and --prefill-parity are two modes; the parity tool pins bf16");
     if (a.prefill_parity > 0 && a.kv_dtype == "fp8")
@@ -2902,6 +2923,63 @@ public:
         return true;
     }
 
+    // The --graphs-parity road's runner: the prompt through the decode_step tails the
+    // graphs wrap - the no-logits tail on the prompt's body, the argmax tail on its last
+    // token and the 7-token greedy continuation, then one host-logits staging decode (the
+    // sampled tail's LogitsHost form, argmax skipped) - and the snapshots after it (the
+    // pre-final-norm hidden state, the slot's conv/ssm pools, the staged logits row).
+    // The engine's graphs state is whatever its init parsed from STRATA_C3_CUDA_GRAPHS;
+    // the mode constructs one engine per road.  Returns false only on an engine error.
+    bool greedy_prompt_snapshot(const std::vector<int>& prompt, std::vector<int>& tokens,
+                                std::vector<float>& hidden, std::vector<float>& conv,
+                                std::vector<float>& ssm, std::vector<float>& logits,
+                                std::string& err) {
+        if (!loaded_) {
+            err = "model_not_loaded";
+            return false;
+        }
+        const size_t d_model = static_cast<size_t>(cfg_.hidden_size);
+        tokens.clear();
+        if (!reset_slot_(0, err)) return false;
+        int tok = 0;
+        for (size_t i = 0; i + 1 < prompt.size(); ++i)
+            if (!decode_tok_(0, prompt[i], tok, err, false)) return false;
+        if (!decode_tok_(0, prompt.back(), tok, err)) return false;  // the argmax tail
+        tokens.push_back(tok);
+        for (int g = 0; g < 7; ++g) {
+            if (!decode_tok_(0, tokens.back(), tok, err)) return false;
+            tokens.push_back(tok);
+        }
+        if (gpu::bridge::c3_gpu_bridge_kv_pos(eng_, 0) >= kv_cap_) {
+            err = "the graphs-parity runner filled the slot before its logits decode";
+            return false;
+        }
+        if (gpu::bridge::c3_gpu_bridge_decode_step_sample(eng_, 0, tokens.back(), stream_) != 0) {
+            err = "the graphs-parity runner's logits decode failed";
+            return false;
+        }
+        const float* row = gpu::bridge::c3_gpu_bridge_host_logits(eng_);
+        if (row == nullptr) {
+            err = "the graphs-parity runner's logits row missing";
+            return false;
+        }
+        logits.assign(row, row + static_cast<size_t>(cfg_.vocab_size));
+        hidden.assign(d_model, 0.0f);
+        const size_t conv_n = static_cast<size_t>(cfg_.num_mamba) *
+                              static_cast<size_t>(C3Mamba2Dims::kConvStatePerSlot);
+        const size_t ssm_n = static_cast<size_t>(cfg_.num_mamba) *
+                             static_cast<size_t>(C3Mamba2Dims::kSsmStatePerSlot);
+        conv.assign(conv_n, 0.0f);
+        ssm.assign(ssm_n, 0.0f);
+        if (gpu::bridge::c3_gpu_bridge_debug_read_hidden(eng_, 0, hidden.data(), stream_) != 0 ||
+            gpu::bridge::c3_gpu_bridge_debug_read_states(eng_, 0, conv.data(), ssm.data(),
+                                                         stream_) != 0) {
+            err = "the graphs-parity runner's snapshots failed";
+            return false;
+        }
+        return true;
+    }
+
     // ---- the startup log's numbers ----
 
     int kv_capacity() const { return kv_cap_; }
@@ -4126,6 +4204,11 @@ int run_serve_gpu(const Args& a, const C3Config& cfg) {
                            std::to_string(snap_mb) + " MB, cap 4 entries; STRATA_C3_HOST_SNAP_MB)"
                      : "gpu: host snapshots off (STRATA_C3_HOST_SNAP_MB=0)");
     }
+    // The decode loop's graph road (the engine parsed the env at its init): the trunk's
+    // static stretches between the MoE routing syncs replay as one cudaGraphLaunch each.
+    log_line(gpu::c3_graphs_env_enabled(std::getenv("STRATA_C3_CUDA_GRAPHS"))
+                 ? "gpu: decode CUDA graphs on (STRATA_C3_CUDA_GRAPHS; =0 is the direct road)"
+                 : "gpu: decode CUDA graphs off (STRATA_C3_CUDA_GRAPHS=0)");
 
     c3serve::C3SessionOptions opts;
     opts.engine_name = "0.1.89.1";
@@ -4158,10 +4241,10 @@ int run_serve_gpu(const Args& a, const C3Config& cfg) {
         const double h2d_mib_per_tok =
             steps > 0 ? static_cast<double>(st.h2d_bytes) / (1024.0 * 1024.0) / static_cast<double>(steps) : 0.0;
         std::fprintf(stderr, "[c3] perf: decode_tok_s=%.2f hit_rate=%.1f%% hits=%llu misses=%llu "
-                             "cpu_experts=%llu h2d_mib_per_tok=%.2f\n",
+                             "cpu_experts=%llu h2d_mib_per_tok=%.2f graph_launches=%llu\n",
                      tok_s, hit_rate, (unsigned long long)st.expert_hits,
                      (unsigned long long)st.expert_misses, (unsigned long long)st.cpu_expert_runs,
-                     h2d_mib_per_tok);
+                     h2d_mib_per_tok, (unsigned long long)st.graph_launches);
         std::fflush(stderr);
     };
 
@@ -4216,6 +4299,130 @@ int run_parity_gpu(const Args& a, const C3Config& cfg) {
     if (!engine.prefill_parity(static_cast<int>(a.prefill_parity), a.parity_tokens_file, pass, err,
                                a.parity_detail))
         die("the parity run: " + err);
+    return pass ? 0 : 1;
+}
+
+// The graphs-parity mode's env override: the engine parses STRATA_C3_CUDA_GRAPHS at init,
+// one road per engine construction, so the env flips between them.
+static void c3_set_graphs_env(const char* v) {
+#ifdef _WIN32
+    _putenv_s("STRATA_C3_CUDA_GRAPHS", v);
+#else
+    ::setenv("STRATA_C3_CUDA_GRAPHS", v, 1);
+#endif
+}
+
+// The --graphs-parity mode: the same greedy decode through the GPU engine twice - graphs
+// forced on, then forced off (the direct road) - one engine per road, the env flipped
+// between them (the first engine drops before the second loads).  PASS only when the
+// token streams, the hidden states, the Mamba-2 pools and the logits rows come back
+// bitwise identical - same kernels, same order, same arguments; the graphs road only
+// changes how the launches reach the card.  Exit 0 on PASS, 1 on FAIL.
+int run_graphs_parity_gpu(const Args& a, const C3Config& cfg) {
+    int devices = 0;
+    const cudaError_t drc = cudaGetDeviceCount(&devices);
+    if (drc != cudaSuccess || devices < 1)
+        die("backend cuda: the parity check needs a visible CUDA device (" +
+            std::string(cudaGetErrorString(drc)) + ")");
+
+    // The prompt: the parity file's ids, or the deterministic LCG (the same ids both roads).
+    const int n_tokens = static_cast<int>(a.graphs_parity);
+    std::vector<int> prompt(static_cast<size_t>(n_tokens));
+    if (!a.parity_tokens_file.empty()) {
+        std::ifstream in(a.parity_tokens_file);
+        if (!in) die("parity tokens file: " + a.parity_tokens_file + ": cannot open");
+        size_t i = 0;
+        long long v = 0;
+        while (i < prompt.size() && (in >> v)) prompt[i++] = static_cast<int>(v);
+        if (i < prompt.size())
+            die("parity tokens file: " + a.parity_tokens_file + ": " + std::to_string(i) +
+                " ids, want " + std::to_string(n_tokens));
+    } else {
+        unsigned long long lcg = 0x2545F4914F6CDD1Dull;
+        for (size_t i = 0; i < prompt.size(); ++i) {
+            lcg = lcg * 6364136223846793005ULL + 1442695040888963407ULL;
+            prompt[i] = static_cast<int>(
+                (lcg >> 33) % static_cast<unsigned long long>(cfg.vocab_size));
+        }
+    }
+
+    auto run_road = [&](bool graphs_on, std::vector<int>& tokens, std::vector<float>& hidden,
+                        std::vector<float>& conv, std::vector<float>& ssm,
+                        std::vector<float>& logits, uint64_t& graph_launches) {
+        c3_set_graphs_env(graphs_on ? "1" : "0");
+        GpuEngine engine(cfg, a.slots, a.ctx, resolve_kv_dtype(a), false);
+        std::string err;
+        const bool loaded = a.pack_path.empty()
+                                ? engine.load(a.model_dir, a.vram_experts_mb, err)
+                                : engine.load_pack(a.pack_path, a.vram_experts_mb, err);
+        if (!loaded) die("the engine start failed: " + err);
+        {
+            char buf[200];
+            std::snprintf(buf, sizeof buf,
+                          "gpu: road %s engine loaded: %.2f GiB device buffers, prefill chunk cap %d",
+                          graphs_on ? "A (graphs on) " : "B (graphs off)",
+                          (double)engine.engine_vram_bytes() / (1024.0 * 1024.0 * 1024.0),
+                          engine.prefill_chunk_cap());
+            log_line(buf);
+        }
+        if (!engine.greedy_prompt_snapshot(prompt, tokens, hidden, conv, ssm, logits, err))
+            die("the graphs-parity run: " + err);
+        graph_launches = engine.perf().graph_launches;
+        // the engine drops at scope exit: its VRAM frees before the other road loads
+    };
+
+    std::printf("[c3] graphs-parity: %d prompt tokens + 8-token greedy continuation, one road per engine\n",
+                n_tokens);
+    std::fflush(stdout);
+    std::vector<int> tok_a, tok_b;
+    std::vector<float> hid_a, hid_b, conv_a, conv_b, ssm_a, ssm_b, lg_a, lg_b;
+    uint64_t gl_a = 0, gl_b = 0;
+    run_road(true, tok_a, hid_a, conv_a, ssm_a, lg_a, gl_a);
+    run_road(false, tok_b, hid_b, conv_b, ssm_b, lg_b, gl_b);
+
+    std::printf("[c3] graphs-parity: graph launches  A=%llu  B=%llu\n",
+                (unsigned long long)gl_a, (unsigned long long)gl_b);
+    bool pass = tok_a == tok_b;
+    std::printf("[c3] graphs-parity: token stream   %s\n", pass ? "MATCH" : "DIFFER");
+    if (!pass) {
+        std::printf("[c3] graphs-parity:   A:");
+        for (int t : tok_a) std::printf(" %d", t);
+        std::printf("\n[c3] graphs-parity:   B:");
+        for (int t : tok_b) std::printf(" %d", t);
+        std::printf("\n");
+    }
+    struct Cmp {
+        const char* label;
+        const std::vector<float>& a;
+        const std::vector<float>& b;
+    };
+    const Cmp cmps[] = {{"logits row", lg_a, lg_b},
+                        {"hidden state", hid_a, hid_b},
+                        {"conv pool", conv_a, conv_b},
+                        {"ssm pool", ssm_a, ssm_b}};
+    for (const Cmp& c : cmps) {
+        if (c.a.size() != c.b.size()) die("internal: the graphs-parity buffers disagree in length");
+        const bool same = std::memcmp(c.a.data(), c.b.data(), c.a.size() * sizeof(float)) == 0;
+        std::printf("[c3] graphs-parity: %-12s %s\n", c.label,
+                    same ? "BITWISE-IDENTICAL" : "DIFFER");
+        if (!same) {
+            double max_abs = 0.0;
+            size_t arg = 0;
+            for (size_t i = 0; i < c.a.size(); ++i) {
+                const double d = std::fabs(static_cast<double>(c.a[i]) -
+                                           static_cast<double>(c.b[i]));
+                if (d > max_abs) {
+                    max_abs = d;
+                    arg = i;
+                }
+            }
+            std::printf("[c3] graphs-parity:   max_abs %.6g at [%zu]\n", max_abs, arg);
+            pass = false;
+        }
+    }
+    std::printf("[c3] graphs-parity: %s (gate: every comparison bitwise identical)\n",
+                pass ? "PASS" : "FAIL");
+    std::fflush(stdout);
     return pass ? 0 : 1;
 }
 
@@ -4352,9 +4559,15 @@ int main(int argc, char** argv) {
     // ---- --prefill-parity ----
 
     if (a.prefill_parity > 0) return run_parity_gpu(a, cfg);
+    // ---- --graphs-parity ----
+
+    if (a.graphs_parity > 0) return run_graphs_parity_gpu(a, cfg);
 #else
     if (a.prefill_parity > 0)
         die("--prefill-parity needs the GPU engine (cmake -DSTRATA_CASCADE3_CUDA=ON); this "
+            "binary was compiled without it");
+    if (a.graphs_parity > 0)
+        die("--graphs-parity needs the GPU engine (cmake -DSTRATA_CASCADE3_CUDA=ON); this "
             "binary was compiled without it");
 #endif
 
