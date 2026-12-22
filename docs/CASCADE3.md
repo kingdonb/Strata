@@ -568,12 +568,13 @@ mean abs 0.13–0.22 logits, max 2.1–5.5), so the top-1 agreement is the argma
 difference, not the two paths computing one row.
 
 The two paths also differ in how they repeat. The decode side's rows reproduced exactly in every rerun
-(prose-02 ran twice — every decode id, gap and the whole min-gap distribution identical). The
-chunked prefill's rows did not: prose-02's second run flipped 8 positions instead of 9 (position 87 joined the
-top-1s, position 142 left it), four positions' prefill top-2 gaps moved by 0.002–0.03, and the overall max_abs
-went 3.213 → 3.532 with the mean_abs unchanged to the four printed decimals — while both runs' flip margins
-stayed inside the same near-tie band (max 0.212 then 0.138). One plausible carrier is the batched cuBLAS GEMM
-path's run-to-run algorithm choice; this ticket measured the spread and did not chase it further.
+(prose-02 ran twice — every decode id, gap and the whole min-gap distribution identical). The chunked
+prefill's rows did not: prose-02's second run flipped 8 positions instead of 9 (position 87 joined the top-1s,
+position 142 left it), four positions' prefill top-2 gaps moved by 0.002–0.03, and the overall max_abs went
+3.213 → 3.532 with the mean_abs unchanged to the four printed decimals — while both runs' flip margins stayed
+inside the same near-tie band (max 0.212 then 0.138). The load lines (the 15.39 GiB expert pool, the plan
+shape) are identical across the two runs, so the carrier is not the pool size; what varies per load is
+unidentified, and this measurement ticket did not chase it further.
 
 Not measured here: the RTX 5060 Ti (`chudmax`), sm_120 hardware, the Metal build (the mode is CUDA-only —
 `--backend metal` refuses it). If a fix is ever wanted, the shape the numbers suggest is an epsilon guard —
