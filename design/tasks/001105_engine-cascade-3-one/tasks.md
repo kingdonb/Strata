@@ -78,13 +78,16 @@
       clip never splits a chunk from a 512-aligned start (chunk 512 <= clip distance), so the only
       structural addition per cold prefill is one interior save (47.6 MiB D2D + one sync). The
       retried prompt: 580 ms via the interior hit vs 4524 ms baseline full re-read (7.8x).
-- [ ] Re-run the CPU ctest + cleanroom steps one final time on the finished branch (the Fork check
+- [x] Re-run the CPU ctest + cleanroom steps one final time on the finished branch (the Fork check
       contract), rebase onto latest `main` (record the new rebase-point SHA), push, and open the
       PR `[Engine] Cascade-3: one interior prefix checkpoint so a retried or re-asked long prompt
       is not read twice` with the fork's PR template verbatim: a "what was run" list (command,
       machine, count per check) and a "Not run" list (Metal build, RTX 5060 Ti / chudmax
       re-measurement, sm_120 on hardware, CPU-serve interior saves).
-- [ ] Watch the Fork check to green; fix it if red. Clean `.scratch/` of anything not needed as
+      Rebased onto 160e88f52 (PR #169 merged mid-flight; clean replay; ctest 17/17, cleanroom 0
+      after the rebase; sm_89 binaries rebuilt from both heads and the drive re-run: parity
+      A==A2 sha 24246f33..., hits at the grid point reproduced).
+- [x] Watch the Fork check to green; fix it if red. Clean `.scratch/` of anything not needed as
       evidence.
 
 ## Done when
