@@ -138,6 +138,7 @@
 #include "c3_host_snap_cache.hpp"
 #include "plan/c3_memory_plan.hpp"
 #include "loader/c3_safetensors.hpp"
+#include "loader/c3_parallel_read.hpp"  // the pack's parallel chunked pread reader
 #include "runtime/c3_forward.hpp"
 #include "mamba2/c3_mamba2_ref.hpp"
 #include "attn/c3_attn_ref.hpp"
@@ -183,6 +184,11 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <fcntl.h>   // ::open (the pack fd the parallel reader shares)
+#include <unistd.h>  // ::pread / ::lseek / ::close
+#endif
 
 using namespace strata::cascade3;
 using strata::cascade3::loader::C3ShardedSafetensors;
@@ -1802,13 +1808,47 @@ bool gpu_load_f32_dev(WeightSource& src, const std::string& name,
 // tensor's bytes read on demand straight into the caller's buffer (the pinned expert store)
 // or a staging vector - a whole-file read would double a ~20 GB pack's footprint for
 // nothing, and each tensor is read once.
+//
+// The reads: POSIX opens the pack once (::open) and every read goes through pread() with an
+// explicit offset - thread-safe under the load's concurrent readers (the trunk upload thread
+// and the expert reader pool share one fd, nothing moves a shared file position); the bulk
+// road (read_segments) fills a segment list through the parallel chunked reader
+// (loader/c3_parallel_read.hpp).  Windows keeps the sequential std::ifstream road with the
+// same contract and the same messages.
 
 class PackSource {
 public:
+    PackSource() = default;
+    PackSource(const PackSource&) = delete;
+    PackSource& operator=(const PackSource&) = delete;
+    ~PackSource() {
+#if !defined(_WIN32)
+        if (fd_ >= 0) ::close(fd_);
+#endif
+        fd_ = -1;
+    }
+
+    // The pack's file descriptor (the parallel reader's road).  -1 where there is no fd:
+    // the Windows build (sequential ifstream), or before open() succeeded.
+    int fd() const { return fd_; }
+
     // Opens the file, reads and strictly parses the header and the whole table, and bounds
     // every entry's data range against the file size.  A malformed pack fails here with a
     // one-line reason, before any weight byte moves.
     bool open(const std::string& path, std::string& err) {
+#if !defined(_WIN32)
+        fd_ = ::open(path.c_str(), O_RDONLY);
+        if (fd_ < 0) {
+            err = "cannot open the pack";
+            return false;
+        }
+        const off_t end = ::lseek(fd_, 0, SEEK_END);
+        if (end <= 0) {
+            err = "cannot size the pack (empty or unseekable)";
+            return false;
+        }
+        file_size_ = static_cast<uint64_t>(end);
+#else
         file_.open(path, std::ios::binary);
         if (!file_) {
             err = "cannot open the pack";
@@ -1821,6 +1861,7 @@ public:
             return false;
         }
         file_size_ = static_cast<uint64_t>(end);
+#endif
         if (file_size_ < quant::kC3Q4HeaderBytes + quant::kC3Q4EntryBytes) {
             err = std::to_string(file_size_) + " bytes: smaller than a header and one entry";
             return false;
@@ -1828,11 +1869,11 @@ public:
         quant::C3Q4PackHeader h;
         {
             std::vector<uint8_t> head(quant::kC3Q4HeaderBytes);
-            file_.seekg(0);
-            file_.read(reinterpret_cast<char*>(head.data()),
-                       static_cast<std::streamsize>(head.size()));
-            if (!file_ || !quant::c3_q4g32_pack_header_parse(head.data(), head.size(), h, err)) {
-                if (file_ && err.empty()) err = "the pack header did not parse";
+            if (!read_raw(0, head.data(), head.size(), "reading the pack header", err)) {
+                return false;
+            }
+            if (!quant::c3_q4g32_pack_header_parse(head.data(), head.size(), h, err)) {
+                if (err.empty()) err = "the pack header did not parse";
                 return false;
             }
         }
@@ -1846,11 +1887,9 @@ public:
         // One buffer: the header in front, the table after it - the entry parser's shape.
         std::vector<uint8_t> head_table(
             static_cast<size_t>(quant::kC3Q4HeaderBytes + table_bytes));
-        file_.seekg(0);
-        file_.read(reinterpret_cast<char*>(head_table.data()),
-                   static_cast<std::streamsize>(head_table.size()));
-        if (!file_) {
-            err = "reading the " + std::to_string(head_table.size()) + "-byte table failed";
+        if (!read_raw(0, head_table.data(), head_table.size(),
+                      "reading the " + std::to_string(head_table.size()) + "-byte table",
+                      err)) {
             return false;
         }
         entries_.reserve(static_cast<size_t>(h.n_tensors));
@@ -1896,15 +1935,91 @@ public:
         }
     }
 
+    // The table-only side of bf16_bytes: the shape/dtype gates the converted read would
+    // run, plus the byte count its output would hold.  The pack load's alloc pass sizes and
+    // gates the trunk from the table alone (nothing reads), so a bad pack still fails before
+    // any weight byte moves - with the same one-line reasons the read paths produce.
+    bool bf16_plan(const std::string& name, std::initializer_list<uint64_t> dims,
+                   uint64_t& out_bytes, std::string& err) const {
+        const quant::C3Q4PackEntry* e = find_checked(name, err);
+        if (e == nullptr || !shape_ok(*e, name, dims, err)) return false;
+        if (e->dtype == quant::kC3Q4DtypeBF16) {
+            out_bytes = e->data_bytes;
+            return true;
+        }
+        if (e->dtype == quant::kC3Q4DtypeFP32) {
+            out_bytes = static_cast<uint64_t>(e->data_bytes / 4) * 2u;
+            return true;
+        }
+        const int cols = static_cast<int>(e->cols);
+        const size_t row_b = quant::c3_q4g32_row_bytes(cols);
+        if (e->rows == 0 || row_b == 0 || e->data_bytes != static_cast<uint64_t>(e->rows) * row_b) {
+            err = "'" + name + "': a Q4G32 tensor needs rows x row_bytes(" +
+                  std::to_string(cols) + ") bytes, has " + std::to_string(e->data_bytes);
+            return false;
+        }
+        out_bytes = static_cast<uint64_t>(e->rows) * static_cast<uint64_t>(cols) * 2u;
+        return true;
+    }
+
+    // The table-only side of f32_vec, the same shape (see bf16_plan).
+    bool f32_plan(const std::string& name, std::initializer_list<uint64_t> dims,
+                  uint64_t& out_bytes, std::string& err) const {
+        const quant::C3Q4PackEntry* e = find_checked(name, err);
+        if (e == nullptr || !shape_ok(*e, name, dims, err)) return false;
+        const uint64_t numel =
+            e->cols == 1 ? static_cast<uint64_t>(e->rows)
+                         : static_cast<uint64_t>(e->rows) * static_cast<uint64_t>(e->cols);
+        if (e->dtype == quant::kC3Q4DtypeFP32) {
+            if (e->data_bytes != numel * 4u) {
+                err = "'" + name + "': " + std::to_string(e->data_bytes) + " bytes is not " +
+                      std::to_string(numel) + " FP32 elements";
+                return false;
+            }
+            out_bytes = e->data_bytes;
+            return true;
+        }
+        if (e->dtype == quant::kC3Q4DtypeBF16) {
+            if (e->data_bytes != numel * 2u) {
+                err = "'" + name + "': " + std::to_string(e->data_bytes) + " bytes is not " +
+                      std::to_string(numel) + " BF16 elements";
+                return false;
+            }
+            out_bytes = numel * 4u;
+            return true;
+        }
+        const int cols = static_cast<int>(e->cols);
+        const size_t row_b = quant::c3_q4g32_row_bytes(cols);
+        if (e->rows == 0 || row_b == 0 ||
+            e->data_bytes != static_cast<uint64_t>(e->rows) * row_b ||
+            numel != static_cast<uint64_t>(e->rows) * static_cast<uint64_t>(e->cols)) {
+            err = "'" + name + "': a Q4G32 tensor needs rows x row_bytes(" +
+                  std::to_string(cols) + ") bytes, has " + std::to_string(e->data_bytes);
+            return false;
+        }
+        out_bytes = numel * 4u;
+        return true;
+    }
+
     // The tensor's bytes as the engine's BF16: BF16 copies as stored, FP32 rounds to BF16
     // (round to nearest even, the cache helper's form), Q4G32 dequantizes row-wise then
     // rounds.  The shape check is the same gate the checkpoint path runs per tensor.
     bool bf16_bytes(const std::string& name, std::initializer_list<uint64_t> dims,
                     std::vector<uint8_t>& out, std::string& err) {
+        uint64_t out_bytes = 0;
+        if (!bf16_plan(name, dims, out_bytes, err)) return false;
         const quant::C3Q4PackEntry* e = find_checked(name, err);
-        if (e == nullptr || !shape_ok(*e, name, dims, err)) return false;
-        if (e->dtype == quant::kC3Q4DtypeBF16) return bytes(name, out, err);
-        if (e->dtype == quant::kC3Q4DtypeFP32) {
+        if (e == nullptr) return false;
+        return bf16_bytes_entry(*e, name, out, err);
+    }
+
+    // The converted read itself, entry in hand (the shape/dtype gates already ran - the
+    // plan's out_bytes is this output's size).  The trunk upload's road: the same conversion
+    // math bf16_bytes always ran, minus the re-found entry and re-run gates.
+    bool bf16_bytes_entry(const quant::C3Q4PackEntry& e, const std::string& name,
+                          std::vector<uint8_t>& out, std::string& err) {
+        if (e.dtype == quant::kC3Q4DtypeBF16) return bytes(name, out, err);
+        if (e.dtype == quant::kC3Q4DtypeFP32) {
             std::vector<uint8_t> raw;
             if (!bytes(name, raw, err)) return false;
             const size_t n = raw.size() / 4;
@@ -1918,18 +2033,13 @@ public:
         }
         // Q4G32: the rows sit back to back, c3_q4g32_row_bytes(cols) each; dequantize one
         // row at a time (the rows' packed bytes come straight from the file).
-        const int cols = static_cast<int>(e->cols);
+        const int cols = static_cast<int>(e.cols);
         const size_t row_b = quant::c3_q4g32_row_bytes(cols);
-        if (e->rows == 0 || row_b == 0 || e->data_bytes != static_cast<uint64_t>(e->rows) * row_b) {
-            err = "'" + name + "': a Q4G32 tensor needs rows x row_bytes(" +
-                  std::to_string(cols) + ") bytes, has " + std::to_string(e->data_bytes);
-            return false;
-        }
         std::vector<uint8_t> raw;
         if (!bytes(name, raw, err)) return false;
-        out.resize(static_cast<size_t>(e->rows) * static_cast<size_t>(cols) * 2u);
+        out.resize(static_cast<size_t>(e.rows) * static_cast<size_t>(cols) * 2u);
         std::vector<float> row(static_cast<size_t>(cols));
-        for (uint32_t r = 0; r < e->rows; ++r) {
+        for (uint32_t r = 0; r < e.rows; ++r) {
             quant::c3_q4g32_dequant_row(raw.data() + static_cast<size_t>(r) * row_b, cols,
                                         row.data());
             uint8_t* dst = out.data() + static_cast<size_t>(r) * static_cast<size_t>(cols) * 2u;
@@ -1947,52 +2057,43 @@ public:
     // host), BF16 widens, Q4G32 dequantizes.
     bool f32_vec(const std::string& name, std::initializer_list<uint64_t> dims,
                  std::vector<float>& out, std::string& err) {
+        uint64_t out_bytes = 0;
+        if (!f32_plan(name, dims, out_bytes, err)) return false;
         const quant::C3Q4PackEntry* e = find_checked(name, err);
-        if (e == nullptr || !shape_ok(*e, name, dims, err)) return false;
+        if (e == nullptr) return false;
+        return f32_vec_entry(*e, name, out, err);
+    }
+
+    // The converted read itself, entry in hand (the f32_plan gates already ran).
+    bool f32_vec_entry(const quant::C3Q4PackEntry& e, const std::string& name,
+                       std::vector<float>& out, std::string& err) {
         const uint64_t numel =
-            e->cols == 1 ? static_cast<uint64_t>(e->rows)
-                         : static_cast<uint64_t>(e->rows) * static_cast<uint64_t>(e->cols);
-        if (e->dtype == quant::kC3Q4DtypeFP32) {
+            e.cols == 1 ? static_cast<uint64_t>(e.rows)
+                        : static_cast<uint64_t>(e.rows) * static_cast<uint64_t>(e.cols);
+        if (e.dtype == quant::kC3Q4DtypeFP32) {
             std::vector<uint8_t> raw;
             if (!bytes(name, raw, err)) return false;
-            if (raw.size() != static_cast<size_t>(numel) * 4u) {
-                err = "'" + name + "': " + std::to_string(raw.size()) + " bytes is not " +
-                      std::to_string(numel) + " FP32 elements";
-                return false;
-            }
             out.resize(static_cast<size_t>(numel));
             std::memcpy(out.data(), raw.data(), raw.size());
             return true;
         }
-        if (e->dtype == quant::kC3Q4DtypeBF16) {
+        if (e.dtype == quant::kC3Q4DtypeBF16) {
             std::vector<uint8_t> raw;
             if (!bytes(name, raw, err)) return false;
-            if (raw.size() != static_cast<size_t>(numel) * 2u) {
-                err = "'" + name + "': " + std::to_string(raw.size()) + " bytes is not " +
-                      std::to_string(numel) + " BF16 elements";
-                return false;
-            }
             out.resize(static_cast<size_t>(numel));
             for (size_t i = 0; i < out.size(); ++i)
                 out[i] = c3_sf_le_bf16_to_f32(raw.data() + i * 2);
             return true;
         }
-        // Q4G32, as bf16_bytes above: rows of row_bytes(cols) bytes, dequantized one row at
-        // a time.  The entry parser already pinned data_bytes to the row footprint.
-        const int cols = static_cast<int>(e->cols);
+        // Q4G32, as bf16_bytes_entry above: rows of row_bytes(cols) bytes, dequantized one
+        // row at a time (the plan pinned data_bytes to the row footprint).
+        const int cols = static_cast<int>(e.cols);
         const size_t row_b = quant::c3_q4g32_row_bytes(cols);
-        if (e->rows == 0 || row_b == 0 ||
-            e->data_bytes != static_cast<uint64_t>(e->rows) * row_b ||
-            numel != static_cast<uint64_t>(e->rows) * static_cast<uint64_t>(e->cols)) {
-            err = "'" + name + "': a Q4G32 tensor needs rows x row_bytes(" +
-                  std::to_string(cols) + ") bytes, has " + std::to_string(e->data_bytes);
-            return false;
-        }
         std::vector<uint8_t> raw;
         if (!bytes(name, raw, err)) return false;
         out.resize(static_cast<size_t>(numel));
         std::vector<float> row(static_cast<size_t>(cols));
-        for (uint32_t r = 0; r < e->rows; ++r)
+        for (uint32_t r = 0; r < e.rows; ++r)
             quant::c3_q4g32_dequant_row(raw.data() + static_cast<size_t>(r) * row_b, cols,
                                         out.data() + static_cast<size_t>(r) * row.size());
         trunk_dequant_ = true;
@@ -2009,15 +2110,24 @@ public:
                   " bytes, the slot wants " + std::to_string(want);
             return false;
         }
-        file_.clear();
-        file_.seekg(static_cast<std::streamoff>(e->data_offset));
-        file_.read(reinterpret_cast<char*>(dst), static_cast<std::streamsize>(want));
-        if (!file_) {
-            err = "'" + name + "': reading " + std::to_string(want) + " bytes at " +
-                  std::to_string(e->data_offset) + " failed";
-            return false;
-        }
-        return true;
+        return read_raw(e->data_offset, dst, want,
+                        "'" + name + "': reading " + std::to_string(want) + " bytes at " +
+                            std::to_string(e->data_offset),
+                        err);
+    }
+
+    // The bulk road: every segment pread()'d in parallel into its destination (the pinned
+    // expert store's fill - loader/c3_parallel_read.hpp owns the pool).  Segments are the
+    // caller's, built off the table; fd() is -1 where the parallel road does not exist
+    // (Windows keeps its sequential per-tensor reads).
+    bool read_segments(const std::vector<loader::C3ReadSegment>& segs, std::string& err) {
+#if !defined(_WIN32)
+        return loader::c3_parallel_pread(fd_, segs, 8, err);
+#else
+        (void)segs;
+        err = "the parallel pack reader is POSIX-only";
+        return false;
+#endif
     }
 
 private:
@@ -2055,24 +2165,65 @@ private:
         const quant::C3Q4PackEntry* e = find_checked(name, err);
         if (e == nullptr) return false;
         out.resize(static_cast<size_t>(e->data_bytes));
+        return read_raw(e->data_offset, out.data(), out.size(),
+                        "'" + name + "': reading " + std::to_string(e->data_bytes) +
+                            " bytes at " + std::to_string(e->data_offset),
+                        err);
+    }
+
+    // One contiguous range of the pack into dst, on the road this build has: pread() with an
+    // explicit offset on POSIX (thread-safe under the load's concurrent readers), seek+read
+    // on the ifstream (Windows).  A short read fails with `what` and the position/reason
+    // named - never silence, never a partial tensor reported as loaded.
+    bool read_raw(uint64_t off, uint8_t* dst, size_t want, const std::string& what,
+                  std::string& err) {
+#if !defined(_WIN32)
+        size_t done = 0;
+        while (done < want) {
+            const ssize_t got =
+                ::pread(fd_, dst + done, want - done, static_cast<off_t>(off + done));
+            if (got <= 0) {
+                err = what + " (" + std::to_string(want - done) + " bytes were left at " +
+                      std::to_string(off + done) + (got < 0 ? ": I/O error)" : ": EOF)");
+                return false;
+            }
+            done += static_cast<size_t>(got);
+        }
+        return true;
+#else
         file_.clear();
-        file_.seekg(static_cast<std::streamoff>(e->data_offset));
-        file_.read(reinterpret_cast<char*>(out.data()),
-                   static_cast<std::streamsize>(out.size()));
+        file_.seekg(static_cast<std::streamoff>(off));
+        file_.read(reinterpret_cast<char*>(dst), static_cast<std::streamsize>(want));
         if (!file_) {
-            err = "'" + name + "': reading " + std::to_string(e->data_bytes) + " bytes at " +
-                  std::to_string(e->data_offset) + " failed";
+            err = what + " (short read)";
             return false;
         }
         return true;
+#endif
     }
 
-    std::ifstream file_;
+#if !defined(_WIN32)
+    int fd_ = -1;  // the pack, opened once (open()); every read preads at an explicit offset
+#endif
+    std::ifstream file_;  // the Windows road
     std::string path_;
     uint64_t file_size_ = 0;
     std::vector<quant::C3Q4PackEntry> entries_;
     std::unordered_map<std::string, size_t> by_name_;
     bool trunk_dequant_ = false;
+};
+
+// One planned trunk tensor: the pack's table entry, the device slice its converted bytes
+// land in, and which engine form the upload pass produces.  alloc_trunk_pack builds the plan
+// and runs every shape/size gate from the table alone (nothing reads); upload_trunk_pack
+// then reads and converts exactly what the plan admits, in the plan's order.
+struct PackTrunkItem {
+    const quant::C3Q4PackEntry* entry = nullptr;
+    std::string name;        // the pack's tensor name (the error messages' subject)
+    uint8_t* dev = nullptr;  // the destination slice on the card
+    uint64_t dev_bytes = 0;  // the converted byte count (the slice's size)
+    bool as_f32 = false;     // false: bf16_bytes_entry's road (BF16 device bytes)
+                             // true:  f32_vec_entry's road (FP32 device bytes)
 };
 
 // ---- the serving engine -------------------------------------------------------
@@ -2150,6 +2301,11 @@ public:
     // tensors upload in the engine's forms - BF16 as stored, FP32 as stored or rounded to
     // BF16, a Q4G32-stored trunk dequantized on the host at load (the card's trunk path
     // never changes).
+    //
+    // The load runs in two passes so the trunk's H2D overlaps the experts' host reads:
+    // alloc_trunk_pack gates and sizes every trunk tensor off the table alone, the engine
+    // (and with it the pinned expert store) comes up exactly as it always did, and
+    // load_tail_pack then uploads the trunk while the parallel reader pool fills the store.
     bool load_pack(const std::string& pack_path, double vram_experts_mb, std::string& err) {
         if (!pack_.open(pack_path, err)) {
             err = pack_path + ": " + err;
@@ -2163,11 +2319,11 @@ public:
         pack_mode_ = true;
         expert_dtype_ = gpu::C3GpuExpertDtype::Q4G32;
         if (!validate_experts(err)) return false;
-        if (!load_trunk(err)) return false;
+        if (!alloc_trunk_pack(err)) return false;
         int resident = 0;
         if (!compute_resident_slots(vram_experts_mb, resident, err)) return false;
         if (!init_engine(resident, err)) return false;
-        if (!fill_pinned_experts(err)) return false;
+        if (!load_tail_pack(err)) return false;
         loaded_ = true;
         return true;
     }
@@ -2701,7 +2857,10 @@ private:
     }
 
     bool load_trunk(std::string& err) {
-        if (pack_mode_) return load_trunk_pack(err);
+        if (pack_mode_) {  // not reachable from load() today; the pack road allocs then uploads
+            if (!alloc_trunk_pack(err)) return false;
+            return upload_trunk_pack(err);
+        }
         GpuUploader up;
         if (!up.init(kGpuStageBytes, stream_, err)) return false;
         const uint64_t dd = static_cast<uint64_t>(cfg_.hidden_size);
@@ -2827,43 +2986,15 @@ private:
         return true;
     }
 
-    // The upload tail the pack's trunk helpers share: one device allocation (tracked in
-    // trunk_.bytes) and one chunked pinned-stage copy on the serve stream - the same shape
-    // gpu_load_bf16_dev / gpu_load_f32_dev run over the checkpoint.
-    bool gpu_upload_dev(const std::string& name, const void* data, size_t bytes, GpuUploader& up,
-                        const void** dev_out, std::string& err) {
-        void* dev = trunk_.alloc(bytes, err, "'" + name + "'");
-        if (dev == nullptr) return false;
-        const cudaError_t rc = up.h2d(dev, data, bytes);
-        if (rc != cudaSuccess) {
-            err = "'" + name + "': the host-to-device copy failed: " + cudaGetErrorString(rc);
-            return false;
-        }
-        *dev_out = dev;
-        return true;
-    }
-
-    // One trunk tensor from the pack as the engine's BF16 device bytes (PackSource::bf16_bytes
-    // carries the dtype rules), and one as FP32 device bytes.
-    bool pack_bf16_dev(const std::string& name, std::initializer_list<uint64_t> dims,
-                       GpuUploader& up, const void** dev_out, std::string& err) {
-        std::vector<uint8_t> raw;
-        if (!pack_.bf16_bytes(name, dims, raw, err)) return false;
-        return gpu_upload_dev(name, raw.data(), raw.size(), up, dev_out, err);
-    }
-
-    bool pack_f32_dev(const std::string& name, std::initializer_list<uint64_t> dims,
-                      GpuUploader& up, const void** dev_out, std::string& err) {
-        std::vector<float> v;
-        if (!pack_.f32_vec(name, dims, v, err)) return false;
-        return gpu_upload_dev(name, v.data(), v.size() * sizeof(float), up, dev_out, err);
-    }
-
-    // The trunk from the pack: the same tensor list as the checkpoint path above, the pack's
-    // dtype rules (bf16_bytes / f32_vec), the same shapes and the same device layout.
-    bool load_trunk_pack(std::string& err) {
-        GpuUploader up;
-        if (!up.init(kGpuStageBytes, stream_, err)) return false;
+    // The pack trunk's pass 1 - gate and allocate, read nothing.  Every planned tensor's
+    // shape/dtype gates run against the table alone (pack_.bf16_plan / f32_plan: the same
+    // gates, the same one-line messages, and the converted byte count the read paths would
+    // produce), and every device buffer allocates here - so compute_resident_slots still
+    // measures the free VRAM with the whole trunk allocated, exactly as it always did.  The
+    // plan this pass builds is upload_trunk_pack's script, in exactly the tensor order the
+    // old interleaved road walked; the block_norms items point into the one buffer
+    // allocated below (the buffer itself is not a plan item).
+    bool alloc_trunk_pack(std::string& err) {
         const uint64_t dd = static_cast<uint64_t>(cfg_.hidden_size);
         const uint64_t vv = static_cast<uint64_t>(cfg_.vocab_size);
         const uint64_t qd = static_cast<uint64_t>(cfg_.attn_q_dim());
@@ -2874,35 +3005,50 @@ private:
         const uint64_t dc = static_cast<uint64_t>(cfg_.mamba_d_conv);
         const uint64_t nh = static_cast<uint64_t>(cfg_.mamba_n_heads);
         const uint64_t si = static_cast<uint64_t>(cfg_.shared_expert_intermediate);
-        const void* dev = nullptr;
+        trunk_plan_.clear();
 
-        if (!pack_bf16_dev("backbone.embeddings.weight", {vv, dd}, up, &dev, err)) return false;
+        // One planned matrix: gate + size off the table, allocate, record.  The pack entry
+        // is looked up again right after its plan succeeded (the same lookup, non-null).
+        auto plan_item = [&](const std::string& name, std::initializer_list<uint64_t> dims,
+                             bool as_f32, const void** dev_out) -> bool {
+            uint64_t bytes = 0;
+            const bool ok = as_f32 ? pack_.f32_plan(name, dims, bytes, err)
+                                   : pack_.bf16_plan(name, dims, bytes, err);
+            if (!ok) return false;
+            void* dev = trunk_.alloc(static_cast<size_t>(bytes), err, "'" + name + "'");
+            if (dev == nullptr) return false;
+            *dev_out = dev;
+            trunk_plan_.push_back(PackTrunkItem{pack_.find(name), name,
+                                                static_cast<uint8_t*>(dev), bytes, as_f32});
+            return true;
+        };
+
+        const void* dev = nullptr;
+        if (!plan_item("backbone.embeddings.weight", {vv, dd}, false, &dev)) return false;
         trunk_.trunk.embed = dev;
 
         // The 52 block pre-norms, one device buffer, one slice per block (block-major, what
-        // C3GpuTrunkDeviceWeights.block_norms documents).
+        // C3GpuTrunkDeviceWeights.block_norms documents).  The slices are plan items; the
+        // upload pass fills each slice directly, like every whole buffer's item.
         void* norms = trunk_.alloc(static_cast<size_t>(cfg_.num_blocks()) * static_cast<size_t>(dd) *
                                        sizeof(float),
                                    err, "the 52 block pre-norms");
         if (norms == nullptr) return false;
         for (int b = 0; b < cfg_.num_blocks(); ++b) {
-            std::vector<float> v;
-            if (!pack_.f32_vec(tensor_name(b, ".norm.weight"), {dd}, v, err)) return false;
-            const cudaError_t rc =
-                up.h2d(static_cast<uint8_t*>(norms) + static_cast<size_t>(b) * static_cast<size_t>(dd) *
-                                                            sizeof(float),
-                       v.data(), v.size() * sizeof(float));
-            if (rc != cudaSuccess) {
-                err = "'" + tensor_name(b, ".norm.weight") + "': the host-to-device copy failed: " +
-                      cudaGetErrorString(rc);
-                return false;
-            }
+            const std::string name = tensor_name(b, ".norm.weight");
+            uint64_t bytes = 0;
+            if (!pack_.f32_plan(name, {dd}, bytes, err)) return false;
+            trunk_plan_.push_back(PackTrunkItem{
+                pack_.find(name), name,
+                static_cast<uint8_t*>(norms) +
+                    static_cast<size_t>(b) * static_cast<size_t>(dd) * sizeof(float),
+                bytes, true});
         }
         trunk_.trunk.block_norms = norms;
 
-        if (!pack_f32_dev("backbone.norm_f.weight", {dd}, up, &dev, err)) return false;
+        if (!plan_item("backbone.norm_f.weight", {dd}, true, &dev)) return false;
         trunk_.trunk.final_norm = dev;
-        if (!pack_bf16_dev("lm_head.weight", {vv, dd}, up, &dev, err)) return false;
+        if (!plan_item("lm_head.weight", {vv, dd}, false, &dev)) return false;
         trunk_.trunk.lm_head = dev;
 
         trunk_.mamba.assign(static_cast<size_t>(cfg_.num_mamba), gpu::bridge::BridgeMambaBlock{});
@@ -2915,58 +3061,51 @@ private:
             switch (blk.kind) {
             case BlockKind::MAMBA2: {
                 gpu::bridge::BridgeMambaBlock& m = trunk_.mamba[static_cast<size_t>(blk.mamba_idx)];
-                if (!pack_bf16_dev(tensor_name(b, ".mixer.in_proj.weight"), {ipr, dd}, up,
-                                   &m.in_proj, err))
+                if (!plan_item(tensor_name(b, ".mixer.in_proj.weight"), {ipr, dd}, false,
+                               &m.in_proj))
                     return false;
-                if (!pack_f32_dev(tensor_name(b, ".mixer.conv1d.weight"), {cd, 1, dc}, up,
-                                  &m.conv_weight, err))
+                if (!plan_item(tensor_name(b, ".mixer.conv1d.weight"), {cd, 1, dc}, true,
+                               &m.conv_weight))
                     return false;
-                if (!pack_f32_dev(tensor_name(b, ".mixer.conv1d.bias"), {cd}, up, &m.conv_bias,
-                                  err))
+                if (!plan_item(tensor_name(b, ".mixer.conv1d.bias"), {cd}, true, &m.conv_bias))
                     return false;
-                if (!pack_f32_dev(tensor_name(b, ".mixer.A_log"), {nh}, up, &m.a_log, err))
+                if (!plan_item(tensor_name(b, ".mixer.A_log"), {nh}, true, &m.a_log)) return false;
+                if (!plan_item(tensor_name(b, ".mixer.dt_bias"), {nh}, true, &m.dt_bias))
                     return false;
-                if (!pack_f32_dev(tensor_name(b, ".mixer.dt_bias"), {nh}, up, &m.dt_bias, err))
+                if (!plan_item(tensor_name(b, ".mixer.D"), {nh}, true, &m.d_skip)) return false;
+                if (!plan_item(tensor_name(b, ".mixer.norm.weight"), {di}, true, &m.norm_weight))
                     return false;
-                if (!pack_f32_dev(tensor_name(b, ".mixer.D"), {nh}, up, &m.d_skip, err)) return false;
-                if (!pack_f32_dev(tensor_name(b, ".mixer.norm.weight"), {di}, up, &m.norm_weight,
-                                  err))
-                    return false;
-                if (!pack_bf16_dev(tensor_name(b, ".mixer.out_proj.weight"), {dd, di}, up,
-                                   &m.out_proj, err))
+                if (!plan_item(tensor_name(b, ".mixer.out_proj.weight"), {dd, di}, false,
+                               &m.out_proj))
                     return false;
                 break;
             }
             case BlockKind::ATTENTION: {
                 gpu::bridge::BridgeAttnBlock& a = trunk_.attn[static_cast<size_t>(blk.attn_idx)];
-                if (!pack_bf16_dev(tensor_name(b, ".mixer.q_proj.weight"), {qd, dd}, up, &a.wq,
-                                   err))
+                if (!plan_item(tensor_name(b, ".mixer.q_proj.weight"), {qd, dd}, false, &a.wq))
                     return false;
-                if (!pack_bf16_dev(tensor_name(b, ".mixer.k_proj.weight"), {kvd, dd}, up, &a.wk,
-                                   err))
+                if (!plan_item(tensor_name(b, ".mixer.k_proj.weight"), {kvd, dd}, false, &a.wk))
                     return false;
-                if (!pack_bf16_dev(tensor_name(b, ".mixer.v_proj.weight"), {kvd, dd}, up, &a.wv,
-                                   err))
+                if (!plan_item(tensor_name(b, ".mixer.v_proj.weight"), {kvd, dd}, false, &a.wv))
                     return false;
-                if (!pack_bf16_dev(tensor_name(b, ".mixer.o_proj.weight"), {dd, qd}, up, &a.wo,
-                                   err))
+                if (!plan_item(tensor_name(b, ".mixer.o_proj.weight"), {dd, qd}, false, &a.wo))
                     return false;
                 break;
             }
             case BlockKind::MOE: {
                 gpu::bridge::BridgeMoeBlock& e = trunk_.moe[static_cast<size_t>(blk.moe_idx)];
-                if (!pack_bf16_dev(tensor_name(b, ".mixer.gate.weight"),
-                                   {static_cast<uint64_t>(cfg_.n_experts), dd}, up, &e.gate, err))
+                if (!plan_item(tensor_name(b, ".mixer.gate.weight"),
+                               {static_cast<uint64_t>(cfg_.n_experts), dd}, false, &e.gate))
                     return false;
-                if (!pack_f32_dev(tensor_name(b, ".mixer.gate.e_score_correction_bias"),
-                                  {static_cast<uint64_t>(cfg_.n_experts)}, up,
-                                  &e.e_score_correction_bias, err))
+                if (!plan_item(tensor_name(b, ".mixer.gate.e_score_correction_bias"),
+                               {static_cast<uint64_t>(cfg_.n_experts)}, true,
+                               &e.e_score_correction_bias))
                     return false;
-                if (!pack_bf16_dev(tensor_name(b, ".mixer.shared_experts.up_proj.weight"), {si, dd},
-                                   up, &e.shared_up, err))
+                if (!plan_item(tensor_name(b, ".mixer.shared_experts.up_proj.weight"), {si, dd},
+                               false, &e.shared_up))
                     return false;
-                if (!pack_bf16_dev(tensor_name(b, ".mixer.shared_experts.down_proj.weight"),
-                                   {dd, si}, up, &e.shared_down, err))
+                if (!plan_item(tensor_name(b, ".mixer.shared_experts.down_proj.weight"),
+                               {dd, si}, false, &e.shared_down))
                     return false;
                 moe_block_of_idx_[static_cast<size_t>(blk.moe_idx)] = b;
                 break;
@@ -2977,6 +3116,164 @@ private:
         trunk_.trunk.mamba = trunk_.mamba.data();
         trunk_.trunk.attn = trunk_.attn.data();
         trunk_.trunk.moe = trunk_.moe.data();
+        return true;
+    }
+
+    // The pack trunk's pass 2 - the upload, in the plan's order: read + convert each
+    // planned tensor exactly as bf16_bytes / f32_vec always did (bf16_bytes_entry /
+    // f32_vec_entry; the plan's gates already ran), then the chunked pinned-stage copy
+    // into the pass-1 allocation - the same shape the old interleaved road ran, one
+    // cudaStreamSynchronize per 16 MiB chunk on the serve stream.
+    bool upload_trunk_pack(std::string& err) {
+        GpuUploader up;
+        if (!up.init(kGpuStageBytes, stream_, err)) return false;
+        for (const PackTrunkItem& it : trunk_plan_) {
+            if (it.as_f32) {
+                std::vector<float> v;
+                if (!pack_.f32_vec_entry(*it.entry, it.name, v, err)) return false;
+                if (v.size() * sizeof(float) != it.dev_bytes) {
+                    err = "'" + it.name + "': the upload reads " +
+                          std::to_string(v.size() * sizeof(float)) + " bytes, the plan alloc'd " +
+                          std::to_string(it.dev_bytes);
+                    return false;
+                }
+                const cudaError_t rc = up.h2d(it.dev, v.data(), it.dev_bytes);
+                if (rc != cudaSuccess) {
+                    err = "'" + it.name + "': the host-to-device copy failed: " +
+                          cudaGetErrorString(rc);
+                    return false;
+                }
+            } else {
+                std::vector<uint8_t> raw;
+                if (!pack_.bf16_bytes_entry(*it.entry, it.name, raw, err)) return false;
+                if (raw.size() != it.dev_bytes) {
+                    err = "'" + it.name + "': the upload reads " + std::to_string(raw.size()) +
+                          " bytes, the plan alloc'd " + std::to_string(it.dev_bytes);
+                    return false;
+                }
+                const cudaError_t rc = up.h2d(it.dev, raw.data(), raw.size());
+                if (rc != cudaSuccess) {
+                    err = "'" + it.name + "': the host-to-device copy failed: " +
+                          cudaGetErrorString(rc);
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    // The pinned expert store's fill as read segments: per gid (MoE block-major, the gid
+    // order the store's layout documents) the up matrix's packed rows then the down's,
+    // each straight from its table entry's file offset - byte for byte the bytes
+    // fill_pinned_experts_pack reads, as (file offset -> destination) pairs.  Every entry's
+    // byte count is cross-checked against the store's geometry before any thread starts
+    // (the read_into gate, table-only).  false with the usual one-line reasons.
+    bool expert_segments(std::vector<loader::C3ReadSegment>& segs, std::string& err) {
+        const uint64_t expert_bytes =
+            gpu::c3_gpu_routed_expert_bytes_q4g32(cfg_.hidden_size, cfg_.moe_intermediate);
+        const uint64_t up_bytes =
+            quant::c3_q4g32_expert_up_bytes(cfg_.hidden_size, cfg_.moe_intermediate);
+        if (gpu::bridge::c3_gpu_bridge_expert_bytes(eng_) != static_cast<size_t>(expert_bytes)) {
+            err = "the pinned expert store: one expert is " +
+                  std::to_string(gpu::bridge::c3_gpu_bridge_expert_bytes(eng_)) +
+                  " bytes, not the " + std::to_string(expert_bytes) +
+                  " the pack's Q4G32 shape says";
+            return false;
+        }
+        segs.reserve(static_cast<size_t>(cfg_.num_moe) * static_cast<size_t>(cfg_.n_experts) * 2);
+        for (int m = 0; m < cfg_.num_moe; ++m) {
+            const int b = moe_block_of_idx_[static_cast<size_t>(m)];
+            for (int e = 0; e < cfg_.n_experts; ++e) {
+                const int gid = gpu::c3_gpu_expert_gid(m, e, cfg_.n_experts);
+                uint8_t* dst = gpu::bridge::c3_gpu_bridge_pinned_expert_bytes(eng_, gid);
+                if (dst == nullptr) {
+                    err = "the pinned expert store: gid " + std::to_string(gid) +
+                          " is out of range";
+                    return false;
+                }
+                const std::string ex = tensor_name(b, ".mixer.experts.") + std::to_string(e);
+                const quant::C3Q4PackEntry* up = pack_.find(ex + ".up_proj.weight");
+                if (up == nullptr) {
+                    err = "'" + ex + ".up_proj.weight': no tensor in the pack";
+                    return false;
+                }
+                if (up->data_bytes != up_bytes) {
+                    err = "'" + ex + ".up_proj.weight': the pack holds " +
+                          std::to_string(up->data_bytes) + " bytes, the slot wants " +
+                          std::to_string(up_bytes);
+                    return false;
+                }
+                const quant::C3Q4PackEntry* down = pack_.find(ex + ".down_proj.weight");
+                if (down == nullptr) {
+                    err = "'" + ex + ".down_proj.weight': no tensor in the pack";
+                    return false;
+                }
+                if (down->data_bytes != expert_bytes - up_bytes) {
+                    err = "'" + ex + ".down_proj.weight': the pack holds " +
+                          std::to_string(down->data_bytes) + " bytes, the slot wants " +
+                          std::to_string(expert_bytes - up_bytes);
+                    return false;
+                }
+                segs.push_back({up->data_offset, dst, up_bytes});
+                segs.push_back({down->data_offset, dst + up_bytes, expert_bytes - up_bytes});
+            }
+        }
+        return true;
+    }
+
+    // The load tail, overlapped: the pack's expert bytes (~15.4 GiB) fill the pinned store
+    // through the parallel chunked pread reader on a helper thread (read_segments spawns
+    // and joins its own workers inside) while THIS thread uploads the trunk plan (the
+    // GpuUploader's pinned stage, the same chunked copies as always).  The two roads share
+    // the pack's one fd harmlessly (pread takes an explicit offset) and touch disjoint
+    // memory: the store is plain host RAM nothing reads until the first decode, the trunk
+    // rides stream_.  The helper joins, the stream syncs, and the first error of either
+    // side fails the load with its own one-line reason.  Where the parallel road does not
+    // exist (Windows), the old sequential order runs: the upload, then the fill.
+    bool load_tail_pack(std::string& err) {
+        const auto t0 = std::chrono::steady_clock::now();
+        std::vector<loader::C3ReadSegment> segs;
+        if (!expert_segments(segs, err)) return false;
+        uint64_t fill_bytes = 0;
+        for (const loader::C3ReadSegment& s : segs) fill_bytes += s.bytes;
+#if !defined(_WIN32)
+        if (!segs.empty()) {
+            std::string fill_err;
+            std::thread filler([&]() {
+                std::string e;
+                pack_.read_segments(segs, e);
+                fill_err = std::move(e);
+            });
+            const bool up_ok = upload_trunk_pack(err);  // this thread's road, overlapped
+            filler.join();
+            if (!up_ok) return false;
+            if (!fill_err.empty()) {
+                err = fill_err;
+                return false;
+            }
+            const unsigned hw = std::thread::hardware_concurrency();
+            const unsigned width = std::min(hw == 0 ? 1u : hw, 8u);
+            const double secs =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            char buf[192];
+            std::snprintf(buf, sizeof buf,
+                          "gpu: pack fill: %.2f GiB of experts in %.1fs (%u readers), "
+                          "the trunk upload overlapped",
+                          static_cast<double>(fill_bytes) / (1024.0 * 1024.0 * 1024.0), secs,
+                          width);
+            log_line(buf);
+            const cudaError_t rc = cudaStreamSynchronize(stream_);
+            if (rc != cudaSuccess) {
+                err = std::string("the trunk upload's stream sync failed: ") +
+                      cudaGetErrorString(cudaGetLastError());
+                return false;
+            }
+            return true;
+        }
+#endif
+        (void)fill_bytes;
+        if (!upload_trunk_pack(err)) return false;
+        if (!fill_pinned_experts_pack(err)) return false;
         return true;
     }
 
@@ -3438,6 +3735,7 @@ private:
     gpu::bridge::C3GpuBridge eng_ = nullptr;  // owns the engine's pools and pinned store
     GpuTrunk trunk_;                          // owns the trunk's device buffers and the mirrors
     std::vector<int> moe_block_of_idx_;       // moe_idx -> block number (the HF names need it)
+    std::vector<PackTrunkItem> trunk_plan_;   // the pack trunk's alloc/upload split (load_pack)
 
     gpu::C3GpuExpertDtype expert_dtype_ = gpu::C3GpuExpertDtype::BF16;  // BF16 or the pack's Q4G32
     bool pack_mode_ = false;

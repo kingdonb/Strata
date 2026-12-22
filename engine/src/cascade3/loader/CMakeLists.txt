@@ -24,5 +24,21 @@ target_include_directories(c3_safetensors_test PRIVATE ${CMAKE_CURRENT_SOURCE_DI
 target_compile_options(c3_safetensors_test PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
     $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+
+# The pack's parallel chunked pread reader (c3_parallel_read.hpp): the splitter's invariants,
+# parallel-vs-sequential byte-identity over a permuted segment layout on a synthetic ~96 MiB
+# file, thread-count edges, the EOF / bad-fd failure reports, and a 10x back-to-back stress.
+# The reader is POSIX-only (Windows keeps its sequential ifstream road), so on Windows the test
+# binary builds to a skip stub.  The TIMEOUT keeps a regression from hanging the suite.
+find_package(Threads REQUIRED)
+add_executable(c3_parallel_read_test c3_parallel_read_test.cpp)
+target_include_directories(c3_parallel_read_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(c3_parallel_read_test PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
+    $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+target_link_libraries(c3_parallel_read_test PRIVATE Threads::Threads)
+
 enable_testing()
 add_test(NAME c3_safetensors_test COMMAND c3_safetensors_test)
+add_test(NAME c3_parallel_read_test COMMAND c3_parallel_read_test)
+set_tests_properties(c3_parallel_read_test PROPERTIES TIMEOUT 120)
