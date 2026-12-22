@@ -474,6 +474,16 @@ bool C3MetalEngine::init(C3MetalContext& ctx, const C3MetalKernels& kernels, con
         {&part_idx_, parts * sizeof(uint32_t)},
         {&out_idx_, sizeof(uint32_t)},
     };
+    if (opts.attn_segment > 0) {
+        const size_t segs = (static_cast<size_t>(opts.kv_capacity) + static_cast<size_t>(opts.attn_segment) - 1) /
+                            static_cast<size_t>(opts.attn_segment);
+        attn_pacc_ = ctx.alloc(static_cast<size_t>(AD::kNHeads) * segs * 128 * f);
+        attn_pml_ = ctx.alloc(static_cast<size_t>(AD::kNHeads) * segs * 2 * f);
+        if (!attn_pacc_ || !attn_pml_) {
+            err = "no Metal buffer for the segmented attention's partials";
+            return false;
+        }
+    }
     for (const Want& w : wants) {
         *w.b = ctx.alloc(w.bytes);
         if (!*w.b) {
@@ -660,8 +670,16 @@ bool C3MetalEngine::decode_step(int slot, int token, bool need_logits, int* argm
             seg.push_back(gemv(ab.wk, xn_, kq_, false));
             seg.push_back(gemv(ab.wv, xn_, vq_, false));
             seg.push_back(c3_metal_attn_kv_append(*k_, kq_, vq_, kv_, pl, pos, AD::kNKVHeads));
-            seg.push_back(c3_metal_attn_decode(*k_, q_, kv_, heads_, pl, pos + 1, AD::kNHeads, AD::kQPerKV,
-                                               c3_attn_softmax_scale()));
+            if (opts_.attn_segment > 0 && pos + 1 > opts_.attn_segment) {
+                C3MetalDispatch sd[2];
+                c3_metal_attn_decode_segmented(*k_, q_, kv_, heads_, attn_pacc_, attn_pml_, pl, pos + 1, opts_.attn_segment,
+                                               AD::kNHeads, AD::kQPerKV, c3_attn_softmax_scale(), sd);
+                seg.push_back(sd[0]);
+                seg.push_back(sd[1]);
+            } else {
+                seg.push_back(c3_metal_attn_decode(*k_, q_, kv_, heads_, pl, pos + 1, AD::kNHeads, AD::kQPerKV,
+                                                   c3_attn_softmax_scale()));
+            }
             seg.push_back(gemv(ab.wo, heads_, delta_, false));
         } else {
             const C3MetalMoeBlock& eb = m_->moe[static_cast<size_t>(b.moe_idx)];

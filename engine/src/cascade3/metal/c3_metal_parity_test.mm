@@ -691,6 +691,24 @@ void attn_case(Fx& fx, Rng& rng, C3KVDType dtype, int n, float q_amp, const char
     const std::string tag = std::string(dtype == C3KVDType::F32 ? " F32" : " BF16") + " kv_len=" + std::to_string(n) + extra;
     gate_exact("attn_kv_append cache bytes" + tag, std::memcmp(b_kv.ptr, cache.data.data(), cache.data.size()) == 0);
     gate_cos("attn_decode" + tag, b_out.as<float>(), ref.data(), A::kQDim);
+    // The segmented form over the same cache: segments of 64 and of 100 cached tokens (a
+    // ragged last one), against the same reference and against the one-pass kernel.
+    for (const int seg : {64, 100}) {
+        if (n <= seg) continue;
+        const size_t n_segs = (static_cast<size_t>(n) + static_cast<size_t>(seg) - 1) / static_cast<size_t>(seg);
+        mt::C3MetalBuffer b_pacc = fx.floats(static_cast<size_t>(A::kNHeads) * n_segs * 128),
+                          b_pml = fx.floats(static_cast<size_t>(A::kNHeads) * n_segs * 2), b_o2 = fx.floats(A::kQDim);
+        mt::C3MetalDispatch sd[2];
+        mt::c3_metal_attn_decode_segmented(fx.k, b_q, b_kv, b_o2, b_pacc, b_pml, pl, n, seg, A::kNHeads, A::kQPerKV,
+                                           c3_attn_softmax_scale(), sd);
+        fx.run(sd, 2);
+        gate_cos("attn_decode in segments of " + std::to_string(seg) + tag, b_o2.as<float>(), ref.data(), A::kQDim);
+        gate_abs("attn_decode in segments of " + std::to_string(seg) + " vs one pass" + tag, b_o2.as<float>(),
+                 b_out.as<float>(), A::kQDim);
+        fx.ctx.release(b_pacc);
+        fx.ctx.release(b_pml);
+        fx.ctx.release(b_o2);
+    }
     fx.ctx.release(b_kv);
     fx.ctx.release(b_k);
     fx.ctx.release(b_v);
@@ -878,7 +896,7 @@ int main() {
         std::printf("[c3-metal] FAIL  pipelines: %s\n", err.c_str());
         return 1;
     }
-    std::printf("[c3-metal] kernels: %s; safe math; 13 pipelines built; simdgroup %d threads, up to %d threads "
+    std::printf("[c3-metal] kernels: %s; safe math; every pipeline built; simdgroup %d threads, up to %d threads "
                 "per threadgroup\n",
                 fx.ctx.library_origin().c_str(), fx.k.rmsnorm.simd_width, fx.k.rmsnorm.max_threads);
 

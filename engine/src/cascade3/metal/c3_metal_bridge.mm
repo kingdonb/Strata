@@ -328,6 +328,8 @@ bool c3_metal_load_kernels(C3MetalContext& ctx, C3MetalKernels& k, std::string& 
         {"c3_mamba2_gated_norm", &k.mamba2_gated_norm, 256},
         {"c3_attn_decode", &k.attn_decode, 32},
         {"c3_attn_decode_chunk", &k.attn_decode_chunk, 32},
+        {"c3_attn_decode_seg", &k.attn_decode_seg, 32},
+        {"c3_attn_decode_merge", &k.attn_decode_merge, 32},
         {"c3_attn_kv_append", &k.attn_kv_append, 32},
         {"c3_moe_combine", &k.moe_combine, 32},
         {"c3_argmax_stage1", &k.argmax_stage1, 32},

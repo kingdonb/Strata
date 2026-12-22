@@ -177,6 +177,13 @@ struct C3MetalEngineOptions {
     uint32_t kv_dtype = kC3MetalKvBF16;    // kC3MetalKvBF16 (the plan's rate) or kC3MetalKvF32
     bool prefetch = true;                  // madvise(WILLNEED) the routed experts at the routing turn
     bool count_cold = false;               // mincore the routed experts before use (the perf counters)
+    // A decode step whose attention reads more cached tokens than this runs it in segments
+    // of this many (c3_attn_decode_seg / _merge; 0: always one pass).  Measured on the real
+    // pack at a 5,767-token context (Apple M2, 72 decode tokens): GPU time a token 164 ms one
+    // pass, 133 ms in segments of 256, 134 ms in segments of 64.  The chunked prefill keeps
+    // the one-pass sum per token, so past this many tokens a decode step and a prefill of
+    // the same token agree within rounding (about 1e-6 on the attention's output), not bitwise.
+    int attn_segment = 256;
     bool profile = false;                  // prefill_chunk ends a command buffer per phase and times it (C3MetalPerf::phase_seconds)
     // The most tokens prefill_chunk takes in one pass (0: no chunked prefill).  Large on
     // purpose: a big chunk reads nearly every routed expert once whatever its size, so the
@@ -275,6 +282,7 @@ private:
     C3MetalBuffer kv_;          // c3_attn_kv_plane_base's layout, kv_dtype elements
     // scratch (one token at a time)
     C3MetalBuffer h_, xn_, delta_, ip_, conv_out_, dt_, decay_, y_, q_, kq_, vq_, heads_;
+    C3MetalBuffer attn_pacc_, attn_pml_;  // the segmented attention's partials
     C3MetalBuffer scores_, smid_, sout_, mid_, routed_, wbuf_, logits_, part_val_, part_idx_, out_idx_;
     // the chunked prefill's rows, one per token of a chunk (c_ident_: the pairs (t, t); c_pairs_:
     // one MoE block's (x row, y row) lists, rewritten at every routing turn)

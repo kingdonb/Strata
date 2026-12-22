@@ -527,6 +527,91 @@ kernel void c3_attn_decode_chunk(device const float* q [[buffer(0)]],
     c3_attn_one(q + tg.y * c.row_floats, kv, out + tg.y * c.row_floats, p, tg.x, p.n_cached + tg.y, uint(lane));
 }
 
+struct C3AttnSegParams {
+    uint seg;     // cached tokens per segment
+    uint n_segs;  // ceil(n_cached / seg)
+    uint pad0;
+    uint pad1;
+};
+
+// The decode attention over a long context, in two steps.  c3_attn_decode walks the whole
+// cache on one simdgroup per Q head - 32 simdgroups busy, the time growing with the context.
+// Here the grid is (Q heads, segments): a simdgroup runs the same online softmax over its
+// own `seg` cached tokens and leaves the segment's running maximum m, sum l and V
+// accumulator (both relative to m); c3_attn_decode_merge then folds the segments in order
+// with the online softmax's own rescaling step.  The same mathematics in another summation
+// order: equal to c3_attn_decode within rounding, not bit for bit.
+kernel void c3_attn_decode_seg(device const float* q [[buffer(0)]],
+                               device const uint* kv [[buffer(1)]],
+                               device float* pacc [[buffer(2)]],
+                               device float* pml [[buffer(3)]],
+                               constant C3AttnParams& p [[buffer(4)]],
+                               constant C3AttnSegParams& c [[buffer(5)]],
+                               uint3 tg [[threadgroup_position_in_grid]],
+                               ushort lane [[thread_index_in_simdgroup]]) {
+    const uint head = tg.x;
+    const uint t0 = tg.y * c.seg;
+    const uint t1 = min(t0 + c.seg, p.n_cached);
+    const uint kvh = head / p.q_per_kv;
+    const uint kb = p.k_base + kvh * p.kv_stride + uint(lane) * 4u;
+    const uint vb = p.v_base + kvh * p.kv_stride + uint(lane) * 4u;
+    device const float* qp = q + head * 128u + uint(lane) * 4u;
+    const float4 q4 = float4(qp[0], qp[1], qp[2], qp[3]);
+    float m = 0.0f;
+    float l = 0.0f;
+    float4 acc = float4(0.0f);
+    for (uint t = t0; t < t1; ++t) {
+        const float s = simd_sum(dot(q4, c3_kv_load4(kv, kb + t * 128u, p.dtype))) * p.scale;
+        const float m_new = (t == t0 || s > m) ? s : m;
+        const float corr = t == t0 ? 0.0f : exp(m - m_new);
+        const float pr = exp(s - m_new);
+        l = l * corr + pr;
+        acc = acc * corr + pr * c3_kv_load4(kv, vb + t * 128u, p.dtype);
+        m = m_new;
+    }
+    const uint part = head * c.n_segs + tg.y;
+    device float* ap = pacc + part * 128u + uint(lane) * 4u;
+    ap[0] = acc.x;
+    ap[1] = acc.y;
+    ap[2] = acc.z;
+    ap[3] = acc.w;
+    if (lane == 0) {
+        pml[part * 2u] = m;
+        pml[part * 2u + 1u] = l;
+    }
+}
+
+kernel void c3_attn_decode_merge(device const float* pacc [[buffer(0)]],
+                                 device const float* pml [[buffer(1)]],
+                                 device float* out [[buffer(2)]],
+                                 constant C3AttnSegParams& c [[buffer(3)]],
+                                 uint3 tg [[threadgroup_position_in_grid]],
+                                 ushort lane [[thread_index_in_simdgroup]]) {
+    const uint head = tg.x;
+    const uint base = head * c.n_segs;
+    device const float* ap = pacc + base * 128u + uint(lane) * 4u;
+    float m = pml[base * 2u];
+    float l = pml[base * 2u + 1u];
+    float4 acc = float4(ap[0], ap[1], ap[2], ap[3]);
+    for (uint sg = 1; sg < c.n_segs; ++sg) {
+        ap += 128;
+        const float ms = pml[(base + sg) * 2u];
+        const float ls = pml[(base + sg) * 2u + 1u];
+        const float m_new = max(m, ms);
+        const float c0 = exp(m - m_new);
+        const float c1 = exp(ms - m_new);
+        l = l * c0 + ls * c1;
+        acc = acc * c0 + float4(ap[0], ap[1], ap[2], ap[3]) * c1;
+        m = m_new;
+    }
+    const float4 o = acc * (1.0f / l);
+    device float* op = out + head * 128u + uint(lane) * 4u;
+    op[0] = o.x;
+    op[1] = o.y;
+    op[2] = o.z;
+    op[3] = o.w;
+}
+
 struct C3KvAppendParams {
     uint k_base;
     uint v_base;
