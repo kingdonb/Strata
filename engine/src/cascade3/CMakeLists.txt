@@ -146,6 +146,17 @@ endif()
 add_executable(c3_e2e_test c3_e2e_test.cpp)
 target_include_directories(c3_e2e_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
+# The logits dump's test (c3_logits_dump.hpp, the pack-quality harness's format): the SHA-256
+# against the standard vectors, the FP32 -> FP16 conversion against numpy's float16 (the tie
+# cases included), and the writer + reader over the e2e's synthetic model - the header's fields,
+# the rows decoding back to the live logits, a byte-identical rerun, and the truncated / bad
+# magic / non-finite refusals.  CPU only.  The TIMEOUT keeps a regression from hanging the suite.
+add_executable(c3_logits_dump_test c3_logits_dump_test.cpp)
+target_include_directories(c3_logits_dump_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(c3_logits_dump_test PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
+    $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+
 # The prompt-prefix checkpoint test: the hit/miss decision logic, the Mamba-2 snapshot/restore
 # equivalence (continuing from a saved layer snapshot == a full fresh run, bitwise), and the
 # attention position-boundary equivalence (the stale KV a previous generation left behind is
@@ -219,6 +230,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR OR STRATA_BUILD_TESTS)
   add_test(NAME c3_parallel_read_test COMMAND c3_parallel_read_test)
   set_tests_properties(c3_parallel_read_test PROPERTIES TIMEOUT 120)
   add_test(NAME c3_e2e_test COMMAND c3_e2e_test)
+  add_test(NAME c3_logits_dump_test COMMAND c3_logits_dump_test)
+  set_tests_properties(c3_logits_dump_test PROPERTIES TIMEOUT 300)
   add_test(NAME c3_prefix_cache_test COMMAND c3_prefix_cache_test)
   add_test(NAME c3_host_snap_cache_test COMMAND c3_host_snap_cache_test)
   set_tests_properties(c3_cpu_moe_pool_test PROPERTIES TIMEOUT 300)
