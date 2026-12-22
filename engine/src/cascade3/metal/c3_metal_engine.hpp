@@ -175,6 +175,13 @@ struct C3MetalEngineOptions {
     uint32_t kv_dtype = kC3MetalKvBF16;    // kC3MetalKvBF16 (the plan's rate) or kC3MetalKvF32
     bool prefetch = true;                  // madvise(WILLNEED) the routed experts at the routing turn
     bool count_cold = false;               // mincore the routed experts before use (the perf counters)
+    bool profile = false;                  // prefill_chunk ends a command buffer per phase and times it (C3MetalPerf::phase_seconds)
+    // The most tokens prefill_chunk takes in one pass (0: no chunked prefill).  Large on
+    // purpose: a big chunk reads nearly every routed expert once whatever its size, so the
+    // pack's 15.5 GiB of experts are paid per chunk, not per token (measured on the real
+    // pack: 64-token chunks 4.8 tok/s, 256 12.6, 1024 24.5 before the read-ahead and the
+    // tiled GEMMs, 58.7 after).  The chunk's rows take about 300 MB at 1024.
+    int prefill_chunk = 1024;
 };
 
 struct C3MetalPerf {
@@ -184,6 +191,9 @@ struct C3MetalPerf {
     uint64_t expert_cold = 0;   // of those, not fully resident before use (count_cold only)
     double gpu_seconds = 0.0;   // the command buffers' GPUEndTime - GPUStartTime, summed
     double wall_seconds = 0.0;  // decode_step, wall
+    // With C3MetalEngineOptions::profile, the chunked prefill's GPU seconds by phase.
+    enum Phase { kNorm, kMambaProj, kMambaToken, kAttnProj, kAttnToken, kMoeGate, kMoeShared, kMoeExperts, kMoeCombine, kPhases };
+    double phase_seconds[kPhases] = {};
 };
 
 class C3MetalEngine {
@@ -206,6 +216,16 @@ public:
     // are skipped (a prefill token whose logits nobody reads).
     bool decode_step(int slot, int token, bool need_logits, int* argmax_out, std::string& err);
     const float* logits() const { return logits_.as<float>(); }
+
+    // The chunked prefill: n tokens (1 <= n <= prefill_chunk_capacity()) through the trunk in
+    // one pass per matrix - every projection reads its weights once for the chunk
+    // (c3_dense_gemm / c3_q4g32_gemm), a routed expert once for all the chunk's tokens that
+    // picked it - while the per-token kernels (the norms, the Mamba-2 recurrence, the KV
+    // append and the attention) run in token order.  No logits: the slot's states and KV
+    // advance exactly as n decode_step(need_logits = false) calls would, bit for bit (the
+    // GEMMs repeat the GEMVs' sums term for term; the engine test holds it to that).
+    int prefill_chunk_capacity() const { return opts_.prefill_chunk; }
+    bool prefill_chunk(int slot, const int* tokens, int n, std::string& err);
 
     // The slot's whole Mamba-2 state, host side: n_mamba x 18432 conv floats and n_mamba x
     // 524288 SSM floats (unified memory - a plain copy, no device round trip).
@@ -230,6 +250,9 @@ public:
 
 private:
     C3MetalDispatch gemv(const C3MetalMatrix& m, const C3MetalArg& x, const C3MetalArg& y, bool squ_relu) const;
+    C3MetalDispatch gemm(const C3MetalMatrix& m, const C3MetalArg& x, const C3MetalArg& y, const C3MetalArg& idx,
+                         int n, int x_stride, int y_stride, bool squ_relu) const;
+    void embed_row(int token, float* h) const;
     bool flush(std::vector<C3MetalDispatch>& seg, std::string& err);
     void embed_row(int token);
 
@@ -251,6 +274,12 @@ private:
     // scratch (one token at a time)
     C3MetalBuffer h_, xn_, delta_, ip_, conv_out_, dt_, decay_, y_, q_, kq_, vq_, heads_;
     C3MetalBuffer scores_, smid_, sout_, mid_, routed_, wbuf_, logits_, part_val_, part_idx_, out_idx_;
+    // the chunked prefill's rows, one per token of a chunk (c_ident_: the pairs (t, t); c_pairs_:
+    // one MoE block's (x row, y row) lists, rewritten at every routing turn)
+    C3MetalBuffer c_h_, c_xn_, c_delta_, c_ip_, c_y_, c_q_, c_kq_, c_vq_, c_heads_;
+    C3MetalBuffer c_scores_, c_smid_, c_sout_, c_mid_, c_routed_, c_w_, c_ident_, c_pairs_;
+    std::vector<int> c_ids_;
+    std::vector<std::vector<uint32_t>> c_by_expert_;
     std::vector<int> ids_;
     std::vector<float> ws_;
     std::vector<char> mincore_;
@@ -270,6 +299,10 @@ int c3_metal_route_from_dots(const float* dots, const float* bias, int n_experts
 // copied host side) or resets the slot, prefills the rest and samples; every later call
 // feeds the last generated token.  Greedy takes the kernels' argmax; temperature > 0 runs
 // the shared host sampler over the logits where they lie.
+// A prefill saves a checkpoint every this many prompt tokens (the last few the ring holds),
+// besides the one at the prompt's end.
+inline constexpr size_t kC3MetalCheckpointGrid = 1024;
+
 class C3MetalServe {
 public:
     C3MetalServe(C3MetalEngine& engine, const C3Config& cfg);

@@ -527,6 +527,46 @@ void parity_run(Gpu& g, const std::string& path, const Synth& sy, uint32_t kv_dt
     report(std::memcmp(eng.logits(), first[4].data(), Vz * sizeof(float)) == 0, tag + " prefill without logits, then token 4",
            "gate: bitwise equal to the first run");
 
+    // F. the chunked prefill against the token-by-token one: the same states, KV planes and
+    // next logits, bit for bit.  40 tokens cross the GEMM's 16-token groups (16 + 16 + 8);
+    // the second pass splits them 1 + 23 + 16 so a chunk starts on a non-empty cache.
+    {
+        Rng rng(0xC40C0u);
+        std::vector<int> seq(41);
+        for (int& v : seq) v = tok(rng, V);
+        eng.reset_slot(0);
+        for (int t = 0; t < 40; ++t) die_if(!eng.decode_step(0, seq[static_cast<size_t>(t)], false, nullptr, err), err);
+        std::vector<float> conv_a(eng.conv_floats_per_slot()), ssm_a(eng.ssm_floats_per_slot()), conv_b(conv_a.size()),
+            ssm_b(ssm_a.size());
+        eng.save_slot_states(0, conv_a.data(), ssm_a.data());
+        die_if(!eng.decode_step(0, seq[40], true, nullptr, err), err);
+        const std::vector<float> want(eng.logits(), eng.logits() + V);
+        const int splits[2][3] = {{40, 0, 0}, {1, 23, 16}};
+        for (const auto& sp : splits) {
+            eng.reset_slot(0);
+            int at_tok = 0;
+            for (const int n : sp) {
+                if (n == 0) continue;
+                die_if(!eng.prefill_chunk(0, seq.data() + at_tok, n, err), "prefill_chunk: " + err);
+                at_tok += n;
+            }
+            eng.save_slot_states(0, conv_b.data(), ssm_b.data());
+            const bool states = eng.kv_pos(0) == 40 && conv_a == conv_b && ssm_a == ssm_b;
+            die_if(!eng.decode_step(0, seq[40], true, nullptr, err), err);
+            const bool logits = std::memcmp(eng.logits(), want.data(), Vz * sizeof(float)) == 0;
+            report(states && logits,
+                   tag + " chunked prefill of 40 tokens as " + std::to_string(sp[0]) + "+" + std::to_string(sp[1]) + "+" +
+                       std::to_string(sp[2]),
+                   std::string("gate: Mamba-2 states ") + (states ? "bitwise equal" : "DIFFER") + ", next logits " +
+                       (logits ? "bitwise equal" : "DIFFER") + " to token-by-token");
+        }
+        report(!eng.prefill_chunk(0, seq.data(), eng.prefill_chunk_capacity() + 1, err) && err == "chunk_out_of_range",
+               tag + " a chunk past the capacity refused", err);
+        eng.set_kv_pos(0, opts.kv_capacity - 3);
+        report(!eng.prefill_chunk(0, seq.data(), 4, err) && err == "context_full", tag + " a chunk past the context refused", err);
+        eng.reset_slot(0);
+    }
+
     // Guards.
     report(!eng.decode_step(0, V, true, nullptr, err) && err == "token_out_of_range", tag + " token past the vocabulary refused", err);
     report(!eng.decode_step(2, 0, true, nullptr, err) && err == "slot_out_of_range", tag + " slot past the pool refused", err);

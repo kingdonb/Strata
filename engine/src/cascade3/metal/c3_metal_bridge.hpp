@@ -145,11 +145,14 @@ struct C3MetalKernels {
     C3MetalKernel rmsnorm_add;
     C3MetalKernel q4g32_gemv;
     C3MetalKernel dense_gemv;
+    C3MetalKernel dense_gemm;
+    C3MetalKernel q4g32_gemm;
     C3MetalKernel mamba2_conv1d_decode;
     C3MetalKernel mamba2_dt_decay;
     C3MetalKernel mamba2_ssm_decode;
     C3MetalKernel mamba2_gated_norm;
     C3MetalKernel attn_decode;
+    C3MetalKernel attn_decode_chunk;
     C3MetalKernel attn_kv_append;
     C3MetalKernel moe_combine;
     C3MetalKernel argmax_stage1;
@@ -175,6 +178,20 @@ struct C3MetalGemvParams {
     uint32_t flags;
     uint32_t pad;
 };
+struct C3MetalGemmParams {
+    uint32_t rows;
+    uint32_t cols;
+    uint32_t dtype;
+    uint32_t flags;
+    uint32_t n;
+    uint32_t x_stride;
+    uint32_t y_stride;
+    uint32_t pad;
+};
+inline constexpr uint32_t kC3MetalGemmRows = 4;         // C3_GEMM_R: the rows of one simdgroup's tile
+inline constexpr uint32_t kC3MetalGemmTokens = 4;       // C3_GEMM_B: its (x row, y row) pairs, dense
+inline constexpr uint32_t kC3MetalQ4GemmTokens = 8;     // C3_QGEMM_B: the same, Q4G32
+
 struct C3MetalDenseParams {
     uint32_t rows;
     uint32_t cols;
@@ -296,6 +313,37 @@ inline C3MetalDispatch c3_metal_dense_gemv(const C3MetalKernels& k, C3MetalArg w
     return d;
 }
 
+// The chunked GEMMs: y[iy_j] = W x[ix_j] for j < n, rows x_stride / y_stride floats apart;
+// idx is a buffer of n uint32 pairs (ix_j, iy_j).  Per pair the result is the GEMV's, bitwise.
+// x binds at a 16-byte-aligned offset and x_stride is a multiple of 4 (the dense kernel reads it as float4s).
+inline C3MetalDispatch c3_metal_dense_gemm(const C3MetalKernels& k, C3MetalArg w, C3MetalArg x, C3MetalArg y,
+                                           C3MetalArg idx, int n, int rows, int cols, uint32_t dtype,
+                                           int x_stride, int y_stride, bool squ_relu) {
+    C3MetalDispatch d;
+    d.kernel = &k.dense_gemm;
+    const C3MetalGemmParams p{static_cast<uint32_t>(rows), static_cast<uint32_t>(cols), dtype,
+                              squ_relu ? kC3MetalGemvSquRelu : 0u, static_cast<uint32_t>(n),
+                              static_cast<uint32_t>(x_stride), static_cast<uint32_t>(y_stride), 0};
+    d.arg(w).arg(x).arg(y).arg(idx).arg(C3MetalArg::V(p));
+    d.grid[0] = c3_metal_ceil_div(static_cast<uint32_t>(rows), kC3MetalGemmRows);
+    d.grid[1] = c3_metal_ceil_div(static_cast<uint32_t>(n), kC3MetalGemmTokens);
+    return d;
+}
+
+inline C3MetalDispatch c3_metal_q4g32_gemm(const C3MetalKernels& k, C3MetalArg packed, C3MetalArg x, C3MetalArg y,
+                                           C3MetalArg idx, int n, int rows, int cols, int x_stride, int y_stride,
+                                           bool squ_relu) {
+    C3MetalDispatch d;
+    d.kernel = &k.q4g32_gemm;
+    const C3MetalGemmParams p{static_cast<uint32_t>(rows), static_cast<uint32_t>(cols), 0u,
+                              squ_relu ? kC3MetalGemvSquRelu : 0u, static_cast<uint32_t>(n),
+                              static_cast<uint32_t>(x_stride), static_cast<uint32_t>(y_stride), 0};
+    d.arg(packed).arg(x).arg(y).arg(idx).arg(C3MetalArg::V(p));
+    d.grid[0] = c3_metal_ceil_div(static_cast<uint32_t>(rows), kC3MetalGemmRows);
+    d.grid[1] = c3_metal_ceil_div(static_cast<uint32_t>(n), kC3MetalQ4GemmTokens);
+    return d;
+}
+
 // conv_w [n x 4], conv_b [n], state [n x 3] (updated in place), x_new [n] -> out [n].
 inline C3MetalDispatch c3_metal_mamba2_conv1d_decode(const C3MetalKernels& k, C3MetalArg conv_w,
                                                      C3MetalArg conv_b, C3MetalArg state,
@@ -369,6 +417,27 @@ inline C3MetalDispatch c3_metal_attn_decode(const C3MetalKernels& k, C3MetalArg 
                               static_cast<uint32_t>(q_per_kv), pl.dtype, scale, 0};
     d.arg(q).arg(kv).arg(heads_out).arg(C3MetalArg::V(p));
     d.grid[0] = static_cast<uint32_t>(n_heads);
+    return d;
+}
+
+// The chunk form: q and heads_out hold n_tokens rows of n_heads x 128; token j attends over
+// n_cached_first + j cached tokens (every chunk token's K and V appended beforehand).
+inline C3MetalDispatch c3_metal_attn_decode_chunk(const C3MetalKernels& k, C3MetalArg q, C3MetalArg kv,
+                                                  C3MetalArg heads_out, const C3MetalKvPlanes& pl,
+                                                  int n_cached_first, int n_tokens, int n_heads, int q_per_kv,
+                                                  float scale) {
+    C3MetalDispatch d;
+    d.kernel = &k.attn_decode_chunk;
+    const C3MetalAttnParams p{static_cast<uint32_t>(n_cached_first), pl.k_base, pl.v_base, pl.kv_stride,
+                              static_cast<uint32_t>(q_per_kv), pl.dtype, scale, 0};
+    const uint32_t c[4] = {static_cast<uint32_t>(n_heads) * 128u, 0, 0, 0};
+    d.arg(q).arg(kv).arg(heads_out).arg(C3MetalArg::V(p));
+    C3MetalArg ca;
+    ca.val_len = sizeof c;
+    std::memcpy(ca.val, c, sizeof c);
+    d.arg(ca);
+    d.grid[0] = static_cast<uint32_t>(n_heads);
+    d.grid[1] = static_cast<uint32_t>(n_tokens);
     return d;
 }
 

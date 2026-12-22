@@ -70,7 +70,8 @@
 //                        (metal/c3_metal_engine.hpp): the pack is mapped where it lies on the
 //                        SSD and nothing is copied - the trunk and the routed experts a token
 //                        uses are read through the page cache, so a pack larger than the
-//                        Mac's RAM can serve.  One token at a time (the prefill too).  A
+//                        Mac's RAM can serve.  The prefill runs in large chunks, the
+//                        decode one token at a time.  A
 //                        failed start exits 2 with the reason.  Without --pack the kernels
 //                        are compiled and probed, the result is logged, and the serve stays
 //                        on the CPU references (a --model-dir checkpoint).
@@ -3783,8 +3784,9 @@ int run_serve_metal(const Args& a, const C3Config& cfg) {
                   static_cast<double>(engine.state_bytes()) / mib, static_cast<double>(engine.kv_bytes()) / mib,
                   a.slots, a.ctx);
     log_line(buf);
-    log_line("gpu: one token per step (the prefill too); greedy = the kernels' argmax, temperature > 0 "
-             "samples on the host");
+    log_line("gpu: prefill in chunks of up to " + std::to_string(engine.prefill_chunk_capacity()) +
+             " tokens (one pass over each matrix, the experts read ahead from the SSD); decode one token "
+             "per step; greedy = the kernels' argmax, temperature > 0 samples on the host");
     if (a.expert_cache_mb != kDefaultExpertCacheMb || a.vram_experts_mb != kDefaultVramExpertsMb)
         log_line("gpu: --expert-cache-mb and --vram-experts-mb do nothing on metal (the page cache is the "
                  "expert cache)");
