@@ -41,11 +41,11 @@ sys.path.insert(0, str(REPO / "tools" / "fork"))
 
 import fork_release  # noqa: E402
 from serve import inkling_kind, nemochonk_kind, qwen4_kind  # noqa: E402
-from strata_control import cascade3_family, inkling_family, nemochonk_family, netpolicy  # noqa: E402
+from strata_control import cascade3_family, glimmer_family, inkling_family, nemochonk_family, netpolicy  # noqa: E402
 
 MODULE = ROOT / "strata_control" / "train_policy.py"
 WOLF_POLICY = REPO / "tools" / "fork" / "trains" / "wolf.policy.json"
-INKLING, NEMOCHONK, CASCADE = "inkling-2-mini", "nemochonk", "cascade-3"
+INKLING, NEMOCHONK, CASCADE, GLIMMER = "inkling-2-mini", "nemochonk", "cascade-3", "glimmer"
 #: Inkling-2-Mini's DFlash 2 drafter comes from two repositories of its own, and the Wolf policy lists both (the owner's ruling, 2026-12-19): upstream's
 #: re-quantised copy, and the original of Inco AI, Inc. (a US company), whose model card names thinkingmachines/Inkling-2-Mini as the base model
 DRAFTER_REPOS = ["strata-engine/Inkling-2-Mini-DFlash2", "incoai/Inkling-2-Mini-DFlash2"]
@@ -178,9 +178,9 @@ class PolicyFile(PolicyCase):
         tp = self.tp
         self.assertTrue(tp.active())
         self.assertEqual((tp.name(), tp.title()), ("wolf", "Wolf"))
-        self.assertEqual(tp.families(), (INKLING, NEMOCHONK, CASCADE))
-        self.assertEqual(tp.recommend_order(), (INKLING, NEMOCHONK, CASCADE))
-        self.assertEqual(tp.offer_words(), "Inkling-2-Mini (Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI) and Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA)")
+        self.assertEqual(tp.families(), (INKLING, NEMOCHONK, CASCADE, GLIMMER))
+        self.assertEqual(tp.recommend_order(), (INKLING, NEMOCHONK, CASCADE, GLIMMER))
+        self.assertEqual(tp.offer_words(), "Inkling-2-Mini (Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI), Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA) and Meta Muse-Glimmer 1.5 30B (Meta Superintelligence Labs)")
         policy = tp.load()
         self.assertEqual(policy["start_excluded"], "refuse")
         self.assertEqual(policy["network"]["mode"], "enforce")
@@ -195,21 +195,27 @@ class PolicyFile(PolicyCase):
         self.assertEqual(tp.family(CASCADE)["arch"], (cascade3_family.ARCH,))
         self.assertEqual(tp.family(CASCADE)["programs"], (cascade3_family.COMPONENT,))
         self.assertEqual(tp.family(CASCADE)["shape"], cascade3_family.SHAPE)
-        self.assertEqual((INKLING, NEMOCHONK, CASCADE), (inkling_family.FAMILY, nemochonk_family.FAMILY, cascade3_family.FAMILY))
+        self.assertEqual(tp.family(GLIMMER)["arch"], (glimmer_family.ARCH,))
+        self.assertEqual(tp.family(GLIMMER)["programs"], (glimmer_family.COMPONENT,))
+        self.assertEqual(tp.family(GLIMMER)["shape"], glimmer_family.SHAPE)
+        self.assertEqual((INKLING, NEMOCHONK, CASCADE, GLIMMER), (inkling_family.FAMILY, nemochonk_family.FAMILY, cascade3_family.FAMILY, glimmer_family.FAMILY))
         for repo in (inkling_family.STRATA_REPO, inkling_family.GSQ_REPO, inkling_family.UNSLOTH_REPO):
             self.assertIn(repo.lower(), tp.family(INKLING)["repos"])
         for repo in (nemochonk_family.HF_REPO, nemochonk_family.ORIGINAL_REPO):
             self.assertIn(repo.lower(), tp.family(NEMOCHONK)["repos"])
         for repo in (cascade3_family.HF_REPO, cascade3_family.ORIGINAL_REPO):
             self.assertIn(repo.lower(), tp.family(CASCADE)["repos"])
+        for repo in (glimmer_family.GSQ_REPO, glimmer_family.UNSLOTH_REPO, glimmer_family.COMPANION_REPO):
+            self.assertIn(repo.lower(), tp.family(GLIMMER)["repos"])
         for repo in DRAFTER_REPOS:                      # the model's DFlash 2 drafter: included (the owner's ruling, 2026-12-19)
             self.assertIn(repo.lower(), tp.family(INKLING)["repos"])
         self.assertEqual(set(DRAFTER_REPOS), {inkling_family.DFLASH2_REPO, "/".join(inkling_family.DFLASH2_URL.split("/")[3:5])})
         # and no other repository of those three owners: the list is exactly this (a Qwen, Hy4 or Ling repository of strata-engine or incoai is not the train's)
-        listed = sorted(repo for fam in (INKLING, NEMOCHONK, CASCADE) for repo in tp.family(fam)["repos_as_written"])
+        listed = sorted(repo for fam in (INKLING, NEMOCHONK, CASCADE, GLIMMER) for repo in tp.family(fam)["repos_as_written"])
         self.assertEqual(listed, sorted([inkling_family.STRATA_REPO, inkling_family.GSQ_REPO, inkling_family.UNSLOTH_REPO, "thinkingmachines/Inkling-2-Mini",
                                          *DRAFTER_REPOS, nemochonk_family.HF_REPO, nemochonk_family.ORIGINAL_REPO,
-                                         cascade3_family.HF_REPO, cascade3_family.ORIGINAL_REPO]))
+                                         cascade3_family.HF_REPO, cascade3_family.ORIGINAL_REPO,
+                                         glimmer_family.GSQ_REPO, glimmer_family.UNSLOTH_REPO, glimmer_family.COMPANION_REPO]))
         self.assertEqual([repo for repo in listed if repo.lower().startswith("incoai/")], ["incoai/Inkling-2-Mini-DFlash2"])
         self.assertEqual(wolf_without_drafter()["families"][0]["repos"], [repo for repo in wolf()["families"][0]["repos"] if repo not in DRAFTER_REPOS])
 
@@ -395,7 +401,7 @@ class Names(PolicyCase):
                 self.assertNotIn(other, text.replace("The model family qwen", ""))
         for key in ("REFUSED", "ROW", "ROW_FILES", "NOT_OFFERED", "OWN_FILES", "OWN_FILES_NOSIZE", "SERVER", "LEFT_AS_IS"):
             self.assertIn("Wolf", words[key], key)
-        self.assertIn("Inkling-2-Mini (Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI) and Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA)", tp.not_offered())
+        self.assertIn("Inkling-2-Mini (Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI), Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA) and Meta Muse-Glimmer 1.5 30B (Meta Superintelligence Labs)", tp.not_offered())
 
     def test_the_words_take_the_same_blanks_as_upstreams(self):
         from strata_control import retired
@@ -819,7 +825,7 @@ class Addresses(PolicyCase):
         self.assertIsInstance(err, OSError)                                    # what every caller of an opener already treats as a failed download
         self.assertEqual((err.url, err.why, err.train), (url, ("repo", "qwen/qwen3.8-flash-next"), "wolf"))
         self.assertEqual(str(err), "Not downloaded: the model repository qwen/qwen3.8-flash-next is not part of the Wolf release of Strata, which fetches only "
-                                   "Inkling-2-Mini (Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI) and Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA).")
+                                   "Inkling-2-Mini (Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI), Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA) and Meta Muse-Glimmer 1.5 30B (Meta Superintelligence Labs).")
         self.assertEqual(netpolicy.kind(err), "other")                          # not retried, not remembered as a host that is down
         self.assertEqual(self.tp.net_log(), [])
         self.use({**wolf(), "network": {**wolf()["network"], "mode": "log"}})
@@ -1043,7 +1049,7 @@ class Hooks(PolicyCase):
         self.assertTrue(r.title(None, self.tmp / f"strata-{r.TAG}-ud-q8_k_xl.json").startswith("DeepSeek-V4.1-Flash"))
         said = r.refusal(RunConfigs.REFUSED[0][1], r.title(RunConfigs.REFUSED[0][1], qwen))
         self.assertTrue(said.startswith("qwen3.8-flash-next-q2_0 is not a model of this Strata. This is the Wolf release, which runs only Inkling-2-Mini (Thinking Machines), "
-                                        "NemoChonk-Nano-95B-A7B (Mistral AI) and Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA), so it was not started."), said)
+                                        "NemoChonk-Nano-95B-A7B (Mistral AI), Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA) and Meta Muse-Glimmer 1.5 30B (Meta Superintelligence Labs), so it was not started."), said)
         self.assertNotIn("DeepSeek", said)
         self.assertEqual(r.NOT_OFFERED, self.tp.sentences()["NOT_OFFERED"])
         self.assertEqual(r.server_line("train-engine"), "[strata] this config runs a model that the Wolf release of Strata does not run (its engine program is not one of "
@@ -1329,7 +1335,7 @@ class Hooks(PolicyCase):
             with self.assertRaises(SystemExit) as end:
                 ns["main"]()
         self.assertEqual((end.exception.code, reached), (2, []))
-        self.assertIn("is not part of the Wolf release of Strata. It offers only Inkling-2-Mini (Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI) and Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA).", said.getvalue())
+        self.assertIn("is not part of the Wolf release of Strata. It offers only Inkling-2-Mini (Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI), Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA) and Meta Muse-Glimmer 1.5 30B (Meta Superintelligence Labs).", said.getvalue())
         self.assertEqual(self.tp.names_left_out(said.getvalue()), [])
 
     #: the option names of the stand-in's parser. Upstream's _main(), which main() calls, builds the parser, so its option names are words of its code: the
@@ -2106,26 +2112,27 @@ class BakedCopy(unittest.TestCase):
             self.assertIn(words, done.stdout)
 
     # ---- 3. what the Terminal offers
-    def test_3_the_catalog_lists_exactly_the_three_families(self):
+    def test_3_the_catalog_lists_exactly_the_four_families(self):
         baked = self.baked
-        self.assertEqual(baked["families"], sorted([INKLING, NEMOCHONK, CASCADE]))
-        self.assertEqual(baked["own_families"], sorted([INKLING, NEMOCHONK, CASCADE]))
-        self.assertEqual(sorted({f for table in baked["tables"].values() for f in table}), sorted([INKLING, NEMOCHONK, CASCADE]))       # setup.py's and tools/strata_mcp.py's tables
-        self.assertEqual(sorted(k for k, v in baked["tables"].items() if v), ["strata_setup_for_mcp.CASCADE3_FAMILIES", "strata_setup_for_mcp.INKLING_FAMILIES", "strata_setup_for_mcp.NEMOCHONK_FAMILIES"])
+        self.assertEqual(baked["families"], sorted([INKLING, NEMOCHONK, CASCADE, GLIMMER]))
+        self.assertEqual(baked["own_families"], sorted([INKLING, NEMOCHONK, CASCADE, GLIMMER]))
+        self.assertEqual(sorted({f for table in baked["tables"].values() for f in table}), sorted([INKLING, NEMOCHONK, CASCADE, GLIMMER]))       # setup.py's and tools/strata_mcp.py's tables
+        self.assertEqual(sorted(k for k, v in baked["tables"].items() if v), ["strata_setup_for_mcp.CASCADE3_FAMILIES", "strata_setup_for_mcp.GLIMMER_FAMILIES", "strata_setup_for_mcp.INKLING_FAMILIES", "strata_setup_for_mcp.NEMOCHONK_FAMILIES"])
         self.assertEqual(baked["sizes"][NEMOCHONK], ["Ultra", "Compact"])
         self.assertEqual(baked["sizes"][INKLING], list(inkling_family.BUILD_ABOUT))
         self.assertEqual(baked["sizes"][CASCADE], list(cascade3_family.BUILD_ABOUT))
-        self.assertEqual(baked["visible"], ["cascade3_visible", "inkling_visible", "nemochonk_visible"])
-        self.assertLessEqual(set(baked["scan"]), {INKLING, NEMOCHONK, CASCADE})
+        self.assertEqual(baked["sizes"][GLIMMER], list(glimmer_family.BUILDS))          # the menu holds glimmer_family.BUILDS (UNSLOTH_EXTENDED_BUILDS are legacy_models, off the menu)
+        self.assertEqual(baked["visible"], ["cascade3_visible", "glimmer_visible", "inkling_visible", "nemochonk_visible"])
+        self.assertLessEqual(set(baked["scan"]), {INKLING, NEMOCHONK, CASCADE, GLIMMER})
         for label, rec in baked["recommend"].items():
-            want = sorted([INKLING, NEMOCHONK, CASCADE])
+            want = sorted([INKLING, NEMOCHONK, CASCADE, GLIMMER])
             if "Mac" in label:
-                want = sorted([INKLING, NEMOCHONK])          # no Cascade-3 on a Mac: strata-cascade3 is CUDA-only, and setup on darwin routes to metal/setup_mac.py
+                want = sorted([INKLING, NEMOCHONK, GLIMMER])          # no Cascade-3 on a Mac: strata-cascade3 is CUDA-only, and setup on darwin routes to metal/setup_mac.py; Muse-Glimmer 1.5 has Metal
             self.assertEqual(rec["listed"], want, label)
             self.assertEqual(rec["rows"], want, label)
         self.assertEqual(sorted(baked["applied"]), APPLIED_IN_BAKED)            # (the hooks of the modules this child loaded)
         # the size table too: an unknown --model, "did you mean" and the install tool's choices are made from it
-        mine = set(baked["sizes"][INKLING]) | set(baked["sizes"][NEMOCHONK]) | set(baked["sizes"][CASCADE])
+        mine = set(baked["sizes"][INKLING]) | set(baked["sizes"][NEMOCHONK]) | set(baked["sizes"][CASCADE]) | set(baked["sizes"][GLIMMER])
         self.assertEqual(baked["size_table"], [])                                # upstream's size table holds the sizes of its main engine's families: none is the train's
         for model, said in baked["unknown"].items():
             self.assertIsInstance(said, str, model)                              # no such model
@@ -2133,12 +2140,12 @@ class BakedCopy(unittest.TestCase):
             listed = said.split(" Models: ", 1)[1].rstrip(".").split(", ")
             self.assertEqual(set(listed), mine, model)
             self.assertEqual(self.words.names_left_out(said), [], model)
-            for other in ("Q2_0", "Gyro", "NVFP4", "Hy4", "IQ3_XXS", "Balanced"):
+            for other in ("Q2_0", "Gyro", "Hy4", "Balanced"):          # (NVFP4 and IQ3_XXS are Muse-Glimmer 1.5's own size names since v0.2.38: they are the train's now)
                 self.assertNotIn(other, said.split("'", 2)[2], model)
         self.assertEqual(baked["hy4_names"], [])                                 # `strata launch --model Q4_K_M` gets the catalog's answer, not advice to fetch a Hy4-Flash build
         self.assertEqual(self.words.names_left_out(baked["instructions"]), [])
         self.assertTrue(baked["instructions"].startswith("This is the Wolf release of Strata. It runs these AI models locally on this computer's GPU and RAM, and no others: "
-                                                         "Inkling-2-Mini (Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI) and Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA). "), baked["instructions"])
+                                                         "Inkling-2-Mini (Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI), Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA) and Meta Muse-Glimmer 1.5 30B (Meta Superintelligence Labs). "), baked["instructions"])
         self.assertIn("Call strata_status first.", baked["instructions"])
         self.assertNotRegex(baked["instructions"], r"\d GB")                     # (upstream's download size is another model's)
         self.assertEqual(sorted(baked["pruned"]["strata_setup_for_mcp"]), ["FAMILIES", "HY4_FAMILIES", "LING32_FAMILIES", "OWN_PATH_FAMILIES", "QWEN4_FAMILIES"])
@@ -2194,7 +2201,7 @@ class BakedCopy(unittest.TestCase):
         self.assertGreaterEqual(len(self.REFUSED), 30)
         for run in runs[:len(self.REFUSED)]:
             self.assertEqual((run["code"], run["reached"]), (2, []), run)       # exit code 2, and upstream's main() was never entered: no download, no engine, no config
-            self.assertIn("is not part of the Wolf release of Strata. It offers only Inkling-2-Mini (Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI) and Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA).", run["said"])
+            self.assertIn("is not part of the Wolf release of Strata. It offers only Inkling-2-Mini (Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI), Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA) and Meta Muse-Glimmer 1.5 30B (Meta Superintelligence Labs).", run["said"])
             self.assertEqual(len(run["said"].splitlines()), 1, run)
         for run in runs[len(self.REFUSED):]:
             self.assertEqual((run["code"], len(run["reached"]), run["said"]), (0, 1, ""), run)
@@ -2244,7 +2251,7 @@ class BakedCopy(unittest.TestCase):
             self.assertEqual(calls[name]["code"], "exit 1", name)
             self.assertIn("--family inkling-2-mini", calls[name]["said"])
             self.assertIn("Setup stopped.", calls[name]["said"])
-            self.assertIn("offers only Inkling-2-Mini (Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI) and Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA)", calls[name]["said"])
+            self.assertIn("offers only Inkling-2-Mini (Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI), Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA) and Meta Muse-Glimmer 1.5 30B (Meta Superintelligence Labs)", calls[name]["said"])
         self.assertEqual(calls["mac_control_setup qwen"]["code"], "exit 2")
         self.assertIn("The model family qwen is not part of the Wolf release", calls["mac_control_setup qwen"]["said"])
         self.assertEqual(calls["mac_control_setup --check"], {**calls["mac_control_setup --check"], "code": "upstream's own", "said": ""})
@@ -2270,7 +2277,7 @@ class BakedCopy(unittest.TestCase):
         self.assertEqual(self.program["pruned"], {})
 
     CHECK_STOP = ("The list of sizes that setup would show here (they are sizes of other models) is not part of the Wolf release of Strata. It offers only Inkling-2-Mini "
-                  "(Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI) and Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA). Run `strata launch --plan` to see which sizes of "
+                  "(Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI), Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA) and Meta Muse-Glimmer 1.5 30B (Meta Superintelligence Labs). Run `strata launch --plan` to see which sizes of "
                   "this release's models fit this computer; nothing is changed by it.")
 
     #: upstream's RAM lines on a PC with 8 GB of RAM, word for word (setup.py's main(), v0.2.35): the warning before its question, the stop and its hint, and
@@ -2428,7 +2435,7 @@ class BakedCopy(unittest.TestCase):
         finally:
             self.policy_file.write_bytes(kept)
         ram = self.UPSTREAMS_RAM
-        self.assertEqual(got["offered"], ["cascade-3", "inkling-2-mini", "nemochonk", "qwen"])
+        self.assertEqual(got["offered"], ["cascade-3", "glimmer", "inkling-2-mini", "nemochonk", "qwen"])
         self.assertEqual(got["stop"].splitlines(), ["  [!]  " + ram["warning"].replace(" (the Coder)", ""), "", "  [X]  " + ram["stop"].replace(" (the Coder)", ""),
                                                     "       " + ram["hint"], "", self.SETUP_STOPPED, "exit 1"])
         self.assertEqual(got["less"], "  [!]  " + ram["less"] + "\n")
@@ -2479,7 +2486,7 @@ class BakedCopy(unittest.TestCase):
             self.assertTrue(fetch[url].startswith("refused: Not downloaded: "), (url, fetch[url]))
         for opener in ("netpolicy.urlopen", "transfer._opener"):
             self.assertEqual(fetch[opener], "refused: Not downloaded: the model repository tencent/hy4-flash is not part of the Wolf release of Strata, which fetches only "
-                                            "Inkling-2-Mini (Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI) and Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA).")
+                                            "Inkling-2-Mini (Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI), Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA) and Meta Muse-Glimmer 1.5 30B (Meta Superintelligence Labs).")
 
     def test_5_inklings_drafter_is_fetched_and_asked_for_and_the_policy_file_alone_turns_it_off(self):
         on = self.result(DRAFTER)                        # Wolf's policy file as the bake step copies it: setup fetches the file, `strata drafting` reports it missing
@@ -2506,7 +2513,7 @@ class BakedCopy(unittest.TestCase):
         return answers
 
     def install_sizes(self) -> list:
-        return [size for fam in (INKLING, NEMOCHONK, CASCADE) for size in self.baked["sizes"][fam]]
+        return [size for fam in (INKLING, NEMOCHONK, CASCADE, GLIMMER) for size in self.baked["sizes"][fam]]
 
     def test_6_the_mcp_server_starts_as_a_program_and_refuses_another_family(self):
         helped = self.child(str(self.copy / "tools" / "strata_mcp.py"), "--help")
@@ -2520,8 +2527,11 @@ class BakedCopy(unittest.TestCase):
             self.assertTrue(answer.get("isError"), answer)
             text = answer["content"][0]["text"]
             self.assertNotIn("Plan:", text)
-            # the train's sentence, or the tool's own check of its choices, which are the train's families and sizes
-            self.assertTrue("inkling-2-mini, nemochonk" in text or "Wolf release of Strata" in text or "model must be one of: " + ", ".join(self.install_sizes()) in text, text)
+            # the train's sentence, or the tool's own check of its choices, whose names are the train's sizes
+            # (their order is strata_mcp's own_size_names dedupe — see the enum pin in the wording test above)
+            listed = [w for w in text.split("model must be one of: ", 1)[-1].split(" (got", 1)[0].split(", ")] if "model must be one of: " in text else []
+            self.assertTrue("inkling-2-mini, nemochonk" in text or "Wolf release of Strata" in text
+                            or (listed and set(listed) <= set(self.install_sizes())), text)
 
     def test_6_what_the_mcp_server_tells_an_assistant_names_the_trains_models_and_no_other(self):
         """An assistant reads the server's instructions and its tool list before it does anything. Upstream's name Qwen3.8-Flash-Next, its makers and
@@ -2533,18 +2543,24 @@ class BakedCopy(unittest.TestCase):
         tools = {tool["name"]: tool for tool in answers[2]["result"]["tools"]}
         self.assertGreater(len(tools), 8)
         self.assertEqual(self.words.names_left_out(json.dumps(answers[2]["result"])), [])
-        for word in ("unsloth", "gyro", "nvfp4", "ISTA-DASLab", "Q2_0", "IQ3_XXS"):
+        for word in ("unsloth", "gyro", "ISTA-DASLab", "Q2_0"):          # (nvfp4 is a Muse-Glimmer kv word and iq3_xxs part of its size names since v0.2.38; the left-out models are still checked by names_left_out above)
             self.assertNotIn(word.lower(), json.dumps(answers[2]["result"]).lower(), word)
         install = tools["strata_install"]["inputSchema"]["properties"]
-        self.assertEqual(install["family"]["enum"], [INKLING, NEMOCHONK, CASCADE])
+        self.assertEqual(install["family"]["enum"], [INKLING, NEMOCHONK, CASCADE, GLIMMER])
         self.assertIn("Inkling-2-Mini (Thinking Machines)", install["family"]["description"])
         self.assertIn("NemoChonk-Nano-95B-A7B (Mistral AI)", install["family"]["description"])
         self.assertIn("Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA)", install["family"]["description"])
-        self.assertEqual(install["model"]["enum"], self.install_sizes())
+        self.assertIn("Meta Muse-Glimmer 1.5 30B (Meta Superintelligence Labs)", install["family"]["description"])
+        # strata_install's model enum: strata_mcp's own_size_names(), the own-path families' `models` keys in table order
+        # with the first occurrence kept — the left-out families' tables still answer (Ling-3.2's GSQ-RCO-IQ3_S and the
+        # Qwen3.6 sizes shadow the Muse-Glimmer builds of the same names), so pin the set, not the dedupe order
+        sizes = install["model"]["enum"]
+        self.assertEqual(set(sizes), set(self.install_sizes()))
+        self.assertEqual(len(sizes), len(set(sizes)))
         for tool in tools.values():
             for key, prop in tool["inputSchema"].get("properties", {}).items():
                 if key == "family" and "enum" in prop:
-                    self.assertLessEqual(set(prop["enum"]), {INKLING, NEMOCHONK, CASCADE}, tool["name"])
+                    self.assertLessEqual(set(prop["enum"]), {INKLING, NEMOCHONK, CASCADE, GLIMMER}, tool["name"])
                 if key == "model" and "enum" in prop:
                     self.assertLessEqual(set(prop["enum"]), set(self.install_sizes()), tool["name"])
 
@@ -2574,7 +2590,7 @@ class BakedCopy(unittest.TestCase):
             self.assertTrue(answer.get("isError"), answer)
             self.assertNotIn("started", answer["content"][0]["text"].replace("was not started", ""), call)
         for call in (3, 4):
-            self.assertIn("is not a model of this Strata. This is the Wolf release, which runs only Inkling-2-Mini (Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI) and Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA)",
+            self.assertIn("is not a model of this Strata. This is the Wolf release, which runs only Inkling-2-Mini (Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI), Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA) and Meta Muse-Glimmer 1.5 30B (Meta Superintelligence Labs)",
                           answers[call]["result"]["content"][0]["text"])
         self.assertIn("is not a model of this Strata. This is the Wolf release", answers[5]["result"]["content"][0]["text"])       # nothing of the train's is installed
 
@@ -2635,7 +2651,7 @@ class BakedCopy(unittest.TestCase):
                 done = self.child(strata, "drafting", command, "--family", family)
                 self.assertEqual((done.returncode, done.stdout), (2, ""), (family, command, done.stderr[-1500:]))
                 self.assertEqual(done.stderr.strip(), "strata: The drafter of that model is not part of the Wolf release of Strata. It offers only Inkling-2-Mini (Thinking Machines), "
-                                                      "NemoChonk-Nano-95B-A7B (Mistral AI) and Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA).", (family, command))
+                                                      "NemoChonk-Nano-95B-A7B (Mistral AI), Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA) and Meta Muse-Glimmer 1.5 30B (Meta Superintelligence Labs).", (family, command))
 
     def test_7_one_familys_commands_stop_with_the_trains_sentence(self):
         strata = str(self.copy / "strata.py")
@@ -2769,7 +2785,8 @@ class Fetches(PolicyCase):
         for name in ("strata_control/owner_transport.py", "strata_control/tune_session.py", "strata_control/updater.py", "strata_cli/launch/access.py"):
             self.assertEqual(sorted(set(found[name])), ["socket"], name)
         self.assertNotIn("tools/strata_inspect.py", found)
-        self.assertNotIn("setup.py", found)
+        self.assertEqual(sorted(set(found["setup.py"])), ["HTTPConnection"],
+                         "setup.py: only the stale-server probe of 127.0.0.1 (DIRECT_FETCH_REVIEWED names it); a model download goes through netpolicy")
         self.assertEqual([n for n in found if n.startswith("strata_control/") and n.rsplit("/", 1)[-1] in ("transfer.py", "feed.py", "models.py", "components.py")], [])
 
 
