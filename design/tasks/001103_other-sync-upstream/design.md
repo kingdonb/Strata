@@ -1,0 +1,86 @@
+# Design: Sync Upstream v0.2.38 and Allowlist Muse-Glimmer in Wolf Train
+
+## What upstream v0.2.38 contains (verified against tag `91eb3c22e`)
+
+- **Meta Muse-Glimmer 1.5 30B** end to end: `engine/src/glimmer/` (CUDA, HIP, SYCL, Metal), `terminal/strata_control/glimmer_family.py` + `glimmer_fit.py`, `terminal/serve/glimmer_*.py` / `muse_*.py`, `app/host` glimmer route/catalog, `tools/packaging/glimmer/`. Family constants: `FAMILY="glimmer"`, `ARCH="muse-glimmer"`, `SHAPE="glimmer"`, program `strata-glimmer`.
+- Model repos pinned in `glimmer_family.py`: `ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF` (primary, revision-pinned), `unsloth/Muse-Glimmer-1.5-30B-GGUF`, `meta-models/Muse-Glimmer-1.5-30B-GGUF` (companion repo: `dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf` drafter sidecar + `mmproj-*.gguf` vision files).
+- New data file `terminal/data/glimmer-sources.json` (release gate: `released: true`, pins the ISTA-DASLab repo/revision).
+- Single-pass `strata update` fix (+122 `update_cmd.py`, +122 `updater.py`, +73 `engine_update.py`) and stale-server restart reminder.
+- Qwen4 thinking-to-code fix in `terminal/serve/frontend.py` (+173) with new test `terminal/serve/test_parser_think_end_quotes.py`.
+- Upstream feed `v0.2.38` shape entries: glimmer engines for linux-x86_64 (cuda12, cuda13, hip halo/rx6000/rx7900/rx9070) and macos-arm64 (metal) — both Wolf Control platforms are covered; no Linux SYCL glimmer build (fine: one engine per platform is all the audit needs).
+
+## Merge strategy
+
+Branch `feature/001103-other-sync-upstream` from `main` (mirrors PR #132 flow). Fetch the tag from upstream (`git fetch https://github.com/Niko1221/Strata.git tag v0.2.38 --no-tags` — verified present; tag object `f390221ab` dereferences to `91eb3c22e`), then `git merge v0.2.38`. New upstream files apply clean. Conflicts are limited to files changed on **both** sides; the exact intersection (26 files, computed with `git diff --name-only v0.2.37 HEAD` ∩ `git diff --name-only v0.2.37 v0.2.38`):
+
+- `AGENTS.md` — take upstream's version bumps (0.2.38 / engine 0.1.90), keep fork's fork-describing lines.
+- `app/host/server/agent/agent-bridge.mjs`, `app/host/server/agent/profile.mjs`, `app/host/server/index.mjs`, `app/host/server/native-control.mjs`, `app/host/src/components/ComposerControls.tsx`, `app/host/src/lib/native-catalog.ts`, `app/host/src/lib/store.ts` — union: fork's strata-gate / tool-approval / built-in-tools code + upstream's glimmer route / ATEM levels / catalog entries.
+- `engine/include/strata/artifact/gguf_reader.hpp` (+21 upstream), `engine/include/strata/artifact/model_family.hpp` (upstream registers muse-glimmer family), `engine/tests/core/model_family_test.cpp` — hand-merge; fork's Cascade-3/qwen3.6 additions stay, upstream's glimmer family registration comes in.
+- `terminal/data/settings-register.json` — both sides appended at **different offsets** (fork: Q36M block ~line 72k; upstream: glimmer entries ~line 103k); expect a clean auto-merge.
+- `terminal/serve/frontend.py`, `terminal/serve/server.py`, `terminal/serve/server_parts/http_api.py`, `terminal/serve/test_family_name.py` — biggest hand-merge (fork: builtin MCP, remote engine, stall check; upstream: glimmer serve + think-end fix).
+- `terminal/setup.py` (+407 upstream: glimmer catalog, `GLIMMER_FAMILIES`; `PREBUILT_URL` still at the exact form the bake rewrites — verified), `terminal/strata_cli/launch/{adopt,catalog,cmd,modelstate,runner,settings}.py`, `terminal/strata_control/{models,shape_engine}.py` (fork adds `CASCADE3_SHAPE`, upstream adds glimmer shape — union both in `exe_name` chain / `CUSTOM_SHAPES` / `PROGRAM_TITLES`), `terminal/tools/strata_mcp.py` (fork's built-in tools + upstream's `glimmer_visible()`).
+
+## Wolf train changes
+
+**`tools/fork/trains/wolf.json`**
+1. `feed.shapes`: `["inkling2", "nemochonk", "cascade3", "glimmer"]` (carry upstream's `strata-glimmer` packages; NOT `fork_shapes`).
+2. `package.keep`: add `"terminal/data/glimmer-sources.json"` — the family is a train family and the file pins the official GSQ repo, so keep it verbatim (unlike `qwen4-sources.json` / `ling32-sources.json` / `hy4-sources.json` whose families are left out and get `set: {released:false, sources:[]}`; `nemochonk-sources.json` needs `keep_hosts` because it has ModelScope mirrors — glimmer's file has none of that). Ruled-in-`keep` is what `test_every_file_of_terminal_data_has_one_ruling` and the bake's step-5 ruling check require for the one new `terminal/data/` file.
+3. `refuse_in_names`: **no change** — keep `"dflash"` as-is. Rationale (checked against code):
+   - The release-time audit (fork_release.py:1160) scans only feed entries' `url + name`. With `main_engine: false` / `drafters: false`, the Wolf feed carries only `control` + `shape_engines`; carried glimmer engine names (`strata-glimmer-0.1.90-…`) contain no refuse word, and HF companion file names never appear in the feed.
+   - The runtime gate for the `dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf` companion (train_policy.py `_hub_repository`) is the family `repos` allowlist — allowed by adding `meta-models/Muse-Glimmer-1.5-30B-GGUF` below.
+   - Qwen's DFlash2 stays blocked: `drafters: false` never carries the `qwen3.8-flash-next-dflash2*.pack` entries, the `qwen` family is refused (`excluded` + `refuse_in_names`), and `strata drafting` remains hooked to Inkling-only (upstream's `drafting_cmd.py` is unchanged in v0.2.38; Glimmer's drafter arrives via setup/launch sidecar, not via `strata drafting`).
+
+**`tools/fork/trains/wolf.policy.json`**
+1. New family entry:
+   ```json
+   {
+     "id": "glimmer",
+     "title": "Meta Muse-Glimmer 1.5 30B",
+     "maker": "Meta Superintelligence Labs",
+     "shape": "glimmer",
+     "arch": ["muse-glimmer"],
+     "programs": ["strata-glimmer"],
+     "repos": [
+       "ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF",
+       "unsloth/Muse-Glimmer-1.5-30B-GGUF",
+       "meta-models/Muse-Glimmer-1.5-30B-GGUF"
+     ]
+   }
+   ```
+   (`repos` are lower-cased by the loader; matches the three repo constants in `glimmer_family.py`. Western-origin eligibility per docs/WOLF.md.)
+2. `network.release_assets`: add `"^strata-glimmer-"` — otherwise the audit refuses every carried glimmer engine ("the train's policy does not let a Terminal download …"), since assets are matched by file-name regex against `https://github.com/Niko1221/Strata/releases/download/v0.2.38/…`.
+3. `recommend`: add `"glimmer"` (assumed: appended after `"cascade-3"`).
+4. `excluded`: unchanged (glimmer is allowed, not excluded).
+
+**Tests to update**
+- `test_fork_train_policy.py`: line ~181 `families() == (INKLING, NEMOCHONK, CASCADE)` and `recommend_order()` — add `GLIMMER` (constants imported from `glimmer_family`, mirroring the cascade pattern); the setup.py-catalog-⊆-families∪excluded test then exercises glimmer automatically.
+- `test_fork_wolf_release.py`: line ~251 shapes list `["inkling2", "nemochonk", "cascade3", "glimmer"]`; the mock upstream feed (`engine_entry(shape, …)` builder, docstring "all five shapes on three systems") needs glimmer entries added and expected counts updated (`carried` gains `{"glimmer": 3}`, `left_out.shapes` keeps hy4/ling32/q4_lite) — otherwise `_carry_train` raises "upstream's feed has no engine for the shape glimmer".
+
+## Docs
+
+- `docs/WOLF.md`: line 4 "three families" → four (append **Meta Muse-Glimmer 1.5 30B**); update stale "It lists two families" / "speaks for the two families" wordings; note Glimmer's DFlash drafter sidecar and mmproj vision files fetch beside the model from Meta's official GGUF repo (runtime-gated by the repos list). The `notes` command builds the GitHub release body from this policy + the signed feed, so this wording feeds the release notes.
+- `docs/FORK.md`: add the note that GitHub Releases serves assets flat — when a release build calls `feed_tool.py pack-engine` (default `url_prefix="engine/"`), strip the prefix (pass `--url-prefix=""` as the wolf workflow already does at `fork-wolf-release.yml:410`) so entry URLs don't 404 when `build-feed` assembles `strata-feed.json`.
+- `AGENTS.md` / `docs/FORK.md`: version references to 0.2.38 / engine 0.1.90.
+- ELI5 release-notes draft (PR description): Muse-Glimmer 1.5 30B arrives for Wolf; Cascade-3 measured 45.92 tok/s (carry the measured-on context from the prior wolf release notes verbatim).
+
+## Validation plan (sandbox policy: no full `tools/check`)
+
+1. Targeted pytest: `.venv/bin/python -m pytest terminal/tests/terminal/test_fork_train_policy.py terminal/tests/terminal/test_fork_wolf_release.py terminal/serve/test_parser_think_end_quotes.py -q` (plus any serve tests touching merged `server.py` hunks that fail on import).
+2. Cascade-3 build: `.venv/bin/cmake -S engine/src/cascade3 -B .scratch/build-c3 -G Ninja && .venv/bin/cmake --build .scratch/build-c3 -j && .venv/bin/ctest --test-dir .scratch/build-c3 --output-on-failure` — covers the shared-header merges.
+3. `python3 tools/check_no_ggml.py --sources` → 0 problems.
+4. **Bake rehearsal in a throwaway `git worktree`** (the wolf bake rewrites the tree in place — never run it on the working tree): `python tools/fork/fork_release.py bake --train wolf`. The bake's stop messages name exactly what needs updating (rulings, replace rows, CHANNEL_SITES/RELEASES_PAGE_SITE, DEFAULT_FEED/PREBUILT_URL, hook sites). `update_cmd.py`'s `DEFAULT_FEED` (line 36) and `setup.py`'s `PREBUILT_URL` (line 314) verified still present in v0.2.38; `drafting_cmd.py` unchanged; `updater.py`'s `channel: str = "stable"` must still appear exactly once (upstream touched that file).
+5. Docker CUDA compile of the fork's Cascade-3 (sm_89 + sm_120) only if the shared-header merge is nontrivial — cascade3 sources are unchanged, so the host CMake build normally suffices.
+
+## Release readiness
+
+- `v0.2.38-mbp.rtx.1`: no config change needed (mbp train has no file; the workflow reads the tree version).
+- `v0.2.38-wolf.1`: `fork-wolf-release.yml` consumes the updated `wolf.json`/`wolf.policy.json`; sequence = upstream's 164 × 1000 + offset + N. Tagging happens as a follow-up after this PR merges (Wolf cadence policy: batched, ELI5, after live verification on chudmax).
+
+## Learnings / gotchas for future agents
+
+- Upstream v0.2.38 switched newly-built feed entries to **relative URLs** (plain file names); `fork_release.py carry` already rewrites them (`if "://" not in e["url"]: e["url"] = base + e["url"]`), and the audit's `same` check accepts upstream plain URLs by filename. No code change needed — just don't be surprised by short URLs in upstream's feed.
+- `feed_tool.py pack-engine` defaults to `url_prefix="engine/"`; GitHub Releases has no folders, so entry URLs must be flat (`--url-prefix=""`), which the wolf workflow already does — that's the docs/FORK.md note.
+- The bake only checks `--family NAME` commands in **baked** docs (`docs/TERMINAL_LAUNCH.md`, `docs/MANAGEMENT_PROTOCOL.md`, and `.md` files under `terminal/strata_cli|strata_control|serve`) — upstream's new `--family qwen` examples in other docs (e.g. TROUBLESHOOTING.md) don't stop the bake.
+- Every file under `terminal/data/` needs exactly one ruling in wolf.json (`keep` / `remove` / `sources`); a new upstream file stops the bake with a named message. v0.2.38 adds exactly one: `glimmer-sources.json`.
+- Fork vs upstream `settings-register.json` additions sit at different line offsets, so the file auto-merges despite both sides appending hundreds of lines.
+- The mock feed in `test_fork_wolf_release.py` is the only place `carried`/`left_out` counts are pinned — adding a shape to `feed.shapes` requires touching both the mock feed builder and the assertions.

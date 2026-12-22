@@ -1,0 +1,18 @@
+# Implementation Tasks: Sync Upstream v0.2.38 and Allowlist Muse-Glimmer in Wolf Train
+
+- [ ] Fetch upstream tag: `git fetch https://github.com/Niko1221/Strata.git tag v0.2.38 --no-tags` (verify dereference = 91eb3c22e)
+- [ ] Create branch `feature/001103-other-sync-upstream` from `main` and `git merge v0.2.38` with commit message `Merge tag 'v0.2.38' into feature/001103-other-sync-upstream`
+- [ ] Resolve the ~26 shared-file conflicts per design.md: AGENTS.md (upstream version bumps + keep fork lines), app/host files (union fork tool-approval/strata-gate + upstream glimmer), engine headers `gguf_reader.hpp`/`model_family.hpp` + `model_family_test.cpp`, `settings-register.json` (likely auto-merges), serve files (`frontend.py`, `server.py`, `http_api.py`, `test_family_name.py`), `setup.py`, launch/*.py, `models.py`/`shape_engine.py` (union CASCADE3_SHAPE + glimmer shape), `strata_mcp.py` (built-in tools + `glimmer_visible()`)
+- [ ] Verify no fork addition is lost: `git diff v0.2.38 HEAD` shows only fork additions (Cascade-3, Wolf, MCP, tool approval, private run configs)
+- [ ] Wolf feed: add `"glimmer"` to `feed.shapes` in `tools/fork/trains/wolf.json`; add `"terminal/data/glimmer-sources.json"` to `package.keep`; leave `refuse_in_names` unchanged (rationale in design.md)
+- [ ] Wolf policy: add glimmer family entry (repos: ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF, unsloth/Muse-Glimmer-1.5-30B-GGUF, meta-models/Muse-Glimmer-1.5-30B-GGUF; arch `muse-glimmer`; program `strata-glimmer`) and `"^strata-glimmer-"` to `network.release_assets` in `tools/fork/trains/wolf.policy.json`; append `"glimmer"` to `recommend`
+- [ ] Update `terminal/tests/terminal/test_fork_train_policy.py` (families/recommend tuples gain glimmer; import glimmer_family constants)
+- [ ] Update `terminal/tests/terminal/test_fork_wolf_release.py` (shapes list; mock upstream feed gains glimmer engine entries; `carried`/`left_out` counts updated)
+- [ ] Update `docs/WOLF.md`: four families, Muse-Glimmer row in the eligibility/list sections, note the DFlash drafter + mmproj sidecars fetch from meta-models/Muse-Glimmer-1.5-30B-GGUF
+- [ ] Update `docs/FORK.md`: GitHub-Releases-serves-assets-flat note (strip `engine/` prefix from pack-engine URLs via `--url-prefix=""` when assembling `strata-feed.json`); bump fork version references to 0.2.38 / engine 0.1.90 (AGENTS.md too)
+- [ ] Run `python3 tools/check_no_ggml.py --sources` (expect 0 problems, including `engine/src/glimmer/`)
+- [ ] Run targeted tests: `.venv/bin/python -m pytest terminal/tests/terminal/test_fork_train_policy.py terminal/tests/terminal/test_fork_wolf_release.py terminal/serve/test_parser_think_end_quotes.py -q`
+- [ ] Build + test Cascade-3: `.venv/bin/cmake -S engine/src/cascade3 -B .scratch/build-c3 -G Ninja && .venv/bin/cmake --build .scratch/build-c3 -j && .venv/bin/ctest --test-dir .scratch/build-c3 --output-on-failure` (wrap in `timeout`)
+- [ ] Bake rehearsal in a throwaway git worktree (never the working tree): `python tools/fork/fork_release.py bake --train wolf`; fix anything its stop messages name (rulings, replace rows, CHANNEL_SITES, DEFAULT_FEED/PREBUILT_URL), then clean up the worktree
+- [ ] Draft ELI5 release-notes text for `v0.2.38-wolf.1` (Muse-Glimmer 1.5 30B arrival + Cascade-3 45.92 tok/s with its measured-on context) in the PR description
+- [ ] Push branch and open PR against kingdonb/Strata `main` titled `[Other] Sync upstream v0.2.38 and allowlist Meta Muse-Glimmer 1.5 30B in Wolf train` (never against upstream Niko1221/Strata); note release tags `v0.2.38-mbp.rtx.1` / `v0.2.38-wolf.1` as the follow-up
