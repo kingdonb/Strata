@@ -222,6 +222,15 @@ int c3_gpu_bridge_prefill_chunk_max(C3GpuBridge engine) {
     return engine == nullptr ? 0 : impl(engine).prefill_chunk_max();
 }
 
+// The --path-parity mode's chunked-prefill readout (the parity check's machinery, not part
+// of the serving path): C3GpuEngine::prefill_chunk_rows.
+int c3_gpu_bridge_prefill_chunk_rows(C3GpuBridge engine, int slot, const int* tokens,
+                                     int n_tokens, float* out_rows, void* stream) {
+    if (engine == nullptr) return cudaErrorInvalidValue;
+    return static_cast<int>(impl(engine).prefill_chunk_rows(
+        slot, tokens, n_tokens, out_rows, static_cast<cudaStream_t>(stream)));
+}
+
 int c3_gpu_bridge_prefill_chunk_sample(C3GpuBridge engine, int slot, const int* tokens,
                                        int n_tokens, int* out_last_token,
                                        const C3SampleParams& params, float u, void* stream) {

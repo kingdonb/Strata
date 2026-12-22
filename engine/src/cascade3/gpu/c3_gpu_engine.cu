@@ -4351,6 +4351,38 @@ cudaError_t C3GpuEngine::prefill_chunk(int slot, const int* tokens, int n_tokens
     return cudaSuccess;
 }
 
+// The --path-parity mode's chunked-prefill readout (the parity check's machinery, not part
+// of the serving path): the trunk pass is prefill_chunk's own road over the chunk, then the
+// decode-shaped tail runs on EVERY position - the position's residual row moves into d_x_,
+// the final norm / bf16 convert / lm_head GEMV run as prefill_chunk's tail lines do, and the
+// full row is copied D2H into the caller's pinned out_rows.  One sync at the end.  No argmax
+// kernels - the caller reads the rows host-side (c3_path_parity.hpp) and compares them
+// against the decode path's staged rows.
+cudaError_t C3GpuEngine::prefill_chunk_rows(int slot, const int* tokens, int n_tokens,
+                                            float* out_rows, cudaStream_t stream) {
+    using A = C3AttnDims;
+    if (!inited_ || stream == nullptr || out_rows == nullptr) return cudaErrorInvalidValue;
+    C3_GPU_CUDA_CHECK(prefill_chunk(slot, tokens, n_tokens, nullptr, false, stream));
+    const int d_model = A::kDModel;
+    for (int j = 0; j < n_tokens; ++j) {
+        C3_GPU_CUDA_CHECK(cudaMemcpyAsync(d_x_, d_x_chunk_ + (size_t)j * (size_t)d_model,
+                                          sizeof(float) * (size_t)d_model,
+                                          cudaMemcpyDeviceToDevice, stream));
+        C3_GPU_CUDA_CHECK(
+            c3_gpu_launch_rmsnorm(d_x_, weights_.final_norm, d_x_norm_, d_model,
+                                  C3Mamba2Dims::kRmsEps, stream));
+        C3_GPU_CUDA_CHECK(c3_gpu_launch_f32_to_bf16(d_x_norm_, d_x_bf16_, d_model, stream));
+        C3_GPU_CUDA_CHECK(c3_gpu_cublas_rc(blas_.gemv_bf16(weights_.lm_head, d_x_bf16_,
+                                                           d_logits_, kC3GpuVocab, d_model,
+                                                           stream)));
+        C3_GPU_CUDA_CHECK(cudaMemcpyAsync(out_rows + (size_t)j * (size_t)kC3GpuVocab, d_logits_,
+                                          sizeof(float) * (size_t)kC3GpuVocab,
+                                          cudaMemcpyDeviceToHost, stream));
+    }
+    C3_GPU_CUDA_CHECK(cudaStreamSynchronize(stream));
+    return cudaSuccess;
+}
+
 // ---- the parity check's debug readbacks (not part of the serving path) ----
 
 cudaError_t C3GpuEngine::debug_read_hidden(int slot, float* host, cudaStream_t stream) {

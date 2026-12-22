@@ -166,6 +166,16 @@ target_compile_options(c3_logits_dump_test PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
     $<$<CXX_COMPILER_ID:MSVC>:/W4>)
 
+# The --path-parity report arithmetic's test (c3_path_parity.hpp): the top-2 read's tie-break
+# (lower id wins, the engine's greedy rule) and gap, and the per-file report's counters, flip
+# records and max/mean abs on hand-checkable synthetic rows.  CPU only.  The TIMEOUT keeps a
+# regression from hanging the suite.
+add_executable(c3_path_parity_test c3_path_parity_test.cpp)
+target_include_directories(c3_path_parity_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(c3_path_parity_test PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
+    $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+
 # The prompt-prefix checkpoint test: the hit/miss decision logic, the Mamba-2 snapshot/restore
 # equivalence (continuing from a saved layer snapshot == a full fresh run, bitwise), and the
 # attention position-boundary equivalence (the stale KV a previous generation left behind is
@@ -242,6 +252,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR OR STRATA_BUILD_TESTS)
   add_test(NAME c3_e2e_test COMMAND c3_e2e_test)
   add_test(NAME c3_logits_dump_test COMMAND c3_logits_dump_test)
   set_tests_properties(c3_logits_dump_test PROPERTIES TIMEOUT 300)
+  add_test(NAME c3_path_parity_test COMMAND c3_path_parity_test)
+  set_tests_properties(c3_path_parity_test PROPERTIES TIMEOUT 60)
   add_test(NAME c3_prefix_cache_test COMMAND c3_prefix_cache_test)
   add_test(NAME c3_host_snap_cache_test COMMAND c3_host_snap_cache_test)
   set_tests_properties(c3_cpu_moe_pool_test PROPERTIES TIMEOUT 300)
