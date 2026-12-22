@@ -1420,6 +1420,10 @@ public:
         prefill_progress_ = std::move(progress);
     }
 
+    // The serve's resume report (the family's RESUME line): called once per prefill from the step, at the
+    // hit, before the chunk loop's first PP.  Empty (the default) on every non-serve path: no-op.
+    void set_resume_hook(std::function<void(size_t)> report) { resume_report_ = std::move(report); }
+
 private:
     bool step_impl(const c3serve::C3GenRequest& req, const std::vector<int>& generated, int& next_id,
                    std::string& err) {
@@ -1448,6 +1452,7 @@ private:
             size_t entry_idx = 0;
             if (c3_ring_hit(ring, req.prompt, reuse, &entry_idx)) {
                 restore_slot_checkpoint_(ring.entries[entry_idx].tag, reuse);
+                if (resume_report_) resume_report_(reuse);   // the family's RESUME line (the hit's reused prefix)
                 start = reuse;
                 std::fprintf(stderr, "[c3] prefix_cache: hit %zu/%zu tokens\n", reuse,
                              req.prompt.size());
@@ -1876,6 +1881,7 @@ private:
     // the prefill's host hooks (set_prefill_hooks)
     std::function<bool()> prefill_stop_;
     std::function<void(size_t, size_t, double, double)> prefill_progress_;
+    std::function<void(size_t)> resume_report_;   // the serve's RESUME line (set_resume_hook; empty: silent)
     std::vector<float> x_;
     std::vector<float> logits_;
     std::vector<float> prob_;   // the sampling workspace (one per step, reused)
@@ -2542,6 +2548,10 @@ public:
         prefill_progress_ = std::move(progress);
     }
 
+    // The serve's resume report (the family's RESUME line) - the CPU engine's set_resume_hook, the same
+    // contract (see there).
+    void set_resume_hook(std::function<void(size_t)> report) { resume_report_ = std::move(report); }
+
     // The checkpoint -> the card: validate every header, upload the trunk, size the expert
     // pool from the free VRAM, init the engine, attach, and fill the pinned expert store.
     bool load(const std::string& model_dir, double vram_experts_mb, std::string& err) {
@@ -2634,6 +2644,7 @@ public:
                     return false;
                 }
                 gpu::bridge::c3_gpu_bridge_set_kv_pos(eng_, cur_slot_, static_cast<int>(reuse));
+                if (resume_report_) resume_report_(reuse);   // the family's RESUME line (the hit's reused prefix)
                 start = reuse;
                 std::fprintf(stderr, "[c3] prefix_cache: hit %zu/%zu tokens\n", reuse,
                              req.prompt.size());
@@ -2668,6 +2679,7 @@ public:
                         const auto snap_t0 = std::chrono::steady_clock::now();
                         std::string snap_err;
                         if (restore_host_snap_(snap_idx, snap_reuse, snap_err)) {
+                            if (resume_report_) resume_report_(snap_reuse);   // the RESUME line, as the ring hit reports
                             start = snap_reuse;
                             const double snap_ms = std::chrono::duration<double, std::milli>(
                                                        std::chrono::steady_clock::now() - snap_t0)
@@ -4343,6 +4355,7 @@ private:
     // the prefill's host hooks (set_prefill_hooks)
     std::function<bool()> prefill_stop_;
     std::function<void(size_t, size_t, double, double)> prefill_progress_;
+    std::function<void(size_t)> resume_report_;   // the serve's RESUME line (set_resume_hook; empty: silent)
 
     // the per-slot prompt-prefix checkpoints (c3_prefix_cache.hpp): the ring's tokens +
     // kv_pos bookkeeping per slot, and the Mamba-2 floats in each slot's pool of device
@@ -4584,6 +4597,8 @@ int run_serve_gpu(const Args& a, const C3Config& cfg) {
             std::fprintf(stderr, "%s\n", c3serve::c3_pp_log_line(done, total, ms, tok_s).c_str());
             std::fflush(stderr);
         });
+    // The resume report: the step's hit count becomes the family's RESUME line, before the first PP/T.
+    engine.set_resume_hook([&session](size_t n) { session.report_reused(n); });
     return run_session_with_stop_reader(session);
 }
 
@@ -4963,6 +4978,7 @@ int run_serve_cpu(const Args& a, const C3Config& cfg, const std::string& gpu_fie
             std::fprintf(stderr, "%s\n", c3serve::c3_pp_log_line(done, total, ms, tok_s).c_str());
             std::fflush(stderr);
         });
+    engine.set_resume_hook([&session](size_t n) { session.report_reused(n); });   // the family's RESUME line
     return run_session_with_stop_reader(session);
 }
 

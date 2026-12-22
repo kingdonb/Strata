@@ -302,6 +302,119 @@ static void t_prefill_only() {
     check_done(outn, "0", "3", "length", "a negative max_new is clamped to a prefill-only request");
 }
 
+static void t_resume_report() {
+    std::printf("c3_serve_proto_test: the resume report (the RESUME line, the DONE's appended fields)\n");
+
+    // A hit: the step reports 100 reused tokens on the prefill call.  The session prints RESUME 100 after the
+    // banner and before the first T, and the DONE keeps the first five fields and appends the family's fields.
+    {
+        C3SessionOptions opts = test_opts();
+        std::istringstream in("GEN 3 5,6,7\nQUIT\n");
+        std::ostringstream out;
+        C3ServeSession* sess = nullptr;
+        C3StepFn step = [&sess](const C3GenRequest&, const std::vector<int>& generated, int& next, std::string&) {
+            if (generated.empty() && sess != nullptr) sess->report_reused(100);
+            next = 42;
+            return true;
+        };
+        C3ServeSession s(in, out, opts, step);
+        sess = &s;
+        const int rc = s.run();
+        const auto lines = split_lines(out.str());
+        check(rc == 0, "the session ends cleanly after the resume report");
+        check(count_lines(lines, "RESUME ") == 1, "one RESUME line for the request");
+        size_t resume_at = lines.size(), t_at = lines.size();
+        for (size_t i = 0; i < lines.size(); ++i) {
+            if (lines[i].rfind("RESUME ", 0) == 0 && resume_at == lines.size()) resume_at = i;
+            if (lines[i].rfind("T ", 0) == 0 && t_at == lines.size()) t_at = i;
+        }
+        check(resume_at < t_at, "the RESUME line precedes the first T line");
+        check(lines.size() > 2 && lines[2] == "RESUME 100", "the line is exactly RESUME 100");
+        const std::string* done = find_line(lines, "DONE ");
+        const auto f = done ? fields(*done) : std::vector<std::string>{};
+        check(f.size() == 9 && f[0] == "DONE" && f[1] == "3" && f[2] == "3" && f[5] == "length" &&
+                  f[6] == "0" && f[7] == "0" && f[8] == "100" &&
+                  std::strtod(f[3].c_str(), nullptr) >= 0.0 && std::strtod(f[4].c_str(), nullptr) >= 0.0,
+              "the hit DONE keeps the first five fields and appends 0 0 100");
+    }
+
+    // A miss: a step that reports 0 prints no RESUME line, and the DONE is byte-for-byte the old shape.
+    {
+        C3SessionOptions opts = test_opts();
+        std::istringstream in("GEN 2 1,2\nQUIT\n");
+        std::ostringstream out;
+        C3ServeSession* sess = nullptr;
+        C3StepFn step = [&sess](const C3GenRequest&, const std::vector<int>& generated, int& next, std::string&) {
+            if (generated.empty() && sess != nullptr) sess->report_reused(0);
+            next = 7;
+            return true;
+        };
+        C3ServeSession s(in, out, opts, step);
+        sess = &s;
+        s.run();
+        const auto lines = split_lines(out.str());
+        check(count_lines(lines, "RESUME ") == 0, "a 0-report prints no RESUME line");
+        const std::string* done = find_line(lines, "DONE ");
+        check(done != nullptr && fields(*done).size() == 6, "the miss's DONE keeps the old 6 fields");
+        check_done(lines, "2", "2", "length", "the miss's DONE is byte-for-byte the old line");
+    }
+
+    // The once-per-GEN guard: a confused step's second report changes nothing on the wire.
+    {
+        C3SessionOptions opts = test_opts();
+        std::istringstream in("GEN 1 5\nQUIT\n");
+        std::ostringstream out;
+        C3ServeSession* sess = nullptr;
+        C3StepFn step = [&sess](const C3GenRequest&, const std::vector<int>& generated, int& next, std::string&) {
+            if (generated.empty() && sess != nullptr) {
+                sess->report_reused(100);
+                sess->report_reused(50);
+            }
+            next = 9;
+            return true;
+        };
+        C3ServeSession s(in, out, opts, step);
+        sess = &s;
+        s.run();
+        const auto lines = split_lines(out.str());
+        check(count_lines(lines, "RESUME ") == 1 && find_line(lines, "RESUME ") != nullptr &&
+                  *find_line(lines, "RESUME ") == "RESUME 100",
+              "the first report wins: one RESUME 100, the second is dropped");
+        const std::string* done = find_line(lines, "DONE ");
+        const auto f = done ? fields(*done) : std::vector<std::string>{};
+        check(f.size() == 9 && f[8] == "100", "the DONE carries the first report's count");
+    }
+
+    // The per-GEN reset: a request after a reporting one (a miss) starts clean.
+    {
+        C3SessionOptions opts = test_opts();
+        std::istringstream in("GEN 3 5,6,7\nGEN 2 1,2\nQUIT\n");
+        std::ostringstream out;
+        C3ServeSession* sess = nullptr;
+        C3StepFn step = [&sess](const C3GenRequest& req, const std::vector<int>& generated, int& next,
+                                std::string&) {
+            if (generated.empty() && sess != nullptr)
+                sess->report_reused(req.prompt.size() > 2 ? 100 : 0);   // a hit, then a miss
+            next = 9;
+            return true;
+        };
+        C3ServeSession s(in, out, opts, step);
+        sess = &s;
+        s.run();
+        const auto lines = split_lines(out.str());
+        check(count_lines(lines, "RESUME ") == 1, "the second request printed no stale RESUME");
+        size_t dones = 0;
+        std::string last;
+        for (const std::string& l : lines)
+            if (l.rfind("DONE ", 0) == 0) {
+                last = l;
+                ++dones;
+            }
+        check(dones == 2 && fields(last).size() == 6 && fields(last)[1] == "2",
+              "the miss's DONE is the old 6-field shape again");
+    }
+}
+
 static void t_unknown_key() {
     std::printf("c3_serve_proto_test: the unknown key=value is ignored\n");
     C3SessionOptions opts = test_opts();
@@ -502,6 +615,7 @@ int main() {
     t_prompt_exceeds_ctx();
     t_malformed();
     t_stop();
+    t_resume_report();
     t_prefill_only();
     t_unknown_key();
     t_gen_done_hook();

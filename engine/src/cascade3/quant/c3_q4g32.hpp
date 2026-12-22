@@ -293,7 +293,13 @@ enum : uint8_t {
     kC3Q4DtypeFP32 = 0,
     kC3Q4DtypeBF16 = 1,
     kC3Q4DtypeQ4G32 = 2,
+    kC3Q4DtypeQ8G32 = 3,  // the v2 trunk/lm_head format; c3_q8g32.hpp owns it
 };
+
+// The Q8G32 row group's on-disk size (2-byte FP16 scale + 32 int8).  The container stays
+// self-contained (c3_q8g32.hpp includes this header, never the reverse); that header's
+// kC3Q8GroupBytes static_asserts agreement with this constant.
+inline constexpr int kC3Q4Q8GroupBytes = 34;
 
 struct C3Q4PackHeader {
     uint32_t version = 0;
@@ -322,6 +328,11 @@ inline uint64_t c3_q4g32_entry_data_bytes(uint8_t dtype, uint64_t rows, uint64_t
         return cols % kC3Q4GroupSize == 0
                    ? rows * (static_cast<uint64_t>(cols / kC3Q4GroupSize) *
                              static_cast<uint64_t>(kC3Q4GroupBytes))
+                   : 0;
+    case kC3Q4DtypeQ8G32:
+        return cols % kC3Q4GroupSize == 0
+                   ? rows * (static_cast<uint64_t>(cols / kC3Q4GroupSize) *
+                             static_cast<uint64_t>(kC3Q4Q8GroupBytes))
                    : 0;
     default:
         return 0;
@@ -377,9 +388,9 @@ inline bool c3_q4g32_pack_entry_append(std::vector<uint8_t>& out, const C3Q4Pack
               " bytes; the container's name field holds 127";
         return false;
     }
-    if (e.dtype > kC3Q4DtypeQ4G32) {
+    if (e.dtype > kC3Q4DtypeQ8G32) {
         err = "tensor '" + e.name + "': dtype " + std::to_string(e.dtype) +
-              " is not one of 0=FP32, 1=BF16, 2=Q4G32";
+              " is not one of 0=FP32, 1=BF16, 2=Q4G32, 3=Q8G32";
         return false;
     }
     const uint64_t expect = c3_q4g32_entry_data_bytes(e.dtype, e.rows, e.cols);
@@ -433,10 +444,12 @@ inline bool c3_q4g32_pack_header_parse(const uint8_t* data, size_t size, C3Q4Pac
     return true;
 }
 
-// Parses entry `index` of the table that follows the header.  Strict: a NUL inside the name
-// field, a known dtype, and a data_bytes matching the dtype's rows x cols footprint.
-inline bool c3_q4g32_pack_entry_parse(const uint8_t* data, size_t size, size_t index,
-                                      C3Q4PackEntry& e, std::string& err) {
+// The entry parser's shared body.  Strict: a NUL inside the name field, a known dtype (the
+// caller's reader passes the highest dtype it knows), and a data_bytes matching the dtype's
+// rows x cols footprint.
+inline bool c3_q4g32_pack_entry_parse_impl(const uint8_t* data, size_t size, size_t index,
+                                           C3Q4PackEntry& e, uint8_t max_dtype,
+                                           std::string& err) {
     err.clear();
     if (size < kC3Q4HeaderBytes) {
         err = "the file is " + std::to_string(size) + " bytes, smaller than the 24-byte header";
@@ -461,9 +474,11 @@ inline bool c3_q4g32_pack_entry_parse(const uint8_t* data, size_t size, size_t i
     e.data_offset = detail::load_u64_le(p + 136);
     e.data_bytes = detail::load_u64_le(p + 144);
     e.dtype = p[152];
-    if (e.dtype > kC3Q4DtypeQ4G32) {
+    if (e.dtype > max_dtype) {
+        const char* known = max_dtype >= kC3Q4DtypeQ8G32 ? "0=FP32, 1=BF16, 2=Q4G32, 3=Q8G32"
+                                                         : "0=FP32, 1=BF16, 2=Q4G32";
         err = "entry '" + e.name + "': dtype " + std::to_string(e.dtype) +
-              " is not one of 0=FP32, 1=BF16, 2=Q4G32";
+              " is not one of " + known;
         return false;
     }
     for (size_t i = 153; i < kC3Q4EntryBytes; ++i) {
@@ -480,6 +495,21 @@ inline bool c3_q4g32_pack_entry_parse(const uint8_t* data, size_t size, size_t i
         return false;
     }
     return true;
+}
+
+// The version-1 parse: dtypes 0-2 only.  Every reader that does not know Q8G32 keeps this one
+// (the Metal engine and the shipped builds parse through it), so a pack carrying a Q8G32 or
+// newer tensor is refused with the dtype line above, never misread.
+inline bool c3_q4g32_pack_entry_parse(const uint8_t* data, size_t size, size_t index,
+                                      C3Q4PackEntry& e, std::string& err) {
+    return c3_q4g32_pack_entry_parse_impl(data, size, index, e, kC3Q4DtypeQ4G32, err);
+}
+
+// The Q8G32-aware parse: the same strict checks with dtype 3 (Q8G32) known.  Readers that
+// understand the v2 trunk format use this one.
+inline bool c3_q4g32_pack_entry_parse_q8(const uint8_t* data, size_t size, size_t index,
+                                         C3Q4PackEntry& e, std::string& err) {
+    return c3_q4g32_pack_entry_parse_impl(data, size, index, e, kC3Q4DtypeQ8G32, err);
 }
 
 static_assert(kC3Q4HeaderBytes == 24, "the container's header is 24 bytes");
