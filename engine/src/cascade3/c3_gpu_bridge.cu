@@ -116,6 +116,19 @@ int c3_gpu_bridge_kv_pos(C3GpuBridge engine, int slot) {
     return engine == nullptr ? -1 : impl(engine).kv_pos(slot);
 }
 
+// The KV cache's active geometry (the snapshot bookkeeping and the startup log read these).
+C3KvDtype c3_gpu_bridge_kv_dtype(C3GpuBridge engine) {
+    return engine == nullptr ? C3KvDtype::BF16 : impl(engine).kv_dtype();
+}
+
+int c3_gpu_bridge_kv_tier(C3GpuBridge engine) {
+    return engine == nullptr ? 0 : impl(engine).kv_tier();
+}
+
+size_t c3_gpu_bridge_kv_bytes_per_token(C3GpuBridge engine) {
+    return engine == nullptr ? 0 : impl(engine).kv_bytes_per_token();
+}
+
 int c3_gpu_bridge_preload_expert_vram(C3GpuBridge engine, int gid, void* stream) {
     if (engine == nullptr) return cudaErrorInvalidValue;
     return static_cast<int>(
