@@ -275,6 +275,18 @@ class C3ServeSession {
     void request_stop() { stop_.store(true, std::memory_order_release); }
     bool stop_requested() const { return stop_.load(std::memory_order_acquire); }
 
+    // The step's resume report: the prefix cache's reused count for the running request (the family's RESUME
+    // line, ncx_serve.inc's shape; server.py's live gauge and pacing read it).  The engine calls it from the
+    // step during the prefill, before its first PP line, so the line lands before every PP and T.  n = 0 (a
+    // miss) prints nothing, and one GEN prints at most one line.  The count is kept for the DONE's appended
+    // fields (emit_done, the family's engine 0.1.3+ shape).
+    void report_reused(size_t n) {
+        if (n == 0 || resume_said_) return;
+        resume_said_ = true;
+        reused_ = n;
+        say("RESUME " + std::to_string(n));
+    }
+
     // One input line, no trailing newline.  False when the session is over (QUIT, EXIT).  Public so a host with
     // its own stdin reader can drive the loop itself; run() is the plain single-threaded shape.
     bool handle_line(const std::string& line) {
@@ -325,6 +337,8 @@ class C3ServeSession {
             say_err(err);
             return;
         }
+        resume_said_ = false;       // a fresh request reports at most once: no stale RESUME, no stale DONE fields
+        reused_ = 0;
         const size_t pt = req.prompt.size();
 
         // The prefill: the whole prompt is read and the first token is sampled in the first step call.  A stop
@@ -402,9 +416,14 @@ class C3ServeSession {
     void emit_token(int id) { say("T " + std::to_string(id)); }
 
     void emit_done(int made, size_t prompt_tokens, C3Finish finish, double prompt_ms, double decode_ms) {
-        char buf[96];
-        std::snprintf(buf, sizeof buf, "DONE %d %zu %.2f %.2f %s", made, prompt_tokens, prompt_ms, decode_ms,
-                      c3_finish_name(finish));
+        char buf[128];
+        if (reused_ > 0) {  // the family's fields (server.py's _parse_done reads reused at f[8] under len(f) >= 9)
+            std::snprintf(buf, sizeof buf, "DONE %d %zu %.2f %.2f %s 0 0 %zu", made, prompt_tokens, prompt_ms,
+                          decode_ms, c3_finish_name(finish), reused_);
+        } else {
+            std::snprintf(buf, sizeof buf, "DONE %d %zu %.2f %.2f %s", made, prompt_tokens, prompt_ms, decode_ms,
+                          c3_finish_name(finish));
+        }
         say(buf);
     }
 
@@ -435,6 +454,8 @@ class C3ServeSession {
     C3SessionOptions opts_;
     C3StepFn step_;
     std::atomic<bool> stop_{false};
+    bool resume_said_ = false;   // this GEN's resume report is already out (one RESUME line per request)
+    size_t reused_ = 0;          // the report's count; the DONE carries it when > 0 (emit_done)
 };
 
 }  // namespace strata::cascade3::serve
