@@ -84,3 +84,28 @@ Branch `feature/001103-other-sync-upstream` from `main` (mirrors PR #132 flow). 
 - Every file under `terminal/data/` needs exactly one ruling in wolf.json (`keep` / `remove` / `sources`); a new upstream file stops the bake with a named message. v0.2.38 adds exactly one: `glimmer-sources.json`.
 - Fork vs upstream `settings-register.json` additions sit at different line offsets, so the file auto-merges despite both sides appending hundreds of lines.
 - The mock feed in `test_fork_wolf_release.py` is the only place `carried`/`left_out` counts are pinned — adding a shape to `feed.shapes` requires touching both the mock feed builder and the assertions.
+
+## Implementation Notes (in progress)
+
+**Merge (done, commit `3d7af6d3c` on `feature/001103-sync-upstream-v0238-and`):** 15 real conflicts (11 of the 26 candidates auto-merged, incl. `settings-register.json`). All resolutions were unions of fork additions + upstream glimmer. Key structures:
+- `server.py` (9 hunks): upstream refactored `sampling_keys` — new `_penalty_keys` helper + a `muse` branch; the fork's `cascade3` kwarg/delegation re-added on top of upstream's structure. Imports unioned (`cascade3_kind` + `muse_kind`/`muse_dialect`, `remote_api` + `muse_vision`). `set_family` chain and strict-model check carry both `cascade3` and `muse` clauses.
+- `runner.py`: fork's cascade-3 engine-args block + upstream's glimmer block kept in sequence (mutually exclusive conditions); `is_cascade3` + `is_glimmer` methods, both in `is_native_strata_family`.
+- `app/host/server/index.mjs`: resolved with a script — fork's side as base (tool-approval `extra:{...(ask?{tools}:{strata_mcp:...posture==='bypass'})}`) + upstream's `glimmerLocal` local and `glimmerLocal?glimmerEffortWord(thinkKey):` inserted into the effort chain.
+- `shape_engine.py`: glimmer is "the fifth" upstream / cascade3 is "the fifth" fork-side → merged comment now says sixth for glimmer; `PROGRAM_TITLES` carries both.
+- After resolution: all 60 changed .py files compile (ast.parse); `git diff v0.2.38 HEAD` shows only fork additions (252 files, +72658/−225).
+
+**Wolf config (done):** `wolf.json` shapes `[inkling2, nemochonk, cascade3, glimmer]` + `keep` gains `terminal/data/glimmer-sources.json`; `wolf.policy.json` gains the glimmer family (repos GSQ/Unsloth/meta-models, arch muse-glimmer, program strata-glimmer), `^strata-glimmer-` in release_assets, `glimmer` appended to recommend. `refuse_in_names` unchanged as designed.
+
+**Train-policy module updates (done) in `terminal/strata_control/train_policy.py` (fork-owned):**
+- `_SETUP_REVIEWED` += `glimmer_intel_setup`, `install_glimmer`, `mac_glimmer_setup` — read first: all three end in `install_glimmer(a, family, ...)` (auto-wrapped); downloads go through `glimmer_family.urls_for` → guarded `download()` with sha256 pins.
+- `DIRECT_FETCH_REVIEWED` += `setup.py`: upstream's `_probe_strata_health` (127.0.0.1 `/health` stale-server probe, glimmer single-pass-update work) — localhost-only, nothing downloaded.
+
+**test_fork_train_policy.py — ALL GREEN (95 passed, 70 subtests).** Updates: GLIMMER constant + import; families/recommend tuples; 10 × offer-words strings (watch line-wrap in string literals — 3 occurrences needed a second pass); `BakedCopy.test_3` renamed to "four families" (catalog sizes[GLIMMER] = `glimmer_family.BUILDS` only — the MCP catalog lists `models`, not `legacy_models`); install-enum checks: the tool's `model` enum is `strata_mcp.own_size_names()` = own-path families' `models` keys in table order with **first-occurrence dedupe** — Ling-3.2's `GSQ-RCO-IQ3_S` and Qwen3.6's `UD-Q4_K_XL`/`Q8_0` shadow glimmer's same-named builds, so the set is pinned (18 names), not the order; the install-tool error wording check now verifies `model must be one of: <names ⊆ train sizes>`; `nvfp4`/`iq3_xxs` dropped from forbidden-word lists (they are glimmer's own words now; `names_left_out` still guards left-out models); `test_4` ram-lines `offered` gains glimmer.
+
+**Remaining (in order):**
+1. `test_fork_wolf_release.py`: 7 failed + 24 errors. Root cause confirmed: the mock upstream feed has no glimmer engine entries → `_carry_train` raises `upstream's feed has no engine for the shape glimmer` (fork_release.py:781), which errors the Carry/Audit/Notes fixtures. Fix: add glimmer engine entries to the mock feed builder (`engine_entry(...)` shapes list — currently "all five shapes on three systems"), then update pinned assertions: `TrainFile.test_the_policy_names_the_same_shapes_as_the_feed` (shapes + policy shapes sets), `test_the_wolf_train_is_what_the_owner_settled` (pinned wolf.json fields), `test_what_the_reworded_option_rows_say_is_what_the_code_does` (kv/mtp rows may gain glimmer words), Carry `carried` counts (`{"glimmer": N}`) and `left_out.shapes`, plus any audit expectations listing carried shapes.
+2. `tools/check_no_ggml.py --sources` (expect 0 problems incl. `engine/src/glimmer/`).
+3. Cascade-3 standalone CMake + CTest (`.scratch/build-c3`, timeout-wrapped).
+4. Bake rehearsal in a throwaway `git worktree` (`python tools/fork/fork_release.py bake --train wolf`).
+5. Docs: WOLF.md (four families + drafter/mmproj sidecar note), FORK.md (flat-assets note + version bumps), AGENTS.md already at 0.2.38/engine 0.1.90 via the merge.
+6. ELI5 release-notes draft in the PR description; PR via `propose_pull_request` against kingdonb/Strata main.
