@@ -1,8 +1,9 @@
 # The Wolf release train
 
 Wolf is a second release train of this fork (kingdonb/Strata). A Terminal installed from it offers, downloads and
-starts only models of Western origin. Today that is three families: **Inkling-2-Mini** (Thinking Machines),
-**NemoChonk-Nano-95B-A7B** (Mistral AI), and **Nemotron-Labs-Cascade-3-30B-A3B** (NVIDIA, Linux CUDA 13).
+starts only models of Western origin. Today that is four families: **Inkling-2-Mini** (Thinking Machines),
+**NemoChonk-Nano-95B-A7B** (Mistral AI), **Nemotron-Labs-Cascade-3-30B-A3B** (NVIDIA, Linux CUDA 13), and
+**Meta Muse-Glimmer 1.5 30B** (Meta Superintelligence Labs, added with upstream v0.2.38).
 
 The train is named after the Wolf Amendment, the United States rule that bars NASA from bilateral work with China.
 The owner's rule for this train uses the same words: **no bilateral coordination**. It is the owner's rule for this
@@ -48,6 +49,7 @@ third parties.
 | Inkling's DFlash 2 drafter | Inco AI, Inc., United States (its founders name UC San Diego and NVIDIA on the company's own page); trained for Inkling-2-Mini | **in** | Owner, 2026-12-19 |
 | `nemochonk` (Ultra, Compact, the picture reader, the DMTP5 drafter) | Mistral AI, France | **in** | Hugging Face only: the two ModelScope mirrors are dropped |
 | `cascade-3` (Nemotron-Labs-Cascade-3-30B-A3B Q4G32 `.c3q` pack quantized from NVIDIA's BF16 weights at `kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata`) | NVIDIA, United States | **in** (Linux CUDA 13) | Owner, 2026-12-20/21. Fork-built sibling engine `strata-cascade3` (`feed.fork_shapes: ["cascade3"]`, [CASCADE3.md](CASCADE3.md)) |
+| `glimmer` (Meta Muse-Glimmer 1.5 30B: ISTA-DASLab's GSQ-RCO builds, Unsloth's and Meta's GGUF builds, the DFlash drafter file and the picture reader beside the model) | Meta Superintelligence Labs, United States | **in** (CUDA, HIP, SYCL, Metal) | Owner, 2026-12-22, with upstream v0.2.38 (`strata-glimmer` 0.1.90). Its companion file `dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf` shares a name with Qwen's blocked DFlash2 drafter but is Meta's own, gated by the policy's repo list |
 | `qwen`, `swift`, `coder`, `unsloth`, `gyro`, `nvfp4` | all built on Qwen3.8-Flash-Next (Qwen team, Alibaba Cloud) | out | Chinese base, whoever made the build |
 | `qwen36`, `qwen4-35b-a3b` | Qwen | out | |
 | `ornith` | Ornith AI | out | Derived from Qwen (owner, 2026-12-19) |
@@ -82,10 +84,12 @@ machine is a different install; a Wolf Terminal does not hand over to it.
 
 ## What a Wolf Terminal does differently
 
-- **It lists two families.** The Terminal menu, `strata launch`, the MCP tools and setup all read one catalog, and
+- **It lists four families.** The Terminal menu, `strata launch`, the MCP tools and setup all read one catalog, and
   the catalog holds only the families the train's policy file names. A new family that upstream adds later is not
-  listed until somebody adds it to the policy file: the list is an allow-list.
-- **It recommends from those two.** Inkling-2-Mini first, then NemoChonk, by what fits the computer.
+  listed until somebody adds it to the policy file: the list is an allow-list. Muse-Glimmer 1.5 came in exactly that
+  way with the v0.2.38 sync.
+- **It recommends from those four.** Inkling-2-Mini first, then NemoChonk, Cascade-3 and Muse-Glimmer, by what fits
+  the computer.
 - **It refuses the others by name.** `--family qwen`, a Qwen size such as `--model q2_0`, and `--images qwen-image`
   stop with exit code 2 and a sentence that names the train. Setup reads the option as upstream's parser does, so a
   shortened `--fam` and a family given twice are refused too. A setup that names no model stops with upstream's own
@@ -103,13 +107,15 @@ machine is a different install; a Wolf Terminal does not hand over to it.
 - **One family's own commands are off.** `strata drafting` plans and fetches only Inkling's drafter. For another
   family it stops with exit code 2. `strata models update`, `strata models move-to-main` and setup's matching
   switches belong to Qwen4 and are refused.
-- **Its MCP server speaks for the two families.** The instructions, the tool descriptions and the install tool's
+- **Its MCP server speaks for the four families.** The instructions, the tool descriptions and the install tool's
   choices name only them. A model of another family left on the disk is listed apart, under
   `not_run_by_this_release`, and is not started. It can still be removed.
 - **It reads its own feed.** The feed's channel is `wolf`, not `stable`. A Wolf Terminal refuses upstream's feed and
   the mbp.rtx feed, and those Terminals refuse the Wolf feed, by key and by channel.
-- **It does not need the main `strata` engine.** Both families have their own engine program, so the feed lists
-  only the `inkling2` and `nemochonk` engines, upstream's own packages with upstream's signatures.
+- **It does not need the main `strata` engine.** Every family has its own engine program, so the feed lists only
+  the `inkling2`, `nemochonk` and `glimmer` engines — upstream's own packages with upstream's signatures — and the
+  fork's own `cascade3` package. Muse-Glimmer's DFlash drafter file and its picture reader come beside the model
+  from the repos the policy names; `strata drafting` stays Inkling-only.
 
 `python -m strata_control.train_policy --show` (from the Terminal's folder) prints the policy in force.
 `--selftest --expect wolf` exits 0 only when the release is whole. It checks that each hooked file carries its
