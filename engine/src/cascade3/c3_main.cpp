@@ -2284,6 +2284,14 @@ constexpr size_t kGpuStageBytes = static_cast<size_t>(16) << 20;  // the pinned 
 // its own cap; 512 amortizes off-card expert PCIe transfers 4x over 128 on a 16 GB card).
 constexpr int kC3ServePrefillChunk = 512;
 
+// The serve prefill's interior-checkpoint grid, in prompt tokens (the CUDA serve's shape of the
+// Metal serve's kC3MetalCheckpointGrid, which this file may not include).  A chunk is clipped so
+// it ends on a grid point, and the LAST grid point below the prompt's end is saved as the slot's
+// one interior checkpoint: the retry or re-asked prompt that shares the prompt's beginning but
+// not its tail can never pass the strict-extension hit rule against the end-of-prompt
+// checkpoint, and the grid boundary is the longest reuse the rule allows.
+constexpr size_t kC3CheckpointGrid = 1024;
+
 // The plan line's one unit is GiB; the pool and the per-expert numbers read better in MiB.
 std::string mib(uint64_t bytes) {
     char buf[32];
@@ -2734,6 +2742,13 @@ public:
                 const int chunk = kC3ServePrefillChunk < prefill_chunk_cap_
                                       ? kC3ServePrefillChunk
                                       : prefill_chunk_cap_;
+                // The one interior checkpoint this prefill saves: the LAST grid point below the
+                // prompt's end (kC3CheckpointGrid).  save_interior_checkpoint_ is best-effort and
+                // silent on the paths that skip it; see there.
+                const size_t last_grid =
+                    n_prompt > kC3CheckpointGrid
+                        ? ((n_prompt - 1) / kC3CheckpointGrid) * kC3CheckpointGrid
+                        : 0;
                 size_t i = start;
                 while (i < n_prompt) {
                     if (prefill_stop_ && prefill_stop_()) {
@@ -2741,7 +2756,10 @@ public:
                         err = c3serve::kC3StoppedErr;
                         return false;
                     }
-                    const size_t take = std::min<size_t>(static_cast<size_t>(chunk), n_prompt - i);
+                    size_t take = std::min<size_t>(static_cast<size_t>(chunk), n_prompt - i);
+                    // A chunk ends on the checkpoint grid, so the interior save below lands on an
+                    // exact boundary from any start (the Metal serve's chunk shape).
+                    take = std::min<size_t>(take, kC3CheckpointGrid - i % kC3CheckpointGrid);
                     const bool last = (i + take == n_prompt);
                     const bool tail_sampled = sampled && last;
                     const gpu::C3SampleParams p{req.temperature, req.top_p, req.top_k};
@@ -2762,6 +2780,12 @@ public:
                         }
                     }
                     i += take;
+                    if (i == last_grid) {
+                        const std::vector<int> upto(
+                            req.prompt.begin(),
+                            req.prompt.begin() + static_cast<std::ptrdiff_t>(i));
+                        save_interior_checkpoint_(upto);
+                    }
                     pp_fire(i);
                     pp_done = i;
                 }
@@ -4103,6 +4127,62 @@ private:
                      gpu::bridge::c3_gpu_bridge_kv_pos(eng_, cur_slot_), pair, &evicted);
         if (evicted != kC3PrefixRingNoTag) ckpt_pools_[slot].free_pairs.push_back(evicted);
         return true;
+    }
+
+    // The prefill's one interior checkpoint (kC3CheckpointGrid), called from the chunked road's
+    // chunk loop when it reaches the prompt's last grid point.  Best effort throughout - the
+    // interior checkpoint is an optimization the client never asked for, unlike the final save
+    // above whose contract stays fatal - so a full ring (no interior entry to replace: the slot's
+    // turn checkpoints keep their pairs) or a failed save is logged and the prefill goes on.
+    //
+    // What a mid-prefill save sees (verified): c3_gpu_bridge_save_slot_states enqueues its D2D
+    // copies on the serve stream and returns with the stream synchronized, so every chunk
+    // enqueued so far has completed and the captured conv/SSM is exactly prompt[0, g)'s state;
+    // kv_pos is the host scalar prefill_chunk advances per call, g at this boundary - no extra
+    // sync, no readback.  The reused interior pair is overwritten in place (the old interior
+    // state is dead either way: on the hit road the restore copied it into the live slot and
+    // completed before this prefill ran).
+    void save_interior_checkpoint_(const std::vector<int>& tokens) {
+        const size_t slot = static_cast<size_t>(cur_slot_);
+        C3PrefixRing& ring = slot_rings_[slot];
+        size_t pair = kC3PrefixRingNoTag;
+        for (const C3PrefixRingEntry& e : ring.entries)
+            if (e.interior) pair = e.tag;  // the interior save overwrites the same pair
+        if (pair == kC3PrefixRingNoTag) {
+            if (ring.entries.size() >= kC3PrefixRingCapacity) {
+                std::fprintf(stderr, "[c3] prefix_cache: interior checkpoint skipped: the slot's "
+                                     "checkpoint ring is full\n");
+                return;
+            }
+            std::string alloc_err;
+            if (!take_ckpt_pair_(pair, alloc_err)) {
+                std::fprintf(stderr, "[c3] prefix_cache: interior checkpoint skipped: %s\n",
+                             alloc_err.c_str());
+                return;
+            }
+        }
+        const int rc = gpu::bridge::c3_gpu_bridge_save_slot_states(
+            eng_, cur_slot_, ckpt_pools_[slot].conv[pair], ckpt_pools_[slot].ssm[pair], stream_);
+        if (rc != 0) {
+            std::fprintf(stderr, "[c3] prefix_cache: interior checkpoint skipped: %s\n",
+                         cudaGetErrorString(static_cast<cudaError_t>(rc)));
+            // The reused pair may have lost its bytes to the failed copy: the entry cannot
+            // survive it.  A fresh pair (no interior entry existed) was never ring-referenced.
+            size_t dropped = kC3PrefixRingNoTag;
+            if (c3_ring_drop_interior(ring, &dropped))
+                ckpt_pools_[slot].free_pairs.push_back(dropped);
+            else
+                ckpt_pools_[slot].free_pairs.push_back(pair);
+            return;
+        }
+        size_t evicted = kC3PrefixRingNoTag;
+        const size_t idx =
+            c3_ring_save_interior(ring, tokens,
+                                  gpu::bridge::c3_gpu_bridge_kv_pos(eng_, cur_slot_), pair,
+                                  &evicted);
+        if (evicted != kC3PrefixRingNoTag) ckpt_pools_[slot].free_pairs.push_back(evicted);
+        if (idx == kC3PrefixRingNoTag)  // defensive: the save was skipped, recycle the fresh pair
+            ckpt_pools_[slot].free_pairs.push_back(pair);
     }
 
     // ---- the host-RAM conversation snapshot cache (c3_host_snap_cache.hpp) ----
