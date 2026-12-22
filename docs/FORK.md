@@ -195,7 +195,10 @@ workflow, so that the Wolf train's package is built and signed by the workflow w
 GitHub's Mac runners are busy, the owner's Mac takes the job ([MAC_RUNNER.md](MAC_RUNNER.md)). If that becomes the
 usual case, a permanent runner is the next step; it is not set up today.
 
-**Not measured:** how long Fork check takes, and what it would have caught on past pull requests.
+**Measured:** on its own pull request (#163, commit `a12d62868`, GitHub's `ubuntu-24.04`) Fork check took 349 seconds:
+0 cleanroom problems, 292 Python tests passed and 1 skipped, 14 of 14 Cascade-3 CTest. Its first run found a real
+miss: `test_fork_wolf_e2e.py` had failed since the v0.2.38 sync, and the Wolf workflow runs that file with
+`continue-on-error`, so nothing had shown it. **Not measured:** what it would have caught on earlier pull requests.
 
 ## Releasing from the fork
 
