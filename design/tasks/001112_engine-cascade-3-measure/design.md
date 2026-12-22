@@ -202,6 +202,36 @@ measures the 6 files; the chat rows land in the docs section afterwards). Report
 - Not run: RTX 5060 Ti, sm_120 hardware, Metal build, `tools/check` full sweep (skipped per
   the sandbox policy; the fork-check's own steps are covered above).
 
+## Implementation notes (added while implementing)
+
+- **The diff measured 632 lines with everything in one branch** (the chat ids + README + docs
+  rows are ~96 of them), so the reviewer's pre-approved split applies: slice 1 = the mode +
+  the six `.ids` results (551 lines, PR from `feature/001112-cascade-3-path-parity`); slice 2
+  = the two chat prompts + README subsection + the docs table's 8-row extension (PR from
+  `feature/001112-cascade-3-chat-prompts`, stacked on slice 1).
+- **Run-to-run finding (measured, reported in the docs):** the decode path's staged rows
+  reproduced exactly across reruns (prose-02 and chat-02, each run twice); the chunked
+  prefill's rows did not — prose-02's second run flipped 8 positions instead of 9, four
+  prefill top-2 gaps moved 0.002-0.03, max_abs 3.213 -> 3.532 with mean_abs unchanged to the
+  four printed decimals. Both runs' flips sat in the same near-tie band. Plausible carrier:
+  the batched cuBLAS GEMM path's run-to-run algorithm choice; not chased further
+  (measurement-only ticket).
+- Gotcha: `git reset --hard` during branch surgery wiped the uncommitted README + docs edits
+  (the chat `.ids` files were safe — they were committed). Commit before restructuring
+  branches.
+- `tools/test_cascade3_pack_compare.py`'s `PROMPT_NAMES` is a fixed six-item list, so the
+  chat files (75/180 ids, outside the 250-350 band) need no test change — the README notes
+  why they sit outside it.
+- The chat capture used the repo's own renderer (`terminal/serve/frontend.py`'s
+  `ChatTemplate.render`, the class `server.py` constructs) — not a hand-written template —
+  per the design review.
+- Build recipe that worked: `.venv/bin/cmake -S engine/src/cascade3 -B .scratch/build-c3 -G
+  Ninja -DCMAKE_MAKE_PROGRAM=$PWD/.venv/bin/ninja` (a stale cache from another task breaks
+  the default configure; wipe and pass the venv's ninja explicitly). Docker: the engine dir's
+  own `docker/Dockerfile` shows the exact flags (`-DSTRATA_CASCADE3_CUDA=ON
+  -DCMAKE_CUDA_ARCHITECTURES=89`); the devel image needs `apt-get install cmake ninja-build`
+  at run time.
+
 ## Notes for the implementing agent (things the research established)
 
 - The decode path's row readback already exists (`decode_step` with the host-logits tail /
