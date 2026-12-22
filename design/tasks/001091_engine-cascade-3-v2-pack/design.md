@@ -76,8 +76,8 @@ the same width Q4G32 and the CUDA warps use, so every Cascade-3 projection width
    predictions. The tested AVX2+F16C GEMV and the `-128` decode rule stay.
 
 6. **Expected pack arithmetic (to be replaced by the measured numbers in the PR).** With
-   embeddings included: BF16 bucket 4,388,536,320 B → Q8G32 4,388,536,320 × 8.5/16 ≈
-   2,330,786,170 B (2.171 GiB); routed experts unchanged 15.39 GiB; exact FP32 0.03 GiB; total
+   embeddings included: BF16 bucket 4,388,536,320 B → Q8G32 4,388,536,320 × 8.5/16 =
+   2,331,409,920 B (2.171 GiB); routed experts unchanged 15.39 GiB; exact FP32 0.03 GiB; total
    ≈ 17.6 GiB vs the v1 pack's 20,948,321,024 B. The quantizer's summary prints the exact
    buckets; the PR reports the measured file sizes in bytes beside the v1 pack's.
 
@@ -138,6 +138,34 @@ Long runs go detached (`nohup … > .scratch/<name>.log 2>&1 &`), logs and artif
 6. **PR:** rebase onto `main`, fill the template in order, list every command + machine + count,
    the "Not run" list (Metal build, GPU run of any kind, `tools/check`), and no speed/VRAM
    claims anywhere.
+
+## Implementation Notes (as the work lands)
+
+- Split into two PRs per the reviewer and guideline 6 (total diff ≈ 890 lines):
+  **PR 1** = format + container dtype + tests (`c3_q8g32.hpp`, the `c3_q4g32.hpp` dtype work,
+  `c3_q8g32_test.cpp`, both CMake registrations); **PR 2** = `--q8-trunk` + CPU read + docs +
+  the numbers, stacked on PR 1, proposed only when every Done-when line has evidence.
+- The full cascade3 build does **not** fold `quant/` in (`add_subdirectory(quant)` is a
+  planned one-liner nobody pulled), so Fork check's ctest never ran the quant tests — not even
+  the pre-existing `c3_q4g32_test`. Registered `c3_q8g32_test` at the cascade3 top level beside
+  `c3_parallel_read_test` (the established pattern for subdir tests) so Fork check runs it:
+  full-build ctest is now 16/16.
+- GCC 15 gotcha: a lambda inside a `target("avx2,...")`-attributed function does **not**
+  inherit the attribute — its body compiles as baseline ISA and the always_inline intrinsics
+  fail with "target specific option mismatch". The spike's AVX2 GEMV used a lambda; converted
+  to a small attributed helper (`c3_q8g32_dot_grp_`), matching `c3_q4g32_avx2.hpp`'s no-lambda
+  shape. (The spike's 3/3 predates this toolchain.)
+- Corrected arithmetic: 4,388,536,320 × 8.5/16 = **2,331,409,920** B (2.171 GiB) — an earlier
+  draft said 2,330,786,170; the test pins the right number.
+- Reviewer additions baked in: `--q8-trunk-no-embed` (12 lines, reversible decision), the
+  embedding table always gets its own RMS row plus an embeddings-bytes line in the summary,
+  and the KL table uses the `-short` prompt files (6 × 64 ids = 384 positions, ≈1 h per pack
+  at 0.11 tok/s).
+- Synthetic end-to-end check (scratch, not committed): a hand-written BF16 safetensors model
+  dir through `c3_quantize` in all three modes (default unchanged; `--q8-trunk` → dtype 3 on
+  disk; `--q8-trunk-no-embed` → BF16 table; conflict refused; RMS table right) and both packs
+  through the real binary's pack reader (both parse, both fail at the same clear shape line —
+  the tiny synth model cannot satisfy the real 52-block config).
 
 ## Learnings for the next agent
 
