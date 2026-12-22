@@ -56,9 +56,20 @@ BLOCKS = 52
 EXPERTS = 2944
 VOCAB = 131_072
 DEFAULT_CONTEXT = 131_072
-MAX_CONTEXT = 131_072
-CONTEXTS = (4096, 8192, 16384, 32768, 65536, 131072)
-KV_BYTES_PER_TOKEN = 6144       # BF16 KV planes per token per slot
+#: What quality is verified to; the "past the trained context" note starts above it.
+TRAINED_CONTEXT = 131_072
+#: The serve ceiling the engine accepts today (c3plan::KV_CTX_CEILING; the engine clamps there
+#: and notes it). One entry of its own so the 1M bump is one word when the engine's paged KV lands:
+#: MAX_CONTEXT here, CONTEXTS, and the engine ceiling move together.
+MAX_CONTEXT = 524_288
+MAX_CONTEXT_NEXT = 1_048_576
+CONTEXTS = (4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288)
+KV_BYTES_PER_TOKEN = 6144       # BF16 KV planes per token per slot (the shipped default)
+#: KV planes' bytes per token per slot by storage dtype (engine --kv-dtype: c3_kv_bytes_per_token).
+KV_DTYPE_RATES = {"bf16": 6144, "q8": 3120, "fp8": 3120}
+#: Spellings a launch may type for the same dtype: NemoChonk's q8_0 is this family's q8,
+#: Qwen-style fp16 maps to the BF16 planes (the engine has no fp16 KV).
+KV_DTYPE_ALIASES = {"bf16": "bf16", "q8": "q8", "q8_0": "q8", "fp8": "fp8", "fp16": "bf16"}
 MAMBA_STATE_MIB_PER_SLOT = 48.0 # FP32 Mamba-2 state per slot
 TRUNK_GIB = 4.10
 EXPERT_MIB_Q4G32 = 5.35
