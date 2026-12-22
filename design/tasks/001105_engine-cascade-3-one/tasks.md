@@ -1,0 +1,76 @@
+# Implementation Tasks: Cascade-3 Interior Prefix Checkpoint for Retried and Re-asked Prompts
+
+## Setup
+
+- [ ] Create the feature branch from `main` (record the rebase-point SHA; currently 810d8cb23) and
+      build the BASELINE CUDA binary (docker `nvidia/cuda:13.0.2-devel-ubuntu24.04`,
+      `-DCMAKE_CUDA_ARCHITECTURES=89`, `-Wall -Wextra`) from it; stash the binary and the CUDA
+      runtime libs under `.scratch/` for the before/after perf comparison. Check `nvidia-smi` and
+      record GPU occupancy (shared GPU).
+- [ ] Download the real pack `kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata` (19.51 GiB)
+      into `.scratch/` if not already present; confirm ~310 GB free disk.
+
+## Code
+
+- [ ] `engine/src/cascade3/c3_prefix_cache.hpp`: add `bool interior = false;` to
+      `C3PrefixRingEntry`; add `c3_ring_save_interior(...)` with the replace-in-place / insert /
+      skip-when-full-and-no-interior semantics (never evicts a non-interior entry); keep
+      `c3_ring_save`, `c3_ring_hit`, `c3_ring_prune` byte-for-byte unchanged so Metal and the CPU
+      serve compile and behave as today.
+- [ ] `engine/src/cascade3/c3_prefix_cache_test.cpp`: add `test_ring_interior_entries()` covering —
+      interior saved into an empty ring; replaced in place by the next interior save (count and
+      non-interior entries untouched, stamp bumped); a next interior save never evicts a
+      non-interior entry (evicted_tag == kC3PrefixRingNoTag); interior save skipped when the ring
+      is at capacity with no interior entry; `c3_ring_hit` finds it for (a) the identical prompt
+      (with a longer equal-size conversation entry present, the interior wins via the
+      strict-extension rule) and (b) a prompt diverging after the grid point; missed for a prompt
+      diverging before it; `c3_ring_prune` keeps/drops it by the same rule; a plain
+      `c3_ring_save` does not disturb the interior entry. Register the function in `main()`.
+- [ ] `engine/src/cascade3/c3_main.cpp`: add `kC3CheckpointGrid = 1024` beside
+      `kC3ServePrefillChunk` (comment: mirrors Metal's grid; metal/ is read-only); in
+      `GpuEngine::step`'s chunked road compute `last_grid`, clip `take` with
+      `kC3CheckpointGrid - i % kC3CheckpointGrid`, and after `i += take` call
+      `save_interior_checkpoint_` when `i == last_grid`; add the helper with the pair-reuse /
+      skip-when-full / failure-drops-the-entry semantics from design.md. CPU serve, sequential
+      road, Metal, host snapshot cache: untouched.
+- [ ] `.github/workflows/fork-check.yml`: add `terminal/serve/test_cascade3_resume.py` to the
+      pytest line (after `test_cascade3_kind.py`).
+- [ ] `docs/CASCADE3.md`: 2-4 sentences in the prefix-cache area — one interior checkpoint per
+      slot at the last 1024-boundary of a prefill, so a retried or re-asked long prompt hits at
+      the grid point; the hit reports RESUME/DONE cached_tokens like any ring hit; measured
+      numbers only from the runs below.
+
+## Validation (each result appended to `.scratch/evidence.md` as it lands)
+
+- [ ] CPU build + full Cascade-3 ctest green:
+      `.venv/bin/cmake -S engine/src/cascade3 -B .scratch/build-c3 -G Ninja && .venv/bin/cmake
+      --build .scratch/build-c3 -j && .venv/bin/ctest --test-dir .scratch/build-c3
+      --output-on-failure` (record the count, e.g. `ctest N/N`).
+- [ ] `python3 tools/check_no_ggml.py --sources` reports 0 problems.
+- [ ] Targeted serve test: `.venv/bin/python -m pytest terminal/serve/test_cascade3_resume.py -q`
+      (record the count).
+- [ ] Docker CUDA compile green for both `89` and `120` (`-Wall -Wextra`, no new warnings); copy
+      the binary + `lib{cudart,cublas,cublasLt}.so.13*` + `libstdc++.so.6*` into
+      `.scratch/cudalibs/`.
+- [ ] GPU hit script (host-run binary, `LD_LIBRARY_PATH=.scratch/cudalibs`, `timeout 120` per
+      request, after an `nvidia-smi` occupancy check): serve the real pack, send P (n >= 4,000
+      with `n mod 1024 >= 20`, 64 greedy tokens), P again, then P with its last 20 tokens
+      replaced. Capture: the three `[c3] prefix_cache:` lines, the three `prompt_ms` values, the
+      RESUME lines. Expected: requests 2 and 3 hit at the grid point and read < 1024 tokens.
+- [ ] Parity: sha256 of requests 1 and 2's 64-token greedy outputs pasted and EQUAL; a mismatch is
+      reported and the work stops there.
+- [ ] Perf: cold-prompt prefill of P, 3 runs on the baseline binary vs 3 on the new binary, same
+      machine, prompt_ms and tok/s recorded side by side; one sentence stating what grid clipping
+      and the interior save cost (decode numbers not claimed — prefill-only measurement).
+- [ ] Re-run the CPU ctest + cleanroom steps one final time on the finished branch (the Fork check
+      contract), rebase onto latest `main` (record the new rebase-point SHA), push, and open the
+      PR `[Engine] Cascade-3: one interior prefix checkpoint so a retried or re-asked long prompt
+      is not read twice` with the fork's PR template verbatim: a "what was run" list (command,
+      machine, count per check) and a "Not run" list (Metal build, RTX 5060 Ti / chudmax
+      re-measurement, sm_120 on hardware, CPU-serve interior saves).
+- [ ] Watch the Fork check to green; fix it if red. Clean `.scratch/` of anything not needed as
+      evidence.
+
+## Done when
+
+Every requirement.md acceptance criterion (1-6) is met and its evidence is pasted in the PR.
