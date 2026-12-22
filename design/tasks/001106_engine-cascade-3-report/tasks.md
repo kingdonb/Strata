@@ -5,19 +5,19 @@ PR title: `[Engine] Cascade-3: report prefix-cache hits to the API (RESUME n)`.
 Plan of record: requirements.md's option A1 (DONE appends ` 0 0 <reused>` on a hit only). If the user picks
 another option, re-read requirements.md's Open Questions before starting.
 
-- [~] 1. Session (engine/src/cascade3/serve/c3_serve_proto.hpp): add `report_reused(size_t)` (+ `resume_said_`,
+- [x] 1. Session (engine/src/cascade3/serve/c3_serve_proto.hpp): add `report_reused(size_t)` (+ `resume_said_`,
       `reused_`), reset both at the top of `run_gen`, and make `emit_done` append ` 0 0 <reused>` only when a
       report happened. `C3StepFn`'s signature stays untouched.
-- [~] 2. Proto test (engine/src/cascade3/serve/c3_serve_proto_test.cpp): new `t_resume_report`, wired into
+- [x] 2. Proto test (engine/src/cascade3/serve/c3_serve_proto_test.cpp): new `t_resume_report`, wired into
       `main` — a fake step reporting 100 prints `RESUME 100` before the first `T` line; the hit DONE's first
       five fields are byte-for-byte the old shape with ` 0 0 100` appended; a 0-report step prints no RESUME
       and the old 6-field DONE byte-for-byte (existing `check_done` untouched); a second GEN resets the state.
-- [ ] 3. Engines (engine/src/cascade3/c3_main.cpp): `set_resume_hook` beside `set_prefill_hooks` on
+- [x] 3. Engines (engine/src/cascade3/c3_main.cpp): `set_resume_hook` beside `set_prefill_hooks` on
       `CpuEngine` and `GpuEngine` (default empty); call it at the CPU ring hit (after
       `restore_slot_checkpoint_`, ~L1422), the GPU ring hit (after `c3_gpu_bridge_set_kv_pos`, ~L2607) and the
       GPU host_snap hit (after a successful `restore_host_snap_`, ~L2636, reporting `snap_reuse`). A miss
       reports nothing.
-- [ ] 4. Serve wiring (engine/src/cascade3/c3_main.cpp): `run_serve_gpu` and `run_serve_cpu` wire
+- [x] 4. Serve wiring (engine/src/cascade3/c3_main.cpp): `run_serve_gpu` and `run_serve_cpu` wire
       `engine.set_resume_hook([&session](size_t n) { session.report_reused(n); });` after
       `set_prefill_hooks`. `run_serve_metal` is not wired and not changed.
 - [ ] 5. Docs (docs/CASCADE3.md, "Serving it" section): document the `RESUME <n>` line and the hit DONE's
