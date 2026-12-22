@@ -288,6 +288,7 @@ struct C3GpuPerfStats {
     uint64_t expert_misses = 0;  // acquires that found the expert absent (CPU-miss mode runs some on the host)
     uint64_t h2d_bytes = 0;      // the bytes the GPU-path misses streamed host -> device
     uint64_t cpu_expert_runs = 0;  // the absent-expert acquires the CPU pool computed (no PCIe stream)
+    uint64_t graph_launches = 0;   // the captured segments' cudaGraphLaunch calls (the graphs road)
 };
 
 // ---- the STRATA_CPU_EXPERTS policy (the decode-side CPU-miss MoE's activation) ----
@@ -367,6 +368,34 @@ inline bool c3_cpu_miss_active(const C3CpuExpertsEnv& env, int resident_slots, i
 // promotes through the GPU H2D overlap path on the fourth - one-off misses never pay a
 // 5.35 MiB PCIe copy, a shifted hot set still lands in VRAM.
 inline constexpr int kC3CpuMissPromoteThreshold = 4;
+
+// ---- the decode CUDA Graphs (STRATA_C3_CUDA_GRAPHS; see decode_step_impl_) ----
+//
+// The env's verdict, parsed once at init beside the CPU-experts policy: unset/''/garbage
+// -> on (the default - the graphs are the decode loop's fast road), 0/off/false/no -> off
+// (today's direct-launch road, byte for byte, for debugging and parity).
+inline bool c3_graphs_env_enabled(const char* env) noexcept {
+    if (env == nullptr) return true;
+    while (*env && std::isspace((unsigned char)*env)) ++env;
+    if (*env == '\0') return true;
+    if (c3_cpu_experts_eq_icase(env, "0") || c3_cpu_experts_eq_icase(env, "off") ||
+        c3_cpu_experts_eq_icase(env, "false") || c3_cpu_experts_eq_icase(env, "no"))
+        return false;
+    return true;  // "1"/"on"/garbage: on
+}
+
+// The decode step's four per-token scalars, one 16-byte device block the captured kernels
+// read back: a graph bakes every kernel argument at capture, so anything that moves per
+// token - the token's embed row, the KV position, the attention split count - reaches the
+// kernels through memory the graph launch cannot change.  The engine copies the block
+// host -> device with one cudaMemcpyAsync before the first segment launch; nothing else
+// about a step changes between captures, so no graph is ever recaptured as kv_pos advances.
+struct C3StepScalars {
+    int tok_id;     // decode_step's token id (the embed gather's row)
+    int pos;        // the token's KV position (the append kernels' row)
+    int cache_pos;  // pos + 1 (the decode kernels attend to [0, cache_pos))
+    int n_splits;   // the split branch's split count (0 on the small branch)
+};
 
 // The prefill-side hybrid's knob (STRATA_CPU_PREFILL_MAX_TOKENS): a cold group whose token
 // count is at or under this threshold runs on the CPU pool instead of streaming 5.35 MiB
@@ -548,6 +577,13 @@ __global__ void c3_gpu_rmsnorm_dual_kernel(float* x, const float* m, const float
 __global__ void c3_gpu_squ_relu_bf16_kernel(float* h, __nv_bfloat16* h_bf16, int n);
 __global__ void c3_gpu_kv_append_bf16_kernel(__nv_bfloat16* cache, int slot, int layer, int pos,
                                              int capacity, const float* k, const float* v);
+
+// The graphs road's twin: the KV position loads from the engine's device scalar block
+// (C3StepScalars::pos) instead of a kernel argument a captured graph would freeze.
+__global__ void c3_gpu_kv_append_bf16_dev_kernel(__nv_bfloat16* __restrict__ cache, int slot,
+                                                 int layer, const int* __restrict__ pos,
+                                                 int capacity, const float* __restrict__ k,
+                                                 const float* __restrict__ v);
 __global__ void c3_gpu_moe_combine_kernel(const float* obuf, const float* shared_out, const float* w,
                                           float* out, int d_model, int top_k);
 __global__ void c3_gpu_argmax_partial_kernel(const float* logits, C3GpuArgmaxPartial* partials, int n);
@@ -910,6 +946,27 @@ private:
                                   bool need_logits, C3DecodeTail tail, const C3SampleParams* params,
                                   float u);
 
+    // ---- the decode CUDA Graphs' pieces (STRATA_C3_CUDA_GRAPHS) ----
+    //
+    // The trunk's static stretches between the MoE routing syncs capture per slot and
+    // replay with one cudaGraphLaunch each.  enqueue_segment_ is the walker: today's
+    // exact launch sequence for one segment, with the kernels' _dev twins reading
+    // d_step_scalars_ when scal is non-null (a captured graph cannot take per-token
+    // kernel arguments, but it cannot stop a kernel loading memory either).  The
+    // launch_*_graph_ forms replay a captured exec, capturing the walker's enqueues on
+    // first use; any failure falls back to the direct road for good (graphs_fail_).  The
+    // tail graph set is slot-independent (global scratch only) so one set serves every
+    // slot; the per-slot segment set bakes the slot's state pointers.
+    cudaError_t enqueue_segment_(int slot, int seg, int pos, int token,
+                                 const C3StepScalars* scal, cudaStream_t stream);
+    cudaError_t enqueue_tail_(int tail_idx, cudaStream_t stream);
+    cudaError_t run_expert_section_(int slot, int moe_idx, cudaStream_t stream);
+    cudaError_t launch_segment_graph_(int slot, int seg, int variant, int pos, int token,
+                                      cudaStream_t stream);
+    cudaError_t launch_tail_graph_(int tail_idx, cudaStream_t stream);
+    void invalidate_graphs_();
+    void graphs_fail_(cudaError_t rc);
+
     // A slot's state slices - the pool is [slot][mamba_idx][...], the layout the sibling
     // kernels' conv/ssm state pointers expect (c3_mamba2_ref.hpp's per-slot layout).
     float* conv_state_(int slot, int mamba_idx) {
@@ -1064,6 +1121,21 @@ private:
     cudaStream_t h2d_stream_ = nullptr;
     cudaEvent_t ev_copy_done_[2] = {nullptr, nullptr};
     cudaEvent_t ev_comp_done_[2] = {nullptr, nullptr};
+
+    // ---- the decode CUDA Graphs' state (STRATA_C3_CUDA_GRAPHS) ----
+    cudaGraphExec_t* seg_exec_ = nullptr;   // [n_slots * n_moe_ * 2], slot-major then segment
+    uint8_t* seg_live_ = nullptr;           // same shape; 1 = the (segment, variant) is captured
+    cudaGraphExec_t tail_exec_[4] = {};     // 0 no-logits, 1 argmax, 2 host logits, 3 sampled
+    C3StepScalars* d_step_scalars_ = nullptr;  // device [1], the per-token scalars
+    C3StepScalars* h_step_stage_ = nullptr;    // pinned twin [1], the H2D's source
+    void* cublas_ws_ = nullptr;                // the pre-set cuBLAS workspace (capture may not alloc)
+    size_t cublas_ws_bytes_ = 0;
+    bool graphs_wanted_ = false;  // the env's verdict at init
+    bool graphs_live_ = false;    // capture has never failed; flips off at the first failure
+    std::vector<int> seg_first_block_;  // [n_moe_] each segment's first block
+    std::vector<int> seg_moe_block_;    // [n_moe_] the MoE block whose pre-part closes it
+    std::vector<int16_t> blk_m_idx_;    // [n_blocks_] per-block Mamba-2 index (M blocks)
+    std::vector<int16_t> blk_a_idx_;    // [n_blocks_] per-block attention index (A blocks)
 };
 
 #endif  // __CUDACC__
