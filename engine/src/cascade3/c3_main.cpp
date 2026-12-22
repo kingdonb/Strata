@@ -267,6 +267,8 @@ struct Args {
     std::string parity_tokens_file;     // the parity prompt's ids (default: a deterministic LCG)
     bool parity_detail = false;         // --parity-detail: the parity rows' per-layer breakdown
     bool path_parity = false;           // --path-parity: the prefill-vs-decode per-position top-1 report
+    std::string parity_dump_dir;        // --parity-dump-dir DIR: the dump mode's per-run row/block files
+    bool parity_prefill_twice = false;  // --parity-prefill-twice: run the prefill pass twice from a reset slot
     std::string logits_dump;            // --logits-dump FILE: the dump mode's output file
 };
 
@@ -357,6 +359,12 @@ void usage() {
         "                       picks differ: the two ids, each path's top-2 gap, the row's max\n"
         "                       abs logit difference; plus the overall max and mean abs.  A\n"
         "                       measurement, not a verdict: a completed run exits 0\n"
+        "  --parity-dump-dir DIR  with --path-parity: also write the run's rows and per-block\n"
+        "                       residual streams as raw float32 binaries into DIR\n"
+        "                       (rows_decode/rows_prefill[2], blocks_decode/blocks_prefill[2],\n"
+        "                       routes_prefill[2]); forces STRATA_C3_CUDA_GRAPHS=0 for the run\n"
+        "  --parity-prefill-twice  with --path-parity: run the prefill pass a second time from\n"
+        "                       a reset slot (the in-process rerun; pairs with the dump dir)\n"
         "  --logits-dump FILE  the pack-quality dump mode: feed the --parity-tokens-file ids one\n"
         "                       at a time (teacher forced - the next input is always the file's\n"
         "                       next token, never the model's own pick) and write each position's\n"
@@ -460,6 +468,10 @@ Args parse_args(int argc, char** argv) {
             a.parity_detail = true;
         } else if (name == "--path-parity") {
             a.path_parity = true;
+        } else if (name == "--parity-dump-dir") {
+            a.parity_dump_dir = value(name);
+        } else if (name == "--parity-prefill-twice") {
+            a.parity_prefill_twice = true;
         } else if (name == "--logits-dump") {
             a.logits_dump = value(name);
         } else {
@@ -497,6 +509,10 @@ Args parse_args(int argc, char** argv) {
         die("--kv-dtype fp8 and --prefill-parity are two modes; the parity tool pins bf16");
     if (a.parity_detail && a.prefill_parity <= 0)
         die("--parity-detail belongs to --prefill-parity");
+    if ((!a.parity_dump_dir.empty() || a.parity_prefill_twice) && !a.path_parity)
+        die("--parity-dump-dir/--parity-prefill-twice belong to --path-parity");
+    if (a.parity_prefill_twice && a.parity_dump_dir.empty())
+        die("--parity-prefill-twice needs --parity-dump-dir: without the dumps nothing would come of it");
     if (a.path_parity) {
         if (a.serve || a.plan_only || a.prefill_parity > 0 || a.graphs_parity > 0 ||
             !a.logits_dump.empty())
@@ -2494,6 +2510,35 @@ struct PackTrunkItem {
                              // true:  f32_vec_entry's road (FP32 device bytes)
 };
 
+// The path-parity dump mode's file writer: a 32-byte header (magic 'C3PARDMP', a kind
+// tag, three int32 dims) then the raw little-endian payload.  tools/cascade3_block_compare.py
+// reads this shape; keeping the writer dumb (memcpy + write) keeps new arithmetic in the
+// tested Python side.
+static bool c3_parity_dump_write(const std::string& dir, const char* name, const char* kind,
+                                 int d0, int d1, int d2, const void* data, size_t bytes,
+                                 std::string& err) {
+    const std::string path = dir + "/" + name;
+    std::ofstream out(path, std::ios::binary);
+    if (!out) {
+        err = "path-parity dump: cannot open " + path;
+        return false;
+    }
+    char hdr[32];
+    std::memset(hdr, 0, sizeof hdr);
+    std::memcpy(hdr, "C3PARDMP", 8);
+    std::strncpy(hdr + 8, kind, 7);
+    int32_t dims[3] = {d0, d1, d2};
+    std::memcpy(hdr + 16, dims, sizeof dims);
+    out.write(hdr, static_cast<std::streamsize>(sizeof hdr));
+    if (bytes > 0)
+        out.write(static_cast<const char*>(data), static_cast<std::streamsize>(bytes));
+    if (!out) {
+        err = "path-parity dump: write failed: " + path;
+        return false;
+    }
+    return true;
+}
+
 // ---- the serving engine -------------------------------------------------------
 
 class GpuEngine {
@@ -3122,7 +3167,9 @@ public:
     // (prefill_chunk_rows), each position's row compared against the decode path's.  A
     // measurement, not a verdict: a completed run prints the report and returns true
     // whatever the flips; only an engine error returns false (err says which).
-    bool path_parity(const std::string& tokens_file, std::string& err) {
+    bool path_parity(const std::string& tokens_file, std::string& err,
+                     const std::string& dump_dir = std::string(),
+                     bool prefill_twice = false) {
         if (!loaded_) {
             err = "model_not_loaded";
             return false;
@@ -3155,9 +3202,40 @@ public:
         const size_t n_chunks = (tokens.size() + static_cast<size_t>(chunk) - 1) /
                                 static_cast<size_t>(chunk);
 
+        // The dump mode's scaffolding (parity-only): the 53-point per-block capture, the
+        // prefill routing-ids capture, and the per-chunk staging buffer.  The points'
+        // layout and meaning live in the engine's C3BlockCapture comment: point 0 = the
+        // trunk's input row(s), point 1 + b = the residual stream after block b.
+        const bool dump = !dump_dir.empty();
+        constexpr size_t kPoints = 53;
+        const size_t d_model = static_cast<size_t>(cfg_.hidden_size);
+        const size_t k_topk = static_cast<size_t>(C3MoeDims::kTopK);
+        const size_t n_moe = static_cast<size_t>(cfg_.num_moe);
+        std::vector<float> rows_a(tokens.size() * vocab, 0.0f);
+        std::vector<float> rows_b, rows_b2, blocks_a, blocks_b, blocks_b2;
+        std::vector<int> routes_b, routes_b2;
+        std::vector<float> chunk_cap;
+        gpu::C3BlockCapture cap{};
+        if (dump) {
+            rows_b.assign(tokens.size() * vocab, 0.0f);
+            blocks_a.assign(tokens.size() * kPoints * d_model, 0.0f);
+            blocks_b.assign(tokens.size() * kPoints * d_model, 0.0f);
+            routes_b.assign(n_moe * tokens.size() * k_topk, 0);
+            chunk_cap.assign(kPoints * static_cast<size_t>(chunk) * d_model, 0.0f);
+            if (prefill_twice) {
+                rows_b2.assign(tokens.size() * vocab, 0.0f);
+                blocks_b2.assign(tokens.size() * kPoints * d_model, 0.0f);
+                routes_b2.assign(n_moe * tokens.size() * k_topk, 0);
+            }
+        }
+
         // Pass A: the decode path - one decode_step per token, the full row staged each time
         // (the sampled tail's LogitsHost form; it samples nothing), copied into rows_a.
-        std::vector<float> rows_a(tokens.size() * vocab, 0.0f);
+        if (dump) {
+            cap.rows = blocks_a.data();
+            cap.point_base = 0;
+            gpu::bridge::c3_gpu_bridge_arm_block_capture(eng_, &cap);
+        }
         if (!reset_slot_(0, err)) return false;
         for (size_t i = 0; i < tokens.size(); ++i) {
             if (gpu::bridge::c3_gpu_bridge_kv_pos(eng_, 0) >= kv_cap_) {
@@ -3177,10 +3255,14 @@ public:
                 return false;
             }
             std::memcpy(rows_a.data() + i * vocab, row, vocab * sizeof(float));
+            if (dump) cap.point_base += static_cast<int>(kPoints);
         }
+        if (dump) gpu::bridge::c3_gpu_bridge_arm_block_capture(eng_, nullptr);
 
         // Pass B: the chunked prefill path at the serving chunk size, every position's row
-        // compared against the decode path's as it comes back (no full prefill rows stored).
+        // compared against the decode path's as it comes back (no full prefill rows stored
+        // unless the dump mode asks).  The dump mode can run the pass a second time from a
+        // fresh reset (--parity-prefill-twice): the in-process rerun experiment.
         struct PinnedRows {
             float* p = nullptr;
             ~PinnedRows() {
@@ -3194,27 +3276,60 @@ public:
             return false;
         }
         C3PathReport report;
-        if (!reset_slot_(0, err)) return false;
-        size_t pos = 0;
-        while (pos < tokens.size()) {
-            const size_t take =
-                std::min<size_t>(static_cast<size_t>(chunk), tokens.size() - pos);
-            if (gpu::bridge::c3_gpu_bridge_kv_pos(eng_, 0) + static_cast<int>(take) > kv_cap_) {
-                err = "gpu prefill_chunk: the slot's KV planes are full";
-                return false;
+        auto run_prefill_pass = [&](std::vector<float>* rows_out, std::vector<float>* blocks_out,
+                                    std::vector<int>* routes_out,
+                                    C3PathReport* report_out) -> bool {
+            if (blocks_out != nullptr) {
+                cap.rows = chunk_cap.data();
+                cap.route_ids = routes_out != nullptr ? routes_out->data() : nullptr;
+                gpu::bridge::c3_gpu_bridge_arm_block_capture(eng_, &cap);
             }
-            const int rc = gpu::bridge::c3_gpu_bridge_prefill_chunk_rows(
-                eng_, 0, tokens.data() + pos, static_cast<int>(take), chunk_rows.p, stream_);
-            if (rc != 0) {
-                err = "gpu prefill_chunk: " +
-                      std::string(cudaGetErrorString(static_cast<cudaError_t>(rc)));
-                return false;
+            if (!reset_slot_(0, err)) return false;
+            size_t pos = 0;
+            while (pos < tokens.size()) {
+                const size_t take =
+                    std::min<size_t>(static_cast<size_t>(chunk), tokens.size() - pos);
+                if (gpu::bridge::c3_gpu_bridge_kv_pos(eng_, 0) + static_cast<int>(take) > kv_cap_) {
+                    err = "gpu prefill_chunk: the slot's KV planes are full";
+                    return false;
+                }
+                if (blocks_out != nullptr) {
+                    cap.rows_per_point = static_cast<int>(take);
+                    cap.point_base = 0;
+                }
+                const int rc = gpu::bridge::c3_gpu_bridge_prefill_chunk_rows(
+                    eng_, 0, tokens.data() + pos, static_cast<int>(take), chunk_rows.p, stream_);
+                if (rc != 0) {
+                    err = "gpu prefill_chunk: " +
+                          std::string(cudaGetErrorString(static_cast<cudaError_t>(rc)));
+                    return false;
+                }
+                for (size_t j = 0; j < take; ++j) {
+                    if (report_out != nullptr)
+                        report_out->add(pos + j, rows_a.data() + (pos + j) * vocab,
+                                        chunk_rows.p + j * vocab, vocab);
+                    if (rows_out != nullptr)
+                        std::memcpy(rows_out->data() + (pos + j) * vocab,
+                                    chunk_rows.p + j * vocab, vocab * sizeof(float));
+                }
+                if (blocks_out != nullptr)
+                    for (size_t p = 0; p < kPoints; ++p)
+                        std::memcpy(blocks_out->data() + p * tokens.size() * d_model + pos * d_model,
+                                    chunk_cap.data() + p * take * d_model,
+                                    take * d_model * sizeof(float));
+                pos += take;
             }
-            for (size_t j = 0; j < take; ++j)
-                report.add(pos + j, rows_a.data() + (pos + j) * vocab, chunk_rows.p + j * vocab,
-                           vocab);
-            pos += take;
-        }
+            if (blocks_out != nullptr)
+                gpu::bridge::c3_gpu_bridge_arm_block_capture(eng_, nullptr);
+            return true;
+        };
+        if (!run_prefill_pass(dump ? &rows_b : nullptr, dump ? &blocks_b : nullptr,
+                              dump ? &routes_b : nullptr, &report))
+            return false;
+        if (prefill_twice &&
+            !run_prefill_pass(dump ? &rows_b2 : nullptr, dump ? &blocks_b2 : nullptr,
+                              dump ? &routes_b2 : nullptr, nullptr))
+            return false;
 
         // The report.
         std::printf("[c3] path-parity: %s: n=%d tokens, chunk=%d (%d chunk%s), vocab %d\n",
@@ -3252,6 +3367,37 @@ public:
                         gaps[static_cast<size_t>(0.9 * static_cast<double>(gaps.size() - 1))],
                         gaps.back(), report.flip_gap_min, report.flip_gap_max);
         std::fflush(stdout);
+        if (dump) {
+            const int n = static_cast<int>(tokens.size());
+            const auto wr = [&](const char* name, const char* kind, int d0, int d1, int d2,
+                                const void* p, size_t bytes) -> bool {
+                if (!c3_parity_dump_write(dump_dir, name, kind, d0, d1, d2, p, bytes, err))
+                    return false;
+                std::printf("[c3] path-parity: dump %s (%d x %d x %d)\n", name, d0, d1, d2);
+                return true;
+            };
+            if (!wr("rows_decode.bin", "rows", n, static_cast<int>(vocab), 0, rows_a.data(),
+                    rows_a.size() * sizeof(float)) ||
+                !wr("blocks_decode.bin", "blocks", static_cast<int>(kPoints), n,
+                    static_cast<int>(d_model), blocks_a.data(), blocks_a.size() * sizeof(float)) ||
+                !wr("rows_prefill.bin", "rows", n, static_cast<int>(vocab), 0, rows_b.data(),
+                    rows_b.size() * sizeof(float)) ||
+                !wr("blocks_prefill.bin", "blocks", static_cast<int>(kPoints), n,
+                    static_cast<int>(d_model), blocks_b.data(), blocks_b.size() * sizeof(float)) ||
+                !wr("routes_prefill.bin", "routes", static_cast<int>(n_moe), n,
+                    static_cast<int>(k_topk), routes_b.data(), routes_b.size() * sizeof(int)))
+                return false;
+            if (prefill_twice &&
+                (!wr("rows_prefill2.bin", "rows", n, static_cast<int>(vocab), 0, rows_b2.data(),
+                     rows_b2.size() * sizeof(float)) ||
+                 !wr("blocks_prefill2.bin", "blocks", static_cast<int>(kPoints), n,
+                     static_cast<int>(d_model), blocks_b2.data(),
+                     blocks_b2.size() * sizeof(float)) ||
+                 !wr("routes_prefill2.bin", "routes", static_cast<int>(n_moe), n,
+                     static_cast<int>(k_topk), routes_b2.data(), routes_b2.size() * sizeof(int))))
+                return false;
+            std::fflush(stdout);
+        }
         return true;
     }
 
@@ -4640,24 +4786,6 @@ int run_parity_gpu(const Args& a, const C3Config& cfg) {
 // The --path-parity mode: the serve path's card check and engine load, then the
 // prefill-vs-decode per-position report over the token file.  A measurement, not a verdict:
 // exit 0 whenever the run completes; an operational error dies (exit 2) like the serve path's.
-int run_path_parity_gpu(const Args& a, const C3Config& cfg) {
-    int devices = 0;
-    const cudaError_t drc = cudaGetDeviceCount(&devices);
-    if (drc != cudaSuccess || devices < 1)
-        die("backend cuda: the path-parity check needs a visible CUDA device (" +
-            std::string(cudaGetErrorString(drc)) + ")");
-
-    // The parity tool pins the exact bf16 path (parse_args already dies on --kv-dtype q8/fp8).
-    GpuEngine engine(cfg, a.slots, a.ctx, resolve_kv_dtype(a), false);
-    std::string err;
-    const bool loaded = a.pack_path.empty()
-                            ? engine.load(a.model_dir, a.vram_experts_mb, err)
-                            : engine.load_pack(a.pack_path, a.vram_experts_mb, err);
-    if (!loaded) die("the engine start failed: " + err);
-    if (!engine.path_parity(a.parity_tokens_file, err)) die("the path-parity run: " + err);
-    return 0;
-}
-
 // The graphs-parity mode's env override: the engine parses STRATA_C3_CUDA_GRAPHS at init,
 // one road per engine construction, so the env flips between them.
 static void c3_set_graphs_env(const char* v) {
@@ -4666,6 +4794,35 @@ static void c3_set_graphs_env(const char* v) {
 #else
     ::setenv("STRATA_C3_CUDA_GRAPHS", v, 1);
 #endif
+}
+
+int run_path_parity_gpu(const Args& a, const C3Config& cfg) {
+    int devices = 0;
+    const cudaError_t drc = cudaGetDeviceCount(&devices);
+    if (drc != cudaSuccess || devices < 1)
+        die("backend cuda: the path-parity check needs a visible CUDA device (" +
+            std::string(cudaGetErrorString(drc)) + ")");
+
+    // The dump mode's decode-side capture needs the direct road (a copy inside a captured
+    // segment would be illegal): force the graphs off before the engine parses the env -
+    // it parses once at init, and the graphs road is bitwise the direct road's.
+    if (!a.parity_dump_dir.empty()) {
+        c3_set_graphs_env("0");
+        std::printf("[c3] path-parity: the dump mode forces STRATA_C3_CUDA_GRAPHS=0 (the "
+                    "decode-side capture needs the direct road)\n");
+    }
+
+    // The parity tool pins the exact bf16 path (parse_args already dies on --kv-dtype q8/fp8).
+    GpuEngine engine(cfg, a.slots, a.ctx, resolve_kv_dtype(a), false);
+    std::string err;
+    const bool loaded = a.pack_path.empty()
+                            ? engine.load(a.model_dir, a.vram_experts_mb, err)
+                            : engine.load_pack(a.pack_path, a.vram_experts_mb, err);
+    if (!loaded) die("the engine start failed: " + err);
+    if (!engine.path_parity(a.parity_tokens_file, err, a.parity_dump_dir,
+                            a.parity_prefill_twice))
+        die("the path-parity run: " + err);
+    return 0;
 }
 
 // The --graphs-parity mode: the same greedy decode through the GPU engine twice - graphs

@@ -3295,6 +3295,9 @@ cudaError_t C3GpuEngine::enqueue_segment_(int slot, int seg, int pos, int token,
         else
             C3_GPU_CUDA_CHECK(c3_gpu_launch_bf16_to_f32(
                 weights_.embed + (size_t)token * (size_t)d_model, d_x_, d_model, stream));
+        // The parity block capture's point 0: the trunk's input row (the embedding).
+        if (blk_cap_ != nullptr && scal == nullptr)
+            C3_GPU_CUDA_CHECK(capture_block_rows_(0, d_x_, stream));
     } else {
         C3_GPU_CUDA_CHECK(c3_gpu_launch_moe_combine(d_moe_obuf_, d_moe_shared_,
                                                     d_expert_weights_, d_m_out_, d_model,
@@ -3311,6 +3314,10 @@ cudaError_t C3GpuEngine::enqueue_segment_(int slot, int seg, int pos, int token,
         C3_GPU_CUDA_CHECK(c3_gpu_launch_rmsnorm_dual(
             d_x_, bi == 0 ? nullptr : d_m_out_, norm_w, d_x_norm_, d_x_bf16_, d_model,
             C3Mamba2Dims::kRmsEps, stream));
+        // The parity block capture: after block bi >= 1's fused pre-norm, d_x_ holds the
+        // residual stream after block bi - 1's output (the fold's in-place write).
+        if (blk_cap_ != nullptr && scal == nullptr && bi >= 1)
+            C3_GPU_CUDA_CHECK(capture_block_rows_(bi, d_x_, stream));
         switch (kind) {
         case BlockKind::MAMBA2: {
             const int m_i = blk_m_idx_[(size_t)bi];
@@ -3507,12 +3514,16 @@ cudaError_t C3GpuEngine::enqueue_tail_(int tail_idx, cudaStream_t stream) {
         // stream (debug_read_hidden's contract, and the next step's embedding write
         // overwrite it regardless).
         C3_GPU_CUDA_CHECK(c3_gpu_launch_residual_add(d_x_, d_m_out_, d_model, stream));
+        // The parity block capture's point 52: the residual stream after the last block.
+        C3_GPU_CUDA_CHECK(capture_block_rows_(52, d_x_, stream));
         return cudaSuccess;
     }
     // The final norm_f folds the last block's residual add in (the trunk no longer runs
     // it) and writes the BF16 mirror the lm_head GEMV reads, in the same pass.
     C3_GPU_CUDA_CHECK(c3_gpu_launch_rmsnorm_dual(d_x_, d_m_out_, weights_.final_norm, d_x_norm_,
                                                  d_x_bf16_, d_model, C3Mamba2Dims::kRmsEps, stream));
+    // The parity block capture's point 52: d_x_ holds the folded residual stream.
+    C3_GPU_CUDA_CHECK(capture_block_rows_(52, d_x_, stream));
     C3_GPU_CUDA_CHECK(c3_gpu_cublas_rc(
         blas_.gemv_bf16(weights_.lm_head, d_x_bf16_, d_logits_, kC3GpuVocab, d_model, stream)));
     if (tail_idx == 2) {
@@ -3857,6 +3868,8 @@ cudaError_t C3GpuEngine::prefill_chunk(int slot, const int* tokens, int n_tokens
                                       cudaMemcpyHostToDevice, stream));
     C3_GPU_CUDA_CHECK(c3_gpu_launch_embed_gather(weights_.embed, d_tok_chunk_, d_x_chunk_, d_model,
                                                  C, stream));
+    // The parity block capture's point 0: the trunk's input rows (the chunk's embeddings).
+    C3_GPU_CUDA_CHECK(capture_block_rows_(0, d_x_chunk_, stream));
 
     // The host-side routing scratch: one MoE block's buckets, cleared per block.
     std::vector<int> group_of;    // (t, k) slot -> group index
@@ -3965,6 +3978,14 @@ cudaError_t C3GpuEngine::prefill_chunk(int slot, const int* tokens, int n_tokens
                                               sizeof(int) * (size_t)C * (size_t)E::kTopK,
                                               cudaMemcpyDeviceToHost, stream));
             C3_GPU_CUDA_CHECK(cudaStreamSynchronize(stream));
+            // The parity block capture's routing ids for this MoE block (host-side; the
+            // readback above already synchronized).
+            if (blk_cap_ != nullptr && blk_cap_->route_ids != nullptr)
+                std::memcpy(blk_cap_->route_ids +
+                                static_cast<size_t>(e_i - 1) * static_cast<size_t>(C) *
+                                    static_cast<size_t>(E::kTopK),
+                            h_ids,
+                            sizeof(int) * static_cast<size_t>(C) * static_cast<size_t>(E::kTopK));
 
             // Bucket the chunk's (token, k) slots by expert gid, first-seen gid order,
             // tokens in order inside a group.  perm[p] = t*top_k + k is the flat obuf row
@@ -4302,6 +4323,8 @@ cudaError_t C3GpuEngine::prefill_chunk(int slot, const int* tokens, int n_tokens
         }
         }
         C3_GPU_CUDA_CHECK(c3_gpu_launch_residual_add(d_x_chunk_, d_m_out_chunk_, C * d_model, stream));
+        // The parity block capture's point 1 + bi: the residual stream after block bi.
+        C3_GPU_CUDA_CHECK(capture_block_rows_(1 + bi, d_x_chunk_, stream));
     }
 
     kv_pos_[(size_t)slot] = pos + C;
@@ -4409,6 +4432,24 @@ cudaError_t C3GpuEngine::debug_read_states(int slot, float* conv_host, float* ss
             (size_t)n_mamba_ * (size_t)D::kSsmStatePerSlot * sizeof(float),
             cudaMemcpyDeviceToHost, stream));
     return cudaStreamSynchronize(stream);
+}
+
+// The parity block capture's one copy: rows_per_point rows of d_model floats from dev_src
+// into the caller's buffer at (point_base + point).  Stream-ordered like every readback;
+// the armed call's own sync makes the host bytes ready.  Not part of the serving path:
+// blk_cap_ is null unless the parity dump mode armed it.
+cudaError_t C3GpuEngine::capture_block_rows_(int point, const float* dev_src,
+                                             cudaStream_t stream) {
+    if (blk_cap_ == nullptr) return cudaSuccess;
+    C3BlockCapture& c = *blk_cap_;
+    const size_t d = static_cast<size_t>(C3AttnDims::kDModel);
+    float* dst = c.rows + static_cast<size_t>(c.point_base + point) *
+                               static_cast<size_t>(c.rows_per_point) * d;
+    C3_GPU_CUDA_CHECK(cudaMemcpyAsync(dst, dev_src,
+                                      static_cast<size_t>(c.rows_per_point) * d * sizeof(float),
+                                      cudaMemcpyDeviceToHost, stream));
+    if (point + 1 > c.captured_points) c.captured_points = point + 1;
+    return cudaSuccess;
 }
 
 }  // namespace strata::cascade3::gpu

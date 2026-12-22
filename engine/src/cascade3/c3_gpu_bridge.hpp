@@ -244,6 +244,12 @@ int c3_gpu_bridge_prefill_chunk_sample(C3GpuBridge engine, int slot, const int* 
 int c3_gpu_bridge_debug_read_hidden(C3GpuBridge engine, int slot, float* host, void* stream);
 int c3_gpu_bridge_debug_read_states(C3GpuBridge engine, int slot, float* conv_host,
                                     float* ssm_host, void* stream);
+
+// Arms (cap != nullptr) or disarms (nullptr) the parity block capture - the --path-parity
+// dump mode's per-block residual readout (C3GpuEngine::arm_block_capture, the 53-point
+// layout documented there).  The caller owns the capture's buffers and keeps them valid
+// while armed; the decode-side capture needs the direct road (a graphs-off engine).
+void c3_gpu_bridge_arm_block_capture(C3GpuBridge engine, C3BlockCapture* cap);
 // The sampled path's decode (a request with temperature > 0): one token through the whole
 // trunk for one slot, with the full logits row (kC3GpuVocab floats) staged into the
 // engine's pinned host buffer and the argmax skipped - the caller reads it through
