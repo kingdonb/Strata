@@ -475,6 +475,49 @@ as CUDA Graphs and replays each with one `cudaGraphLaunch`:
   against 245.0 without (+12.6%), prefill 3245.9 vs 3267.5 tok/s (unchanged, the prefill path
   is not graphed). Published numbers still come from `chudmax`.
 
+## Serving it: the suffix drafter, a lossless speculative round (2026-12-22)
+
+A CPU-side suffix/n-gram drafter (`c3_suffix_drafter.hpp`) proposes draft tokens from the
+conversation's own history - the prompt's 4-grams (Table A), the generated output's 4-grams
+(Table B) and a 3-gram fallback (Table B3), at most 16 occurrences per key and K = 8 drafts a
+round (`--suffix-k`). Repeated text proposes itself: JSON scaffolding, tool-call envelopes,
+repeated lines. No draft weights, no draft-model VRAM.
+
+The round: with `--suffix-draft` on a `--serve` request (greedy requests only), the engine
+snapshots the slot's Mamba-2 state (about 47.9 MiB device-to-device), feeds `[last token,
+d1..dL]` through one batched verify pass (`C3GpuEngine::verify_chunk` - the chunked prefill
+machinery plus the decode-shaped lm_head tail on every position), and walks the model's own
+argmaxes against the drafts: accepted drafts emit, the first disagreement emits the model's pick
+and rolls back (restore the snapshot, rewind the KV, re-feed the accepted prefix), a full match
+also emits the model's continuation pick. Every emitted token is the model's own argmax at its
+exact position and greedy draws nothing, so the token stream replays exactly as the plain
+decode's would - lossless by construction. Sampled requests decode plain: the chunk trunk's
+batched GEMMs sit inside the standing cuBLAS tolerance, which an argmax survives but a seeded
+sample does not, so a seeded sampled request cannot replay its plain twin (a distribution-exact
+rejection-sampler road is a possible fast-follow; it would still not be seed-replay identical).
+An accept-rate guard rests the drafter for the rest of a request after 3 consecutive rounds with
+no accepted draft, so a workload the drafter cannot help never pays for it twice.
+
+- **The gate.** `strata-cascade3 --suffix-parity N` runs the same structured prompt (a repeated
+  64-token block plus its 12-token trigger; or `--parity-tokens-file`) plus a 128-token
+  continuation twice - plain, then drafted - greedy, and PASSes only when the two token streams
+  are identical; a sampled pair runs as a regression guard (both roads plain, must match); the
+  state deltas print as informational (the chunk-vs-decode drift `--prefill-parity` already
+  tolerates for the argmax).
+- **Measured on the sandbox RTX 4000 SFF Ada** (`sm_89`, CUDA 13.0.2, the
+  kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata pack, `--suffix-parity 204 --ctx
+  32768`): greedy token stream MATCH over the full 128-token horizon - 29 rounds, 87 of 97
+  drafts accepted (89.7%), 27 full accepts, 2 rollbacks - continuation 47.63 tok/s drafted
+  against 35.33 plain (**1.35x**; a second run measured 53.32 against 35.86, 1.49x - run-to-run
+  variance). The sampled pair matched with zero state drift. `tools/check_no_ggml.py --sources`
+  reports 0 problems. Published numbers still come from `chudmax`.
+- **The economics, measured.** The verify pass's routed-expert reads do not amortize below the
+  per-token cost (a chunk streams about the same total expert bytes as K decode steps); the
+  savings are the launch and MoE-routing-sync amortization (44 syncs per pass serve K+1
+  tokens). A full-accept round emits K+1 tokens for about 2 plain step-times; the breakeven
+  accept rate lands near 45-50%, which is why the guard exists and why JSON-like repeat
+  workloads (where the model accepts most drafts) are the ones that speed up.
+
 ## Status
 
 | Step | State |
