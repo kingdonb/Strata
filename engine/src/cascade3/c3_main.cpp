@@ -2216,24 +2216,45 @@ public:
                                   ms > 0.0 ? static_cast<double>(computed) * 1000.0 / ms : 0.0);
             };
             size_t pp_done = start;
-            const size_t batch_end = sampled ? (n_prompt - 1) : n_prompt;
-            const size_t rem = batch_end > start ? (batch_end - start) : 0;
+            // The chunked road covers ALL of the prompt: a sampled request's last prompt token
+            // rides inside the final chunk and the on-GPU sampler answers the first token from
+            // its lm_head row (the 001081 sampled tail), so the old trailing single-token
+            // decode_step (sample_next_) disappears from this road.  The sequential road (<= 1
+            // token to prefill after a cache hit, or an engine without chunk scratch) keeps it.
+            const size_t batch_end = sampled ? (n_prompt - 1) : n_prompt;  // the sequential road's end
+            const size_t rem = n_prompt > start ? (n_prompt - start) : 0;  // the chunked road always covers the prompt
+            bool sampled_in_tail = false;
             if (rem > 1 && prefill_chunk_cap_ > 1) {
                 const int chunk = kC3ServePrefillChunk < prefill_chunk_cap_
                                       ? kC3ServePrefillChunk
                                       : prefill_chunk_cap_;
                 size_t i = start;
-                while (i < batch_end) {
+                while (i < n_prompt) {
                     if (prefill_stop_ && prefill_stop_()) {
                         cudaStreamSynchronize(stream_);
                         err = c3serve::kC3StoppedErr;
                         return false;
                     }
-                    const size_t take = std::min<size_t>(static_cast<size_t>(chunk), batch_end - i);
-                    const bool need_logits = (!sampled && (i + take == n_prompt));
+                    const size_t take = std::min<size_t>(static_cast<size_t>(chunk), n_prompt - i);
+                    const bool last = (i + take == n_prompt);
+                    const bool tail_sampled = sampled && last;
+                    const gpu::C3SampleParams p{req.temperature, req.top_p, req.top_k};
+                    // The one draw this step spends (the sampled tail only; greedy never draws).
+                    const double u = tail_sampled ? gpu::c3_gpu_draw01(rng_) : 0.0;
                     if (!prefill_chunk_(cur_slot_, req.prompt.data() + i, static_cast<int>(take),
-                                        tok, err, need_logits))
+                                        tok, err, last, tail_sampled ? &p : nullptr,
+                                        static_cast<float>(u)))
                         return false;
+                    if (tail_sampled) {
+                        sampled_in_tail = true;
+                        if (tok < 0) {  // exact fallback: the row is staged; the same u answers it
+                            if (prob_.size() < static_cast<size_t>(cfg_.vocab_size))
+                                prob_.resize(static_cast<size_t>(cfg_.vocab_size));
+                            tok = gpu::c3_gpu_sample_token_u(
+                                gpu::bridge::c3_gpu_bridge_host_logits(eng_), cfg_.vocab_size, p, u,
+                                prob_, order_);
+                        }
+                    }
                     i += take;
                     pp_fire(i);
                     pp_done = i;
@@ -2253,7 +2274,7 @@ public:
                     }
                 }
             }
-            if (sampled) {
+            if (sampled && !sampled_in_tail) {
                 if (!sample_next_(cur_slot_, req.prompt.back(), req, tok, err)) return false;
             }
             if (pp_done != n_prompt) pp_fire(n_prompt);
@@ -3301,9 +3322,13 @@ private:
     }
 
     // The chunked prefill's serve-side shape of prefill_chunk: the same token and KV
-    // checks decode_tok_ makes (over the whole chunk), the same error shapes.
+    // checks decode_tok_ makes (over the whole chunk), the same error shapes.  With sample
+    // params the last chunk's tail runs the on-GPU sampler on the chunk's last token (the
+    // 001081 sampled tail); a -1 comes back with the row staged and the caller samples
+    // exactly on the host with the same u.
     bool prefill_chunk_(int slot, const int* tokens, int n_tokens, int& out, std::string& err,
-                        bool need_logits) {
+                        bool need_logits, const gpu::C3SampleParams* sample = nullptr,
+                        float u = 0.0f) {
         for (int i = 0; i < n_tokens; ++i)
             if (tokens[i] < 0 ||
                 static_cast<long long>(tokens[i]) >= static_cast<long long>(cfg_.vocab_size)) {
@@ -3314,9 +3339,12 @@ private:
             err = "gpu prefill_chunk: the slot's KV planes are full";
             return false;
         }
-        const int rc = gpu::bridge::c3_gpu_bridge_prefill_chunk(eng_, slot, tokens, n_tokens,
-                                                                need_logits ? &out : nullptr,
-                                                                stream_, need_logits);
+        const int rc = sample != nullptr
+            ? gpu::bridge::c3_gpu_bridge_prefill_chunk_sample(eng_, slot, tokens, n_tokens, &out,
+                                                              *sample, u, stream_)
+            : gpu::bridge::c3_gpu_bridge_prefill_chunk(eng_, slot, tokens, n_tokens,
+                                                       need_logits ? &out : nullptr, stream_,
+                                                       need_logits);
         if (rc != 0) {
             err = std::string("gpu prefill_chunk: ") + cudaGetErrorString(static_cast<cudaError_t>(rc));
             if (pool_slots() == 0)
