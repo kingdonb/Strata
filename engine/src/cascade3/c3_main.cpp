@@ -193,6 +193,7 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include <filesystem>
 
 #if !defined(_WIN32)
 #include <fcntl.h>   // ::open (the pack fd the parallel reader shares)
@@ -3207,6 +3208,14 @@ public:
         // layout and meaning live in the engine's C3BlockCapture comment: point 0 = the
         // trunk's input row(s), point 1 + b = the residual stream after block b.
         const bool dump = !dump_dir.empty();
+        if (dump) {
+            std::error_code ec;
+            std::filesystem::create_directories(dump_dir, ec);
+            if (ec) {
+                err = "path-parity dump: cannot create " + dump_dir + ": " + ec.message();
+                return false;
+            }
+        }
         constexpr size_t kPoints = 53;
         const size_t d_model = static_cast<size_t>(cfg_.hidden_size);
         const size_t k_topk = static_cast<size_t>(C3MoeDims::kTopK);
