@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TERMINAL_ROOT = Path(__file__).resolve().parents[2]
 if str(TERMINAL_ROOT) not in sys.path:
@@ -12,6 +15,8 @@ if str(TERMINAL_ROOT) not in sys.path:
 
 from strata_control import cascade3_family as F  # noqa: E402
 from strata_control import cascade3_fit as FIT  # noqa: E402
+from strata_cli.launch import runner as R  # noqa: E402
+from strata_cli.launch import settings as S  # noqa: E402
 
 
 class TestCascade3Control(unittest.TestCase):
@@ -68,6 +73,208 @@ class TestCascade3Control(unittest.TestCase):
             cascade3_kind.sampling_keys({"temperature": 0.6, "top_p": 0.95, "top_k": 40, "seed": 7}),
             " temperature=0.6 top_p=0.95 top_k=40 seed=7",
         )
+
+class TestCascade3ElasticKv(unittest.TestCase):
+    """The elastic quantized KV (001093) wired into the Python control plane (001099)."""
+
+    def test_context_constants(self):
+        self.assertEqual(F.CONTEXTS, (4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288))
+        self.assertEqual(F.MAX_CONTEXT, 524288)
+        self.assertEqual(F.MAX_CONTEXT_NEXT, 1_048_576)      # the one-word bump when the engine's paged KV lands
+        self.assertEqual(F.DEFAULT_CONTEXT, 131072)          # the shipped default context never moved
+        self.assertEqual(F.TRAINED_CONTEXT, 131072)
+        self.assertEqual(F.KV_BYTES_PER_TOKEN, 6144)         # the BF16 rate today's readers expect
+        self.assertEqual(F.KV_DTYPE_RATES, {"bf16": 6144, "q8": 3120, "fp8": 3120})
+
+    def test_effective_kv_dtype_rule(self):
+        # with no choice said: bf16 at the trained context and below, q8 above it (the BF16 planes cost 1.5-3 GiB there)
+        self.assertEqual(FIT.effective_kv_dtype(131072), "bf16")
+        self.assertEqual(FIT.effective_kv_dtype(262144), "q8")
+        self.assertEqual(FIT.effective_kv_dtype(524288), "q8")
+        self.assertEqual(FIT.effective_kv_dtype(131_073), "q8")
+        # an explicit choice wins over the auto rule; every accepted spelling maps
+        self.assertEqual(FIT.effective_kv_dtype(131072, "q8"), "q8")
+        self.assertEqual(FIT.effective_kv_dtype(131072, "q8_0"), "q8")       # NemoChonk's spelling is the same thing here
+        self.assertEqual(FIT.effective_kv_dtype(524288, "bf16"), "bf16")
+        self.assertEqual(FIT.effective_kv_dtype(131072, "fp8"), "fp8")
+        self.assertEqual(FIT.effective_kv_dtype(262144, "fp16"), "bf16")     # the engine has no fp16 KV
+        self.assertEqual(FIT.effective_kv_dtype(131072, "int8"), "bf16")     # another family's word is no choice
+        self.assertEqual(FIT.effective_kv_dtype(131072, None), "bf16")
+
+    def test_engine_args_dtype_flags(self):
+        base = ["--serve", "--pack", "/m/x.c3q", "--backend", "cuda", "--ctx", "131072", "--slots", "1"]
+        self.assertEqual(FIT.engine_args("/m/x.c3q", ctx=131072), base)      # nothing said: byte-for-byte the pre-elastic flag set
+        self.assertEqual(
+            FIT.engine_args("/m/x.c3q", ctx=262144, kv_dtype="q8", elastic_kv="on"),
+            ["--serve", "--pack", "/m/x.c3q", "--backend", "cuda", "--ctx", "262144", "--slots", "1",
+             "--kv-dtype", "q8", "--elastic-kv", "on"],
+        )
+        self.assertEqual(FIT.engine_args("/m/x.c3q", elastic_kv="off")[-2:], ["--elastic-kv", "off"])
+        for bad in ("q4", "int8", "Q8"):
+            with self.assertRaises(ValueError):
+                FIT.engine_args("/m/x.c3q", kv_dtype=bad)     # the engine's vocabulary only (aliases are the callers' job)
+        with self.assertRaises(ValueError):
+            FIT.engine_args("/m/x.c3q", elastic_kv="sometimes")
+
+    def test_plan_dtype_rates(self):
+        base = FIT.plan_cascade3(15.48, 64.0, ctx=131072)     # the pinned default: unchanged figures
+        self.assertEqual(base["kv_dtype"], "bf16")
+        q512 = FIT.plan_cascade3(15.48, 64.0, ctx=524288, kv_dtype="q8")
+        self.assertEqual(q512["kv_dtype"], "q8")
+        self.assertAlmostEqual(q512["kv_gib"], 524288 * 3120 / 2 ** 30, places=2)      # 1.52 GiB
+        bf512 = FIT.plan_cascade3(15.48, 64.0, ctx=524288)
+        self.assertAlmostEqual(bf512["kv_gib"], 524288 * 6144 / 2 ** 30, places=2)     # 3.00 GiB
+        self.assertLess(q512["kv_gib"], bf512["kv_gib"])
+
+    def test_snap_mb_recommend(self):
+        self.assertEqual(FIT.snap_mb_recommend(64.0), 4096)   # MiB, the engine's unit: one 512K snapshot is ~1,608 (q8) or ~3,120 (bf16)
+        self.assertEqual(FIT.snap_mb_recommend(32.0), 4096)
+        self.assertIsNone(FIT.snap_mb_recommend(31.9))
+        self.assertIsNone(FIT.snap_mb_recommend(16.0))
+        self.assertIsNone(FIT.snap_mb_recommend(None))
+        self.assertIsNone(FIT.snap_mb_recommend(0))
+
+
+class TestCascade3LaunchWiring(unittest.TestCase):
+    """The dtype rides the launch's existing choice plumbing: setup writes it, describe_config reads it back,
+    desc_matches re-runs setup on a change, apply_choices shows it in the Advanced preview."""
+
+    def test_choices_from_config_reads_kv_dtype(self):
+        import setup as st
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "strata-cascade3-q4g32.json"
+            p.write_text(json.dumps({
+                "model_name": "cascade3-q4g32", "arch": "nemotron_h_moe", "family": "cascade-3",
+                "args": ["--serve", "--pack", "/m/x.c3q", "--backend", "cuda", "--ctx", "262144", "--slots", "1",
+                         "--kv-dtype", "q8", "--elastic-kv", "on"],
+            }), encoding="utf-8")
+            ch = st.choices_from_config(p)
+            self.assertEqual(ch["family"], "cascade-3")
+            self.assertEqual(ch["context"], 262144)
+            self.assertEqual(ch["kv_dtype"], "q8")
+            self.assertIsNone(ch["kv"])                      # the generic --kv never applies to this family
+            plain = Path(td) / "strata-cascade3-q4g32-b.json"
+            plain.write_text(json.dumps({
+                "model_name": "cascade3-q4g32", "arch": "nemotron_h_moe",
+                "args": ["--serve", "--pack", "/m/x.c3q", "--ctx", "131072", "--slots", "1"],
+            }), encoding="utf-8")
+            self.assertIsNone(st.choices_from_config(plain)["kv_dtype"])     # nothing written: the engine default stands
+
+    def test_desc_matches_dtype(self):
+        q8 = S.LaunchSettings(family="cascade-3", context=131072, kv="q8", vision="off")
+        self.assertFalse(R.desc_matches({"context": 131072, "images": "off"}, q8))
+        self.assertTrue(R.desc_matches({"context": 131072, "images": "off", "kv_dtype": "q8"}, q8))
+        self.assertTrue(R.desc_matches({"context": 131072, "images": "off", "kv_dtype": "q8_0"}, q8))   # the spelling maps the same way
+        self.assertFalse(R.desc_matches({"context": 131072, "images": "off", "kv_dtype": "fp8"}, q8))
+        # nothing named: as installed (the context is what decides)
+        plain = S.LaunchSettings(family="cascade-3", context=131072, vision="off")
+        self.assertTrue(R.desc_matches({"context": 131072, "images": "off"}, plain))
+        self.assertTrue(R.desc_matches({"context": 131072, "images": "off", "kv_dtype": "fp8"}, plain))
+        self.assertTrue(R.desc_matches({"context": 262144, "images": "off"},
+                                       S.LaunchSettings(family="cascade-3", context=262144, vision="off")))
+        # a dtype word of another family's vocabulary is no Cascade-3 choice
+        self.assertTrue(R.desc_matches({"context": 131072, "images": "off"},
+                                       S.LaunchSettings(family="cascade-3", context=131072, kv="int8", vision="off")))
+
+    def test_apply_choices_puts_dtype(self):
+        cfg = {"family": "cascade-3", "arch": "nemotron_h_moe",
+               "args": ["--serve", "--pack", "/m/x.c3q", "--backend", "cuda", "--ctx", "131072", "--slots", "1"]}
+        out = R.apply_choices(cfg, S.LaunchSettings(family="cascade-3", context=262144, kv="q8"))
+        self.assertIn("262144", out["args"])
+        self.assertEqual(out["args"][out["args"].index("--kv-dtype") + 1], "q8")
+        # an int8 word of another family changes nothing here; a q8_0 spelling maps to q8
+        same = R.apply_choices(cfg, S.LaunchSettings(family="cascade-3", context=131072, kv="int8"))
+        self.assertNotIn("--kv-dtype", same["args"])
+        mapped = R.apply_choices(cfg, S.LaunchSettings(family="cascade-3", kv="q8_0"))
+        self.assertEqual(mapped["args"][mapped["args"].index("--kv-dtype") + 1], "q8")
+
+    def test_setup_args_forward_dtype(self):
+        r = object.__new__(R.Runner)
+        r.s = S.LaunchSettings(family="cascade-3", model="Q4G32", kv="q8", vision="off")
+        r._catalog = mock.Mock()
+        r._catalog.resolve.side_effect = lambda model, fam: (fam, model)
+        r.resolved_drafting = lambda fam: "off"
+        r.layer_back = lambda *a, **k: False
+        r.feed = None
+        r.move_data = False
+        r.existing_data_dir = lambda: None
+        r.installed_card_args = lambda: []
+        with mock.patch.object(R.sys, "platform", "linux"):  # macOS filters --kv-dtype in Runner.setup_args
+            args = r.setup_args()
+            self.assertEqual(args[args.index("--kv-dtype") + 1], "q8")
+            self.assertNotIn("--kv", args)                       # the generic flag never reaches setup for this family
+            # an int8 word: nothing forwarded (the auto rule or the engine default decides)
+            r.s = S.LaunchSettings(family="cascade-3", model="Q4G32", kv="int8", vision="off")
+            self.assertNotIn("--kv-dtype", r.setup_args())
+            # a q8_0 spelling forwards as the engine's q8
+            r.s = S.LaunchSettings(family="cascade-3", model="Q4G32", kv="q8_0", vision="off")
+            args = r.setup_args()
+            self.assertEqual(args[args.index("--kv-dtype") + 1], "q8")
+
+    def test_catalog_kv_gb_follows_the_dtype(self):
+        from tests.terminal.launch_support import HW_12, Home
+        from strata_cli.launch.catalog import Catalog
+        with Home():
+            cat = Catalog(root=Path(os.environ["STRATA_INSTALL_DIR"]), hardware=HW_12)
+            self.assertAlmostEqual(cat.kv_gb(131072, None, "cascade-3"), 131072 * 6144 / 1e9, places=4)      # bf16, the auto at the trained context
+            self.assertAlmostEqual(cat.kv_gb(262144, None, "cascade-3"), 262144 * 3120 / 1e9, places=4)      # the auto q8 above it
+            self.assertAlmostEqual(cat.kv_gb(262144, "bf16", "cascade-3"), 262144 * 6144 / 1e9, places=4)    # an explicit choice wins
+            self.assertAlmostEqual(cat.kv_gb(524288, "q8", "cascade-3"), 524288 * 3120 / 1e9, places=4)
+            self.assertAlmostEqual(cat.kv_gb(131072, "int8", "cascade-3"), 131072 * 6144 / 1e9, places=4)    # another family's word: the auto rule
+
+    def test_check_context_cascade3_wording(self):
+        notices = S.check_context(S.LaunchSettings(family="cascade-3", context=524288))
+        self.assertTrue(any("trained context" in n.line() for n in notices))
+        self.assertFalse(any("rope" in n.line() for n in notices))       # NoPE + the Mamba-2 recurrence: no rope scaling involved
+        self.assertEqual(S.check_context(S.LaunchSettings(family="cascade-3", context=131072)), [])
+
+    def test_install_cascade3_writes_dtype_and_env(self):
+        import setup as st
+        import types as _types
+        with tempfile.TemporaryDirectory() as td:
+            data, install = Path(td) / "data", Path(td) / "install"
+            folder = data / "models" / "cascade-3"
+            folder.mkdir(parents=True)
+            (folder / F.PACK_FILE).write_bytes(b"pack")                        # the person already has the pack: nothing downloads
+            (folder / "serve_tokenizer").mkdir()
+            (folder / "serve_tokenizer" / "vocab.json").write_text("{}")      # the tokenizer is converted: nothing imports it
+            st.SHAPE_ENGINE.clear()
+            base = {"download": lambda *x, **k: None, "engine_step": lambda *x, **k: None,
+                    "data_folder_for": lambda a_: (data, None), "home": lambda: install,
+                    "free_gb": lambda p: 500.0}
+            args = _types.SimpleNamespace(context=524288, kv_dtype=None, kv=None, host=None, api_key=None,
+                                          browser=None, model_path=None)
+            def run(context, kv_dtype=None, kv=None, ram=64.0, **env):
+                with mock.patch.dict(os.environ, {k: v for k, v in env.items()}), \
+                     mock.patch.object(st, "home", return_value=install), \
+                     mock.patch.object(st, "download", lambda *x, **k: None), \
+                     mock.patch.object(st, "engine_step", lambda *x, **k: None), \
+                     mock.patch.object(st, "data_folder_for", lambda a_: (data, None)):
+                    args = _types.SimpleNamespace(context=context, kv_dtype=kv_dtype, kv=kv, host=None,
+                                                  api_key=None, browser=None, model_path=None)
+                    self.assertEqual(st.install_cascade3(args, F.FAMILY, None, False, False, None, [], None, ram, None), 0)
+                    return json.loads((install / f"strata-{F.TAG}{F.DEFAULT_BUILD.lower()}.json").read_text(encoding="utf-8"))
+            cfg = run(524288)                                                  # 512K, no format said: the auto q8 + the ladder switch
+            self.assertEqual(cfg["args"][cfg["args"].index("--ctx") + 1], "524288")   # not clamped to 128K
+            self.assertEqual(cfg["args"][cfg["args"].index("--kv-dtype") + 1], "q8")
+            self.assertEqual(cfg["args"][cfg["args"].index("--elastic-kv") + 1], "on")
+            self.assertEqual(cfg["kv_dtype"], "q8")
+            self.assertEqual(cfg["env"], {"STRATA_C3_HOST_SNAP_MB": "4096"})   # 64 GB of RAM: the 512K snapshots fit
+            cfg = run(131072, kv_dtype="q8")                                   # an explicit q8 at the trained context
+            self.assertEqual(cfg["args"][cfg["args"].index("--kv-dtype") + 1], "q8")
+            self.assertNotIn("--elastic-kv", cfg["args"])                      # the engine's auto ladder is on from 65536 anyway
+            cfg = run(262144, kv_dtype="bf16")                                 # an explicit bf16 wins over the auto rule
+            self.assertEqual(cfg["kv_dtype"], "bf16")
+            self.assertEqual(cfg["args"][cfg["args"].index("--kv-dtype") + 1], "bf16")   # said: written, so the engine does not guess
+            self.assertNotIn("--elastic-kv", cfg["args"])
+            cfg = run(131072)                                                  # 128K, nothing said: byte-for-byte the shipped flag set
+            self.assertNotIn("--kv-dtype", cfg["args"])
+            self.assertNotIn("--elastic-kv", cfg["args"])
+            self.assertEqual(cfg["kv_dtype"], "bf16")
+            cfg = run(524288, ram=16.0)                                        # a small host: no env line, the engine default stands
+            self.assertNotIn("env", cfg)
+            cfg = run(524288, **{"STRATA_C3_HOST_SNAP_MB": "8192"})            # the person's own budget wins (the lanecell rule): setup backs off, the environment flows through
+            self.assertNotIn("env", cfg)
 
 
 if __name__ == "__main__":

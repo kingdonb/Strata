@@ -1142,6 +1142,8 @@ class ContextScreen(Base):
         if s.family == "inkling-2-mini":
             from strata_control import inkling_fit
             return tokens * inkling_fit.KV_GB_PER_TOKEN
+        if s.family == "cascade-3":                         # Cascade-3's KV planes' rate by dtype (the auto q8 above the trained 131K), not the generic 13-layer table
+            return cat.kv_gb(tokens, self.kv(), s.family)
         return cat.kv_gb(tokens, self.kv())
 
     def on_mount(self) -> None:
@@ -1164,6 +1166,8 @@ class ContextScreen(Base):
             note, style = "", ""
             if c == self.rec:
                 note = "recommended"
+            elif s.family == "cascade-3" and c > self._c3_trained():
+                note, style = "past the trained context", WARN       # NoPE + the Mamba-2 recurrence: no rope scaling, the engine serves it and notes the quality is unverified
             elif c > max(self.rec * 2, 131072) and c <= 262144:
                 note, style = "tight on this computer", WARN
             elif c > 262144:
@@ -1210,6 +1214,15 @@ class ContextScreen(Base):
             self.query_one("#kvline", Static).update(Text(
                 f"Conversation memory: {label} ({avail})   press m to change", style=MUTE))
             return
+        if s.family == "cascade-3":
+            from strata_control import cascade3_fit as _c3fit
+            dtype = _c3fit.effective_kv_dtype(s.context or 0, s.kv)
+            label = {"bf16": "BF16 (the exact path; the engine's default at 131K and below)",
+                     "q8": "Q8 (quantized rows + fp16 scale, half of BF16)",
+                     "fp8": "FP8 (E4M3 rows + fp16 scale, half of BF16)"}.get(dtype, dtype)
+            self.query_one("#kvline", Static).update(Text(
+                f"Conversation memory: {label}   press m to change", style=MUTE))
+            return
         kv = self.kv()
         label = {"int8": "8-bit (recommended: what the published numbers were measured with)",
                  "q4_0": "4-bit (half the memory, a little less precise on long documents)",
@@ -1220,12 +1233,22 @@ class ContextScreen(Base):
             style=MUTE))
 
     def explain(self) -> Text:
+        s = self.ctx.settings
         cur = self.menu().current if self.menu() else None
         out = Text("More context lets agents read bigger projects. It uses more memory and the first reply of a long chat is slower. "
                    "The memory shown is only the extra for the conversation itself.", style=MUTE)
-        if cur is not None and isinstance(cur.key, int) and cur.key > 262144:
+        if cur is not None and isinstance(cur.key, int) and s.family == "cascade-3" and cur.key > self._c3_trained():
+            out.append("\nThis runs past Cascade-3's trained context. The engine serves it (no hard limit); answer quality there is unverified.", style=WARN)
+        elif cur is not None and isinstance(cur.key, int) and cur.key > 262144:
             out.append("\nThis is past what the model was trained on; setup adds rope scaling and answers may get less reliable.", style=WARN)
         return out
+
+    def _c3_trained(self) -> int:
+        try:
+            from strata_control import cascade3_family as _c3
+            return int(_c3.TRAINED_CONTEXT)
+        except Exception:                                    # noqa: BLE001 - the menu never fails on this
+            return 131072
 
     def action_memory(self) -> None:
         s = self.ctx.settings
@@ -1234,6 +1257,14 @@ class ContextScreen(Base):
         if s.family == "inkling-2-mini":
             order = list(S.inkling_kv_modes(self._inkling_backend()))
             cur = s.kv if s.kv in order else order[0]
+            s.kv = order[(order.index(cur) + 1) % len(order)]
+            self.build()
+            self.paint()
+            return
+        if s.family == "cascade-3":                          # the KV planes' storage, from what runs now (the auto rule at the chosen context)
+            from strata_control import cascade3_fit as _c3fit
+            order = ["bf16", "q8", "fp8"]
+            cur = _c3fit.effective_kv_dtype(s.context or 0, s.kv)
             s.kv = order[(order.index(cur) + 1) % len(order)]
             self.build()
             self.paint()

@@ -340,6 +340,25 @@ the exact bf16 path over the dequantized cache at 4K/8K/16K/32K tokens lands at 
 Decode/prefill tok/s vs bf16 on `chudmax` is the next measurement (same-day ABBA, before any default flip);
 until then `bf16` stays the default.
 
+## Picking it from the Terminal (launch, TUI, setup)
+
+The Terminal picks these knobs up, so you never hand-edit a run config to use them:
+
+- `strata launch --family cascade-3 --context 256k` (or `512k`) installs and serves that context. The menu
+  (the context screen in the TUI) lists 256K and 512K too. The default stays 128K, the trained context.
+- With no format named, a serve **above** the trained 131K runs the quantized KV (`--kv-dtype q8 --elastic-kv on`
+  in the run config: the BF16 planes would cost 1.5-3 GiB there). At 131K and below nothing changes - the exact
+  flags the measured numbers used.
+- The format is a choice: `strata launch --family cascade-3 --kv q8` (also `fp8`, `bf16`, `q8_0`, `fp16` - the
+  words other families use map onto it), or press `m` on the context screen and cycle BF16 / Q8 / FP8. Changing it
+  re-runs setup and rewrites the run config, like a context change does. setup.py also takes `--kv-dtype` directly.
+- The conversation-snapshot budget scales itself on high-RAM hosts: from 32 GB of RAM, setup writes
+  `STRATA_C3_HOST_SNAP_MB=4096` into the run config, so a 512K snapshot (about 1,608 MiB on q8, 3,120 MiB on
+  bf16) fits cleanly instead of being refused by the 2,048 default. Your own exported `STRATA_C3_HOST_SNAP_MB`
+  always wins. The numbers: 128K 0.75 GiB / 0.38 GiB, 256K 1.50 / 0.76, 512K 3.00 / 1.52 (bf16 / q8, per slot).
+- Quality past the trained 131K is unverified (the engine and the TUI say so); no speed claim exists yet for
+  q8/fp8 or for 256K/512K.
+
 ## Shipping release: `strata-cascade3 0.1.88.1` (PRs #107–#126, 2026-12-20/21)
 
 Everything needed for everyday use on a 16 GB card shipped across PRs #107–#126 and was verified live on `chudmax`
