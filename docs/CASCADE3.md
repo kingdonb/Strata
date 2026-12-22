@@ -287,6 +287,15 @@ miss prints nothing), and the request's `DONE` line carries the family's appende
 into the live Context gauge while the request runs. A miss, and the Metal serve until its wiring follows, keep
 the old short `DONE` line.
 
+A long prompt also saves one checkpoint in the middle of its read: the last multiple of 1,024 tokens below the
+prompt's end (the Metal serve's checkpoint grid shape). A client that sends the same long request again (a
+retry, a regenerate button) or asks a different question about the same document shares that beginning but not
+the prompt's tail, and the strict-extension rule can never reuse the end-of-prompt checkpoint for it - the
+interior one is the longest reuse the rule allows, so those requests read only the last few hundred tokens
+instead of the whole prompt. The interior hit reports through the same `RESUME` line and `DONE` fields as any
+ring hit, and a slot never gives up a turn checkpoint for it: when the checkpoint ring is full the interior
+save is skipped (one stderr line says so).
+
 ## Serving it: the host snapshot cache (a side request no longer costs the main chat its prefill)
 
 Cascade-3 serves one slot by default, so every request lands on slot 0. A short side request (a title, a
