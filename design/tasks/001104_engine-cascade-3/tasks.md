@@ -2,17 +2,17 @@
 
 ## Drafter (CPU, pure)
 
-- [~] Add `engine/src/cascade3/c3_suffix_drafter.hpp`: history ring, Table A (prompt 4-gram),
+- [x] Add `engine/src/cascade3/c3_suffix_drafter.hpp`: history ring, Table A (prompt 4-gram),
       Table B (generated 4-gram), Table B3 (generated 3-gram fallback), `reset`/`commit`/
       `propose`/stats; kMinMatch 4 (3 for B3), kMaxOcc 16, K cap default 8; hash keys verified
       against the live history before proposing; no GPU includes, no ggml
-- [ ] Add `engine/src/cascade3/c3_suffix_drafter_test.cpp` (standalone, CTest): exact-repeat,
+- [x] Add `engine/src/cascade3/c3_suffix_drafter_test.cpp` (standalone, CTest): exact-repeat,
       JSON-ish alternation, prompt-vs-gen table preference, cap/min-match gating, collision
       candidate rejection, commit/reset/stats determinism
 
 ## GPU verify pass
 
-- [ ] Add `verify_chunk` to `gpu/c3_gpu_engine.cu` + declaration in `gpu/c3_gpu_engine.hpp`:
+- [~] Add `verify_chunk` to `gpu/c3_gpu_engine.cu` + declaration in `gpu/c3_gpu_engine.hpp`:
       chunked trunk pass over [last_token, d1..dL] reusing the `prefill_chunk` body; per-position
       decode-shaped lm_head GEMV; per-row argmax (greedy) and/or full-row D2H staging into a
       preallocated pinned (K+1) x 131,072-float buffer (sampled); verify cap = min(K+1,
