@@ -9,7 +9,7 @@
 - [x] `screens.py` ContextScreen: cascade-3 `_kv_gb` per-row dtype rates, `refresh_body` BF16/Q8/FP8 line, `action_memory` bf16→q8→fp8 cycler, "past the trained context" note instead of "rope scaling"
 - [x] `test_cascade3_control.py`: assert new CONTEXTS/MAX_CONTEXT/dtype rates; `engine_args` byte-compat without params and with `--kv-dtype q8 --elastic-kv on`; `plan_cascade3(kv_dtype="q8")` at 256K/512K (0.76/1.52 GiB KV); `effective_kv_dtype` rule; `snap_mb_recommend` (64→4096, 16→None)
 - [x] `docs/CASCADE3.md`: add flag + context table section (plain words; state 256K/512K and Q8/FP8 quality as unverified, no new perf numbers)
-- [~] Run targeted tests: `.venv/bin/python -m pytest terminal/tests/terminal/test_cascade3_control.py terminal/tests/terminal/test_fork_train_policy.py terminal/tests/terminal/test_fork_wolf_release.py terminal/serve/test_cascade3_kind.py -q` — all green
-- [ ] Run `python3 tools/check_no_ggml.py --sources` — 0 problems
-- [ ] Smoke: `strata launch --family cascade-3 --context 256k --plan` (256K not clamped, no rope wording) and verify a setup-written config carries `--kv-dtype q8 --elastic-kv on` and the env budget on a ≥32 GB host profile
-- [ ] Open PR at kingdonb/Strata titled `[TUI] Cascade-3: elastic Q8 KV and 256K/512K contexts in strata launch & setup` (never upstream Niko1221/Strata)
+- [x] Run targeted tests: `.venv/bin/python -m pytest terminal/tests/terminal/test_cascade3_control.py terminal/tests/terminal/test_fork_train_policy.py terminal/tests/terminal/test_fork_wolf_release.py terminal/serve/test_cascade3_kind.py -q` — all green
+- [x] Run `python3 tools/check_no_ggml.py --sources` — 0 problems
+- [x] Smoke: `strata launch --family cascade-3 --context 256k --plan` (256K not clamped, no rope wording) and verify a setup-written config carries `--kv-dtype q8 --elastic-kv on` and the env budget on a ≥32 GB host profile
+- [~] Open PR at kingdonb/Strata titled `[TUI] Cascade-3: elastic Q8 KV and 256K/512K contexts in strata launch & setup` (never upstream Niko1221/Strata)
