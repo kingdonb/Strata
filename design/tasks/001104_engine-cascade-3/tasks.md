@@ -89,15 +89,17 @@
       claim (4 of 6 chat prompts, 2 prose divergences reported), the parity gate, the
       measured RTX 4000 numbers (labelled: a repeated-block prompt the model can copy,
       sandbox Ada); plain-words style, measured claims only
-- [ ] Clean up `.scratch/` artifacts (keep nothing in the commit), then propose the PR on
-      kingdonb/Strata only via `propose_pull_request` (repository `Strata`): branch
-      `feature/001104-cascade-3-lossless`, title
-      `[Engine] Cascade-3: suffix/n-gram speculative drafting (dual-table drafter)`,
+- [~] Clean up `.scratch/` artifacts (keep nothing in the commit - verified: 0 tracked
+      .scratch files, working tree clean), then propose the PR on kingdonb/Strata only via
+      `propose_pull_request` (repository `Strata`): branch `feature/001104-cascade-3-lossless`,
+      title `[Engine] Cascade-3: suffix/n-gram speculative drafting (dual-table drafter)`,
       `.github/pull_request_template.md` filled verbatim and in order, the six-prompt table
       attached, "Not run: Metal build, RTX 5060 Ti, sm_120 real-GPU run (compile-only)",
-      note that the spec task is the linked scope approval
-- [ ] Proposed follow-up ticket (do NOT implement here): bit-exact batched verify -
+      note that the spec task is the linked scope approval - proposal prp_01maf25y2nrb3r2dxwqc6j8tz0
+      submitted 2026-12-22, awaiting the user's approval
+- [x] Proposed follow-up ticket (documented, NOT implemented here): bit-exact batched verify -
       strided-batched GEMV semantics for the verify trunk's lm_head/tail (or the
       device-driven MoE-routing road) so the verify trunk's argmax equals `decode_step`'s
       at every position; required before the drafted road can claim seed-replay
-      losslessness beyond high-margin workloads
+      losslessness beyond high-margin workloads (recorded in tasks.md, design.md and the
+      PR's Limits section)
