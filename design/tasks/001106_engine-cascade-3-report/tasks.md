@@ -5,10 +5,10 @@ PR title: `[Engine] Cascade-3: report prefix-cache hits to the API (RESUME n)`.
 Plan of record: requirements.md's option A1 (DONE appends ` 0 0 <reused>` on a hit only). If the user picks
 another option, re-read requirements.md's Open Questions before starting.
 
-- [ ] 1. Session (engine/src/cascade3/serve/c3_serve_proto.hpp): add `report_reused(size_t)` (+ `resume_said_`,
+- [~] 1. Session (engine/src/cascade3/serve/c3_serve_proto.hpp): add `report_reused(size_t)` (+ `resume_said_`,
       `reused_`), reset both at the top of `run_gen`, and make `emit_done` append ` 0 0 <reused>` only when a
       report happened. `C3StepFn`'s signature stays untouched.
-- [ ] 2. Proto test (engine/src/cascade3/serve/c3_serve_proto_test.cpp): new `t_resume_report`, wired into
+- [~] 2. Proto test (engine/src/cascade3/serve/c3_serve_proto_test.cpp): new `t_resume_report`, wired into
       `main` — a fake step reporting 100 prints `RESUME 100` before the first `T` line; the hit DONE's first
       five fields are byte-for-byte the old shape with ` 0 0 100` appended; a 0-report step prints no RESUME
       and the old 6-field DONE byte-for-byte (existing `check_done` untouched); a second GEN resets the state.
