@@ -99,6 +99,28 @@ namespace strata::cascade3::gpu {
 static_assert(C3MoeDims::kTopK <= quant::kC3Q4BatchMax,
               "the batched Q4G32 decode's pointer bundle must hold the router's top-k");
 
+// The decode kernels' per-step scalars (C3StepScalars in the hpp): the direct road passes
+// them as kernel arguments (C3StepArg), the captured CUDA-graph road reads them from the
+// engine's device block through pointers the graph bakes (C3StepDev - a graph launch
+// cannot change a kernel argument, but it cannot stop a kernel loading memory either).
+// One kernel body serves both roads; the compiler folds what a kernel does not use.
+struct C3StepArg {
+    int pos_v = 0;
+    int cache_pos_v = 0;
+    int n_splits_v = 0;
+    __device__ int pos() const { return pos_v; }
+    __device__ int cache_pos() const { return cache_pos_v; }
+    __device__ int n_splits() const { return n_splits_v; }
+};
+struct C3StepDev {
+    const int* pos_p = nullptr;
+    const int* cache_pos_p = nullptr;
+    const int* n_splits_p = nullptr;
+    __device__ int pos() const { return *pos_p; }
+    __device__ int cache_pos() const { return *cache_pos_p; }
+    __device__ int n_splits() const { return *n_splits_p; }
+};
+
 namespace {
 
 // ---- file-local launchers: one cudaError_t per kernel, stream always explicit ----
@@ -183,12 +205,24 @@ cudaError_t c3_gpu_launch_kv_append(__nv_bfloat16* cache, int slot, int layer, i
     return cudaGetLastError();
 }
 
+// The graphs road's twin: the KV position comes from the engine's device scalar block
+// (C3StepScalars::pos - the kernel loads it, a captured kernel argument would be frozen).
+cudaError_t c3_gpu_launch_kv_append_dev(__nv_bfloat16* cache, int slot, int layer, int capacity,
+                                        const int* pos_dev, const float* k, const float* v,
+                                        cudaStream_t stream) {
+    if (cache == nullptr || k == nullptr || v == nullptr || capacity <= 0 || pos_dev == nullptr)
+        return cudaErrorInvalidValue;
+    c3_gpu_kv_append_bf16_dev_kernel<<<dim3(1), dim3((unsigned)C3AttnDims::kKVPerTokenPerLayer), 0, stream>>>(
+        cache, slot, layer, pos_dev, capacity, k, v);
+    return cudaGetLastError();
+}
+
 // The quantized twin: the same one token, its 4 plane rows quantized per row (each row's
 // 128 threads reduce max|v| through shared memory, the row's first thread rounds the scale
 // to FP16 and re-reads it, every thread stores its byte and the first thread the scale).
-template <int kKvQ>  // 1 = Q8, 2 = FP8 (the storage selector, compile-time)
+template <int kKvQ, typename Step>  // 1 = Q8, 2 = FP8 (the storage selector, compile-time)
 __global__ void c3_gpu_kv_append_q_kernel(uint8_t* __restrict__ data, uint16_t* __restrict__ scales,
-                                          int slot, int layer, int pos, int capacity,
+                                          int slot, int layer, Step step, int capacity,
                                           const float* __restrict__ k, const float* __restrict__ v) {
     using A = C3AttnDims;
     constexpr int kRow = A::kHeadDim;        // 128 elements per plane row
@@ -197,6 +231,7 @@ __global__ void c3_gpu_kv_append_q_kernel(uint8_t* __restrict__ data, uint16_t* 
     __shared__ float warp_max[16];           // 512 threads = 16 warps: the dot-reduce partials
     __shared__ float row_scale[kRows];       // the DECODED fp16 scale the encode divides by
     __shared__ uint16_t row_scale_bits[kRows];
+    const int pos = step.pos();
 
     const int i = static_cast<int>(threadIdx.x);  // one thread per (row, element)
     const int row = i / kRow;
@@ -407,14 +442,36 @@ cudaError_t c3_gpu_launch_kv_append_q(uint8_t* data, uint16_t* scales, int slot,
     if (data == nullptr || scales == nullptr || k == nullptr || v == nullptr || capacity <= 0 ||
         pos < 0 || pos >= capacity)
         return cudaErrorInvalidValue;
+    C3StepArg st;
+    st.pos_v = pos;
     if (dtype == C3KvDtype::FP8)
         c3_gpu_kv_append_q_kernel<2>
             <<<dim3(1), dim3((unsigned)C3AttnDims::kKVPerTokenPerLayer), 0, stream>>>(
-                data, scales, slot, layer, pos, capacity, k, v);
+                data, scales, slot, layer, st, capacity, k, v);
     else
         c3_gpu_kv_append_q_kernel<1>
             <<<dim3(1), dim3((unsigned)C3AttnDims::kKVPerTokenPerLayer), 0, stream>>>(
-                data, scales, slot, layer, pos, capacity, k, v);
+                data, scales, slot, layer, st, capacity, k, v);
+    return cudaGetLastError();
+}
+
+// The graphs road's twin: the position comes from the engine's device scalar block.
+cudaError_t c3_gpu_launch_kv_append_q_dev(uint8_t* data, uint16_t* scales, int slot, int layer,
+                                          int capacity, const int* pos_dev, const float* k,
+                                          const float* v, C3KvDtype dtype, cudaStream_t stream) {
+    if (data == nullptr || scales == nullptr || k == nullptr || v == nullptr || capacity <= 0 ||
+        pos_dev == nullptr)
+        return cudaErrorInvalidValue;
+    C3StepDev st;
+    st.pos_p = pos_dev;
+    if (dtype == C3KvDtype::FP8)
+        c3_gpu_kv_append_q_kernel<2>
+            <<<dim3(1), dim3((unsigned)C3AttnDims::kKVPerTokenPerLayer), 0, stream>>>(
+                data, scales, slot, layer, st, capacity, k, v);
+    else
+        c3_gpu_kv_append_q_kernel<1>
+            <<<dim3(1), dim3((unsigned)C3AttnDims::kKVPerTokenPerLayer), 0, stream>>>(
+                data, scales, slot, layer, st, capacity, k, v);
     return cudaGetLastError();
 }
 
@@ -574,6 +631,25 @@ __global__ void c3_gpu_kv_append_bf16_kernel(__nv_bfloat16* __restrict__ cache, 
     const size_t base = c3_attn_kv_plane_base(slot, layer, kv, head, C3AttnDims::kNLayers,
                                               C3AttnDims::kNKVHeads, capacity, C3AttnDims::kHeadDim);
     cache[base + (size_t)pos * (size_t)C3AttnDims::kHeadDim + (size_t)d] = __float2bfloat16(val);
+}
+
+// The graphs road's twin: the KV position loads from the engine's device scalar block
+// (C3StepScalars::pos) instead of a kernel argument a captured graph would freeze.
+__global__ void c3_gpu_kv_append_bf16_dev_kernel(__nv_bfloat16* __restrict__ cache, int slot,
+                                                 int layer, const int* __restrict__ pos,
+                                                 int capacity, const float* __restrict__ k,
+                                                 const float* __restrict__ v) {
+    const int pos_i = *pos;
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= C3AttnDims::kKVPerTokenPerLayer) return;
+    const int kv = i / (C3AttnDims::kNKVHeads * C3AttnDims::kHeadDim);          // 0 = K, 1 = V
+    const int rest = i - kv * (C3AttnDims::kNKVHeads * C3AttnDims::kHeadDim);   // head * 128 + d
+    const int head = rest / C3AttnDims::kHeadDim;
+    const int d = rest - head * C3AttnDims::kHeadDim;
+    const float val = kv == 0 ? k[rest] : v[rest];
+    const size_t base = c3_attn_kv_plane_base(slot, layer, kv, head, C3AttnDims::kNLayers,
+                                              C3AttnDims::kNKVHeads, capacity, C3AttnDims::kHeadDim);
+    cache[base + (size_t)pos_i * (size_t)C3AttnDims::kHeadDim + (size_t)d] = __float2bfloat16(val);
 }
 
 // The MoE block's combination, c3_moe_block's step 6 on the card: out = (the routed rows
@@ -1467,15 +1543,17 @@ cudaError_t c3_gpu_launch_attn_prefill_q(const uint8_t* data, const uint16_t* sc
 // Pass 1: grid (kNKVHeads=2, n_splits), block 512 (16 warps = all 16 Q heads of the KV head).
 // Each block reads 1/n_splits of the KV prefix in 16-token shared-memory tiles ONCE for all 16
 // Q heads and writes (acc[0..127], m, l) into `partials` (reusing d_attn_heads_chunk_).
+template <typename Step>
 __global__ void c3_gpu_attn_decode_split_kernel(const __nv_bfloat16* __restrict__ cache,
                                                 const float* __restrict__ q,
                                                 float* __restrict__ partials, int capacity,
-                                                int cache_pos, int slot, int layer, float scale,
-                                                int n_splits) {
+                                                Step step, int slot, int layer, float scale) {
     using A = C3AttnDims;
     constexpr int kTile = 16;
     __shared__ __nv_bfloat16 s_k[kTile][A::kHeadDim];
     __shared__ __nv_bfloat16 s_v[kTile][A::kHeadDim];
+    const int cache_pos = step.cache_pos();
+    const int n_splits = step.n_splits();
 
     const int kvh = static_cast<int>(blockIdx.x);
     const int sp = static_cast<int>(blockIdx.y);
@@ -1562,9 +1640,11 @@ __global__ void c3_gpu_attn_decode_split_kernel(const __nv_bfloat16* __restrict_
 }
 
 // Pass 2: grid (kNHeads=32), block (kHeadDim=128) - merges the n_splits online-softmax states.
+template <typename Step>
 __global__ void c3_gpu_attn_decode_reduce_kernel(const float* __restrict__ partials,
-                                                 float* __restrict__ out, int n_splits) {
+                                                 float* __restrict__ out, Step step) {
     using A = C3AttnDims;
+    const int n_splits = step.n_splits();
     const int h = static_cast<int>(blockIdx.x);
     const int d = static_cast<int>(threadIdx.x);
     const size_t stride = (size_t)A::kNHeads * (size_t)(A::kHeadDim + 2);
@@ -1592,19 +1672,20 @@ __global__ void c3_gpu_attn_decode_reduce_kernel(const float* __restrict__ parti
 // The quantized split-K twin: the same grid and online-softmax over the split data/scale
 // planes, the row scales folded into the score (K) and the accumulator (V) - one multiply
 // per token, the per-element decode replacing the bf16 convert.
-template <int kKvQ>
+template <int kKvQ, typename Step>
 __global__ void c3_gpu_kv_attn_decode_split_q_kernel(const uint8_t* __restrict__ data,
                                                      const uint16_t* __restrict__ scales,
                                                      const float* __restrict__ q,
                                                      float* __restrict__ partials, int capacity,
-                                                     int cache_pos, int slot, int layer, float scale,
-                                                     int n_splits) {
+                                                     Step step, int slot, int layer, float scale) {
     using A = C3AttnDims;
     constexpr int kTile = 16;
     __shared__ uint8_t s_k[kTile][A::kHeadDim];
     __shared__ uint8_t s_v[kTile][A::kHeadDim];
     __shared__ uint16_t s_ks[kTile];
     __shared__ uint16_t s_vs[kTile];
+    const int cache_pos = step.cache_pos();
+    const int n_splits = step.n_splits();
 
     const int kvh = static_cast<int>(blockIdx.x);
     const int sp = static_cast<int>(blockIdx.y);
@@ -1699,16 +1780,17 @@ __global__ void c3_gpu_kv_attn_decode_split_q_kernel(const uint8_t* __restrict__
 // The quantized small-decode twin (the c3_attn_decode_kernel shape, cache_pos <= 256): one
 // block per Q head, 128 threads, the whole visible prefix in one walk - the per-token scales
 // fold the same way as the split kernel's.
-template <int kKvQ>
+template <int kKvQ, typename Step>
 __global__ void c3_gpu_kv_attn_decode_small_q_kernel(const uint8_t* __restrict__ data,
                                                      const uint16_t* __restrict__ scales,
                                                      const float* __restrict__ q,
                                                      float* __restrict__ out, int capacity,
-                                                     int cache_pos, int slot, int layer,
+                                                     Step step, int slot, int layer,
                                                      float scale) {
     using A = C3AttnDims;
     __shared__ float warp_red[A::kHeadDim / 32];  // the 4 warps' dot partials
     __shared__ float bcast[3];                    // corr, p, and the V row's scale
+    const int cache_pos = step.cache_pos();
 
     const int h = static_cast<int>(blockIdx.x);   // one block per Q head
     const int kvh = h / A::kQPerKV;               // GQA 16:1: the Q head's shared K/V
@@ -1770,20 +1852,61 @@ cudaError_t c3_gpu_launch_kv_attn_decode_split_q(const uint8_t* data, const uint
         n_splits <= 0)
         return cudaErrorInvalidValue;
     if (slot < 0 || layer < 0 || layer >= C3AttnDims::kNLayers) return cudaErrorInvalidValue;
+    C3StepArg st;
+    st.cache_pos_v = cache_pos;
+    st.n_splits_v = n_splits;
     if (dtype == C3KvDtype::FP8)
         c3_gpu_kv_attn_decode_split_q_kernel<2>
             <<<dim3((unsigned)C3AttnDims::kNKVHeads, (unsigned)n_splits),
                 dim3((unsigned)(C3AttnDims::kQPerKV * 32)), 0, stream>>>(
-                data, scales, q, partials, capacity, cache_pos, slot, layer, scale, n_splits);
+                data, scales, q, partials, capacity, st, slot, layer, scale);
     else
         c3_gpu_kv_attn_decode_split_q_kernel<1>
             <<<dim3((unsigned)C3AttnDims::kNKVHeads, (unsigned)n_splits),
                 dim3((unsigned)(C3AttnDims::kQPerKV * 32)), 0, stream>>>(
-                data, scales, q, partials, capacity, cache_pos, slot, layer, scale, n_splits);
+                data, scales, q, partials, capacity, st, slot, layer, scale);
     C3_GPU_CUDA_CHECK(cudaGetLastError());
-    c3_gpu_attn_decode_reduce_kernel<<<dim3((unsigned)C3AttnDims::kNHeads),
-                                       dim3((unsigned)C3AttnDims::kHeadDim), 0, stream>>>(
-        partials, out, n_splits);
+    C3StepArg rs;
+    rs.n_splits_v = n_splits;
+    c3_gpu_attn_decode_reduce_kernel<C3StepArg><<<dim3((unsigned)C3AttnDims::kNHeads),
+                                                 dim3((unsigned)C3AttnDims::kHeadDim), 0, stream>>>(
+        partials, out, rs);
+    return cudaGetLastError();
+}
+
+// The graphs road's twin: the split kernel captures ONCE with the max grid (32 splits -
+// the kernel reads n_splits from the device scalar block and the splits past it exit
+// through the same start >= end path, whose empty partials the reduce never reads), so
+// the captured reduction is the direct road's, bit for bit.
+cudaError_t c3_gpu_launch_kv_attn_decode_split_q_dev(const uint8_t* data, const uint16_t* scales,
+                                                     const float* q, float* partials, float* out,
+                                                     int capacity, int slot, int layer, float scale,
+                                                     C3KvDtype dtype, cudaStream_t stream,
+                                                     const int* cache_pos_dev,
+                                                     const int* n_splits_dev) {
+    if (data == nullptr || scales == nullptr || q == nullptr || partials == nullptr ||
+        out == nullptr || capacity <= 0 || cache_pos_dev == nullptr || n_splits_dev == nullptr)
+        return cudaErrorInvalidValue;
+    if (slot < 0 || layer < 0 || layer >= C3AttnDims::kNLayers) return cudaErrorInvalidValue;
+    C3StepDev st;
+    st.cache_pos_p = cache_pos_dev;
+    st.n_splits_p = n_splits_dev;
+    if (dtype == C3KvDtype::FP8)
+        c3_gpu_kv_attn_decode_split_q_kernel<2>
+            <<<dim3((unsigned)C3AttnDims::kNKVHeads, 32),
+                dim3((unsigned)(C3AttnDims::kQPerKV * 32)), 0, stream>>>(
+                data, scales, q, partials, capacity, st, slot, layer, scale);
+    else
+        c3_gpu_kv_attn_decode_split_q_kernel<1>
+            <<<dim3((unsigned)C3AttnDims::kNKVHeads, 32),
+                dim3((unsigned)(C3AttnDims::kQPerKV * 32)), 0, stream>>>(
+                data, scales, q, partials, capacity, st, slot, layer, scale);
+    C3_GPU_CUDA_CHECK(cudaGetLastError());
+    C3StepDev rs;
+    rs.n_splits_p = n_splits_dev;
+    c3_gpu_attn_decode_reduce_kernel<C3StepDev><<<dim3((unsigned)C3AttnDims::kNHeads),
+                                                 dim3((unsigned)C3AttnDims::kHeadDim), 0, stream>>>(
+        partials, out, rs);
     return cudaGetLastError();
 }
 
@@ -1795,14 +1918,39 @@ cudaError_t c3_gpu_launch_kv_attn_decode_small_q(const uint8_t* data, const uint
         cache_pos <= 0 || cache_pos > capacity)
         return cudaErrorInvalidValue;
     if (slot < 0 || layer < 0 || layer >= C3AttnDims::kNLayers) return cudaErrorInvalidValue;
+    C3StepArg st;
+    st.cache_pos_v = cache_pos;
     if (dtype == C3KvDtype::FP8)
         c3_gpu_kv_attn_decode_small_q_kernel<2>
             <<<dim3((unsigned)C3AttnDims::kNHeads), dim3((unsigned)C3AttnDims::kHeadDim), 0,
-                stream>>>(data, scales, q, out, capacity, cache_pos, slot, layer, scale);
+                stream>>>(data, scales, q, out, capacity, st, slot, layer, scale);
     else
         c3_gpu_kv_attn_decode_small_q_kernel<1>
             <<<dim3((unsigned)C3AttnDims::kNHeads), dim3((unsigned)C3AttnDims::kHeadDim), 0,
-                stream>>>(data, scales, q, out, capacity, cache_pos, slot, layer, scale);
+                stream>>>(data, scales, q, out, capacity, st, slot, layer, scale);
+    return cudaGetLastError();
+}
+
+// The graphs road's twin: cache_pos loads from the device scalar block.
+cudaError_t c3_gpu_launch_kv_attn_decode_small_q_dev(const uint8_t* data, const uint16_t* scales,
+                                                     const float* q, float* out, int capacity,
+                                                     int slot, int layer, float scale,
+                                                     C3KvDtype dtype, cudaStream_t stream,
+                                                     const int* cache_pos_dev) {
+    if (data == nullptr || scales == nullptr || q == nullptr || out == nullptr || capacity <= 0 ||
+        cache_pos_dev == nullptr)
+        return cudaErrorInvalidValue;
+    if (slot < 0 || layer < 0 || layer >= C3AttnDims::kNLayers) return cudaErrorInvalidValue;
+    C3StepDev st;
+    st.cache_pos_p = cache_pos_dev;
+    if (dtype == C3KvDtype::FP8)
+        c3_gpu_kv_attn_decode_small_q_kernel<2>
+            <<<dim3((unsigned)C3AttnDims::kNHeads), dim3((unsigned)C3AttnDims::kHeadDim), 0,
+                stream>>>(data, scales, q, out, capacity, st, slot, layer, scale);
+    else
+        c3_gpu_kv_attn_decode_small_q_kernel<1>
+            <<<dim3((unsigned)C3AttnDims::kNHeads), dim3((unsigned)C3AttnDims::kHeadDim), 0,
+                stream>>>(data, scales, q, out, capacity, st, slot, layer, scale);
     return cudaGetLastError();
 }
 

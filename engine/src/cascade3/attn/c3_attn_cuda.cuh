@@ -62,6 +62,26 @@ struct C3AttnDecodeArgs {
 
 cudaError_t c3_attn_decode_launch(const C3AttnDecodeArgs& args, cudaStream_t stream);
 
+// The decode kernel's per-token cache_pos: as a kernel argument (the direct-launch road)
+// or read from the engine's device scalar block through a pointer the launch bakes (the
+// CUDA-graph road - a captured kernel argument is frozen, a loaded value is not; see the
+// engine's C3StepScalars).  One kernel body serves both roads.
+struct C3AttnStepArg {
+    int v = 0;
+    __device__ int cache_pos() const { return v; }
+};
+struct C3AttnStepDev {
+    const int* p = nullptr;
+    __device__ int cache_pos() const { return *p; }
+};
+
+// The CUDA-graph road: the kernel reads cache_pos from *cache_pos_dev (the engine's
+// C3StepScalars::cache_pos member), so the captured graph never recaptures as the KV
+// position advances.  args.cache_pos is still validated host-side (the first capture's
+// shape check); the kernel ignores it.
+cudaError_t c3_attn_decode_launch_dev(const C3AttnDecodeArgs& args, const int* cache_pos_dev,
+                                      cudaStream_t stream);
+
 #ifdef C3_ATTN_CUDA_IMPLEMENTATION
 
 namespace {
@@ -75,10 +95,11 @@ __device__ __forceinline__ float c3_attn_to_f32(__nv_bfloat16 v) { return __bflo
 // the rescaled accumulator on the lanes. Pass 2 normalizes. The formulation is the CPU decode's
 // (c3_attn_attend_one in c3_attn_ref.hpp), so a CPU and a GPU decode of the same cache agree to
 // FP32 rounding. expf keeps the CPU's exp; swap for __expf only with a measured reason.
-template <typename TCache>
+template <typename TCache, typename TStep>
 __global__ void c3_attn_decode_kernel(const TCache* __restrict__ cache, const float* __restrict__ q,
-                                      float* __restrict__ out, int capacity, int cache_pos, int slot,
+                                      float* __restrict__ out, int capacity, TStep step, int slot,
                                       int layer, float scale) {
+    const int cache_pos = step.cache_pos();
     __shared__ float warp_red[C3AttnDims::kHeadDim / 32];  // the 4 warps' dot partials
     __shared__ float bcast[2];                             // corr, p (then 1/l after the loop)
 
@@ -139,13 +160,38 @@ cudaError_t c3_attn_decode_launch(const C3AttnDecodeArgs& args, cudaStream_t str
 
     const dim3 grid(C3AttnDims::kNHeads);
     const dim3 block(C3AttnDims::kHeadDim);
+    C3AttnStepArg st;
+    st.v = args.cache_pos;
     if (args.dtype == C3KVDType::F32) {
-        c3_attn_decode_kernel<float>
+        c3_attn_decode_kernel<float, C3AttnStepArg>
             <<<grid, block, 0, stream>>>(static_cast<const float*>(args.cache), args.q, args.out, args.capacity,
-                                         args.cache_pos, args.slot, args.layer, c3_attn_softmax_scale());
+                                         st, args.slot, args.layer, c3_attn_softmax_scale());
     } else {
-        c3_attn_decode_kernel<__nv_bfloat16><<<grid, block, 0, stream>>>(
-            static_cast<const __nv_bfloat16*>(args.cache), args.q, args.out, args.capacity, args.cache_pos,
+        c3_attn_decode_kernel<__nv_bfloat16, C3AttnStepArg><<<grid, block, 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(args.cache), args.q, args.out, args.capacity, st,
+            args.slot, args.layer, c3_attn_softmax_scale());
+    }
+    return cudaGetLastError();
+}
+
+cudaError_t c3_attn_decode_launch_dev(const C3AttnDecodeArgs& args, const int* cache_pos_dev,
+                                      cudaStream_t stream) {
+    if (args.cache == nullptr || args.q == nullptr || args.out == nullptr) return cudaErrorInvalidValue;
+    if (cache_pos_dev == nullptr) return cudaErrorInvalidValue;
+    if (args.slot < 0 || args.layer < 0 || args.layer >= C3AttnDims::kNLayers) return cudaErrorInvalidValue;
+    if (args.capacity < 1 || args.cache_pos < 1 || args.cache_pos > args.capacity) return cudaErrorInvalidValue;
+
+    const dim3 grid(C3AttnDims::kNHeads);
+    const dim3 block(C3AttnDims::kHeadDim);
+    C3AttnStepDev st;
+    st.p = cache_pos_dev;
+    if (args.dtype == C3KVDType::F32) {
+        c3_attn_decode_kernel<float, C3AttnStepDev>
+            <<<grid, block, 0, stream>>>(static_cast<const float*>(args.cache), args.q, args.out, args.capacity,
+                                         st, args.slot, args.layer, c3_attn_softmax_scale());
+    } else {
+        c3_attn_decode_kernel<__nv_bfloat16, C3AttnStepDev><<<grid, block, 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(args.cache), args.q, args.out, args.capacity, st,
             args.slot, args.layer, c3_attn_softmax_scale());
     }
     return cudaGetLastError();
