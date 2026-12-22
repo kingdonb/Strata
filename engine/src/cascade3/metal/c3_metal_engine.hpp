@@ -82,6 +82,8 @@ struct C3MetalExpert {
     C3MetalMatrix up;
     C3MetalMatrix down;
     void* host = nullptr;  // page-aligned
+    int fd = -1;            // the pack's descriptor and the span's offset in the file
+    uint64_t file_off = 0;
     size_t host_bytes = 0;
 };
 

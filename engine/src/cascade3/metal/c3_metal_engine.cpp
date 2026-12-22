@@ -34,6 +34,22 @@ constexpr int kReadAheadBlocks = 3;
 // tok/s, 4 gave 49.8 and 8 gave 47.1 - the extra threads take CPU from the encoder.
 constexpr int kReadAheadThreads = 1;
 
+// The read-ahead hint for one routed expert: the file's own advisory read of the expert's
+// span (F_RDADVISE), which starts the SSD on it while the GPU runs the shared expert.
+// Measured against madvise(MADV_WILLNEED) on the mapping (real pack, Apple M2, 92 decode
+// tokens with 34-37 of 138 experts cold, two runs each): 258 and 259 ms a token against 282
+// and 296.
+void hint_expert(const C3MetalExpert& ex) {
+    if (ex.host == nullptr) return;
+    if (ex.fd >= 0) {
+        struct radvisory ra;
+        ra.ra_offset = static_cast<off_t>(ex.file_off);
+        ra.ra_count = static_cast<int>(ex.host_bytes);
+        if (fcntl(ex.fd, F_RDADVISE, &ra) == 0) return;
+    }
+    madvise(ex.host, ex.host_bytes, MADV_WILLNEED);
+}
+
 double now_seconds() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -324,6 +340,8 @@ bool C3MetalPack::build_model(C3MetalContext& ctx, const C3Config& cfg, C3MetalM
                 uint8_t* lo = std::min(static_cast<uint8_t*>(hu), static_cast<uint8_t*>(hd));
                 uint8_t* hi = std::max(static_cast<uint8_t*>(hu) + bu, static_cast<uint8_t*>(hd) + bd);
                 ex.host = lo;
+                ex.fd = fd_;
+                ex.file_off = static_cast<uint64_t>(static_cast<uint8_t*>(lo) - map_);
                 ex.host_bytes = static_cast<size_t>(hi - lo);
                 expert_bytes_ += bu + bd;
             }
@@ -667,7 +685,7 @@ bool C3MetalEngine::decode_step(int slot, int token, bool need_logits, int* argm
                         if (!all) ++perf_.expert_cold;
                     }
                 }
-                if (opts_.prefetch && ex.host != nullptr) madvise(ex.host, ex.host_bytes, MADV_WILLNEED);
+                if (opts_.prefetch) hint_expert(ex);
             }
             perf_.expert_uses += static_cast<uint64_t>(K);
             // The shared expert goes first: it reads resident trunk pages while the SSD
@@ -895,7 +913,7 @@ bool C3MetalEngine::prefill_chunk(int slot, const int* tokens, int n, std::strin
                         if (!all) perf_.expert_cold += c_by_expert_[static_cast<size_t>(e)].size();
                     }
                 }
-                if (opts_.prefetch && ex.host != nullptr) madvise(ex.host, ex.host_bytes, MADV_WILLNEED);
+                if (opts_.prefetch) hint_expert(ex);
             }
             seg.push_back(gemm(eb.shared_up, c_xn_, c_smid_, c_ident_, n, d, S, true));
             seg.push_back(gemm(eb.shared_down, c_smid_, c_sout_, c_ident_, n, S, d, false));
