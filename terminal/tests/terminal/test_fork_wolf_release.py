@@ -170,7 +170,7 @@ def packaged(rel: str) -> bool:
 
 # ------------------------------------------------------------------------------------------ an upstream-like feed, signed with a throwaway key
 
-SHAPES = {"inkling2": "strata-inkling", "nemochonk": "strata-nemochonk", "hy4": "strata-hy4", "ling32": "strata-ling32", "q4_lite": "strata-q4-lite"}
+SHAPES = {"inkling2": "strata-inkling", "nemochonk": "strata-nemochonk", "glimmer": "strata-glimmer", "hy4": "strata-hy4", "ling32": "strata-ling32", "q4_lite": "strata-q4-lite"}
 SYSTEMS = (("linux-x86_64", "cuda", "cuda13"), ("macos-arm64", "metal", ""), ("windows-x86_64", "cuda", "cuda13"))
 OLD_RELEASE = "https://github.com/Niko1221/Strata/releases/download/v9.9.8/"
 NEW_RELEASE = "https://github.com/Niko1221/Strata/releases/download/v9.9.9/"
@@ -187,7 +187,7 @@ def engine_entry(shape: str, platform: str, backend: str, variant: str, version:
 
 
 def upstream_document(without_shape: str = "") -> dict:
-    """A feed like upstream's: the main engine, two Qwen drafters, the frozen DeepSeek member, Control, and all five shapes on three systems.
+    """A feed like upstream's: the main engine, two Qwen drafters, the frozen DeepSeek member, Control, and all six shapes on three systems.
     As in upstream's own feed, some addresses are relative (this release's files) and some absolute (an earlier release's)."""
     shapes = []
     for shape, program in SHAPES.items():
@@ -195,7 +195,7 @@ def upstream_document(without_shape: str = "") -> dict:
             continue
         for platform, backend, variant in SYSTEMS:
             name = f"{program}-0.9.9-{platform}-{backend}{'-' + variant if variant else ''}.tar.gz"
-            shapes.append(engine_entry(shape, platform, backend, variant, "0.9.9", name if shape in ("nemochonk", "q4_lite") else OLD_RELEASE + name))
+            shapes.append(engine_entry(shape, platform, backend, variant, "0.9.9", name if shape in ("nemochonk", "q4_lite", "glimmer") else OLD_RELEASE + name))
     engines = [engine_entry("", platform, backend, variant, "0.9.8", f"{OLD_RELEASE}strata-engine-0.9.8-{platform}-{backend}.tar.gz") for platform, backend, variant in SYSTEMS]
     drafters = [{"name": f"qwen3.8-flash-next-dflash2.{n}.bin", "version": "1", "url": f"qwen3.8-flash-next-dflash2.{n}.bin", "size": 10,
                  "sha256": hashlib.sha256(str(n).encode()).hexdigest(), "backends": ["cuda"]} for n in (1, 2)]
@@ -248,7 +248,7 @@ class TrainFile(Scratch):
         self.assertEqual(t["release"], {"repository": "kingdonb/Strata", "rolling_tag": "wolf"})
         self.assertEqual(t["rolling_url"], ROLLING)
         self.assertEqual(t["public_key"], "tools/packaging/fork/wolf-feed-key.pub.json")
-        self.assertEqual(t["feed"]["shapes"], ["inkling2", "nemochonk", "cascade3"])
+        self.assertEqual(t["feed"]["shapes"], ["inkling2", "nemochonk", "cascade3", "glimmer"])
         self.assertEqual((t["feed"]["main_engine"], t["feed"]["drafters"], t["feed"]["mac_engines"]), (False, False, True))
         self.assertEqual(t["max_n"], 499)
         self.assertEqual(fr.train_names(), ["wolf"])                                # wolf.policy.json is the train's second file, not a train
@@ -258,7 +258,8 @@ class TrainFile(Scratch):
         self.assertEqual(raw, (REPO / self.train["policy"]).read_bytes())
         self.assertEqual({f["shape"] for f in policy["families"]}, set(self.train["feed"]["shapes"]))
         self.assertEqual({f["title"]: f["maker"] for f in policy["families"]},
-                         {"Inkling-2-Mini": "Thinking Machines", "NemoChonk-Nano-95B-A7B": "Mistral AI", "Nemotron-Labs-Cascade-3-30B-A3B": "NVIDIA"})
+                         {"Inkling-2-Mini": "Thinking Machines", "NemoChonk-Nano-95B-A7B": "Mistral AI", "Nemotron-Labs-Cascade-3-30B-A3B": "NVIDIA",
+                          "Meta Muse-Glimmer 1.5 30B": "Meta Superintelligence Labs"})
         with self.assertRaises(SystemExit) as stop:                                  # a feed with engines for one shape and a Terminal that offers two
             fr.load_policy({**self.train, "feed": {**self.train["feed"], "shapes": ["inkling2"]}})
         self.assertIn("the two files must agree", str(stop.exception))
@@ -374,12 +375,13 @@ class TrainFile(Scratch):
             for word in ("k8v8", "k8v4"):
                 self.assertEqual(settings.safe_inkling_kv(word, backend), ("fp8", True), (word, backend))
                 self.assertIn("using --kv fp8 instead", settings.inkling_kv_note(word, backend))
-        self.assertIn("The other words the option takes (`int8`, `q4_0`, `bf16`, `q8_0`, `q8`) are not formats of Inkling-2-Mini: the start says so and the engine "
+        self.assertIn("The other words the option takes (`int8`, `bf16`, `q8`, `auto`, `q5_0`, `q4_1`, `nvfp4`, `q4_0`, `q8_0`) are not formats of Inkling-2-Mini: the start says so and the engine "
                       "keeps its own default.", kv)
+        self.assertIn("Muse-Glimmer 1.5 takes `auto` (the default), `q5_0`, `q4_1`, `nvfp4`, `q4_0` and `q8_0` as its `--kv`.", kv)
         self.assertIn("Cascade-3 reads `bf16`, `q8` and `fp8` as its `--kv-dtype`", kv)
         self.assertNotIn("Any other word", kv)                                       # a word outside the option's list is not such a word: it ends the command
         others = [word for word in settings.KV_MODES if word not in settings.inkling_kv_modes("cuda")]
-        self.assertEqual(others, ["int8", "q4_0", "bf16", "q8_0", "q8"])              # the five the sentence names, and no sixth (q8: Cascade-3's KV dtype)
+        self.assertEqual(others, ["int8", "q4_0", "bf16", "q8_0", "auto", "q5_0", "q4_1", "nvfp4", "q8"])              # the nine the sentence names (auto/q5_0/q4_1/nvfp4: Muse-Glimmer's; q8: Cascade-3's KV dtype)
         for backend in ("cuda", "hip", "sycl", "metal"):
             for word in others:
                 self.assertEqual(settings.safe_inkling_kv(word, backend), (None, False), (word, backend))
@@ -392,7 +394,7 @@ class TrainFile(Scratch):
             parser.parse_args(["launch", "--kv", "q5"])
         self.assertEqual(stop.exception.code, 2)
         self.assertIn("'q5' is not a memory format.", said.getvalue())
-        self.assertIn("Choose one of: int8, q4_0, k8v4, fp16, fp8, k8v8, bf16, q8_0, q8.", said.getvalue())       # q8: Cascade-3's KV dtype joined the option's words
+        self.assertIn("Choose one of: int8, q4_0, k8v4, fp16, fp8, k8v8, bf16, q8_0, auto, q5_0, q4_1, nvfp4, q8.", said.getvalue())       # q8: Cascade-3's KV dtype; auto/q5_0/q4_1/nvfp4: Muse-Glimmer's words joined the option
         self.assertIn("NemoChonk's Ultra and Compact builds are started without `--kv`", kv)
         self.assertEqual(nemochonk_family.BUILDS, ("Ultra", "Compact"))
         self.assertNotIn("--kv", nemochonk_fit.PACK_ENGINE_FLAGS.values())
@@ -1095,15 +1097,16 @@ class Carry(Scratch):
         out, done = self.carried(train=self.train)
         self.assertEqual(sorted(p.name for p in out.iterdir()), ["shapes"])           # no engine folder, no drafters folder
         entries = [json.loads(p.read_text(encoding="utf-8")) for p in sorted((out / "shapes").glob("*.entry.json"))]
-        self.assertEqual(sorted({e["shape"] for e in entries}), ["inkling2", "nemochonk"])
-        self.assertEqual(len(entries), 6)
+        self.assertEqual(sorted({e["shape"] for e in entries}), ["glimmer", "inkling2", "nemochonk"])
+        self.assertEqual(len(entries), 9)
         self.assertEqual(sorted({e["platform"] for e in entries}), ["linux-x86_64", "macos-arm64", "windows-x86_64"])
         urls = sorted(e["url"] for e in entries)
         self.assertIn(NEW_RELEASE + "strata-nemochonk-0.9.9-macos-arm64-metal.tar.gz", urls)                         # relative: made absolute with the tag
+        self.assertIn(NEW_RELEASE + "strata-glimmer-0.9.9-linux-x86_64-cuda-cuda13.tar.gz", urls)                     # relative like upstream v0.2.38's glimmer entries
         self.assertIn(OLD_RELEASE + "strata-inkling-0.9.9-linux-x86_64-cuda-cuda13.tar.gz", urls)                     # absolute: as upstream wrote it
         self.assertEqual(sorted(done["shapes"]), sorted(u.rsplit("/", 1)[1] for u in urls))
         self.assertEqual((done["engine"], done["drafters"], done["skipped"]), ([], [], []))
-        self.assertEqual(done["carried"], {"inkling2": 3, "nemochonk": 3, "cascade3": 0})
+        self.assertEqual(done["carried"], {"cascade3": 0, "glimmer": 3, "inkling2": 3, "nemochonk": 3})
         self.assertEqual(done["left_out"], {"engine": 3, "drafters": 2, "shapes": {"hy4": 3, "ling32": 3, "q4_lite": 3}, "members": ["control", "dsv41"]})
         self.assertEqual((done["train"], done["upstream_sequence"]), ("wolf", 160))
         original = {e["url"].rsplit("/", 1)[-1]: e for e in upstream_document()["shape_engines"]["packages"]}
@@ -1112,14 +1115,14 @@ class Carry(Scratch):
 
     def test_a_train_without_mac_engines_skips_them(self):
         out, done = self.carried(train={**self.train, "feed": {**self.train["feed"], "mac_engines": False}})
-        self.assertEqual(len(list((out / "shapes").glob("*.entry.json"))), 4)
-        self.assertEqual(sorted(done["skipped"]), ["inkling2 macos-arm64 metal 0.9.9", "nemochonk macos-arm64 metal 0.9.9"])
+        self.assertEqual(len(list((out / "shapes").glob("*.entry.json"))), 6)
+        self.assertEqual(sorted(done["skipped"]), ["glimmer macos-arm64 metal 0.9.9", "inkling2 macos-arm64 metal 0.9.9", "nemochonk macos-arm64 metal 0.9.9"])
 
     def test_without_a_train_it_is_todays_carry(self):
         out, done = self.carried(skip_platforms=("macos-arm64",))
         self.assertEqual(list(done), ["engine", "drafters", "shapes", "skipped", "upstream_sequence"])
         self.assertEqual(sorted(p.name for p in out.iterdir()), ["drafters", "engine", "shapes"])
-        self.assertEqual((len(done["engine"]), len(done["drafters"]), len(done["shapes"]), len(done["skipped"])), (2, 2, 10, 6))
+        self.assertEqual((len(done["engine"]), len(done["drafters"]), len(done["shapes"]), len(done["skipped"])), (2, 2, 12, 7))
         self.assertEqual(sorted({json.loads(p.read_text())["shape"] for p in (out / "shapes").glob("*.entry.json")}), sorted(SHAPES))
         _, default = self.carried()
         self.assertEqual(default, done)                                              # the default is still "no Mac engines"
@@ -1470,7 +1473,7 @@ class Audit(Release):
         wolf_keys = {k["key_id"]: base64.b64decode(k["public"]) for k in json.loads((self.tree / fr.KEYS_FILE).read_text(encoding="utf-8"))["keys"]}
         loaded = feedmod.verify_and_parse(payload, sig, source="x", trusted=wolf_keys, channel="wolf")
         self.assertEqual((loaded.key_id, len(loaded.engine), len(loaded.drafters), len(loaded.models)), (self.key["key_id"], 0, 0, 0))
-        self.assertEqual(sorted({p.shape for p in loaded.shape_engines}), ["inkling2", "nemochonk"])
+        self.assertEqual(sorted({p.shape for p in loaded.shape_engines}), ["glimmer", "inkling2", "nemochonk"])
         with self.assertRaises(feedmod.FeedError):
             feedmod.verify_and_parse(payload, sig, source="x", trusted=wolf_keys, channel="stable")                    # an mbp.rtx or upstream Terminal's channel
         with self.assertRaises(feedmod.FeedError):
