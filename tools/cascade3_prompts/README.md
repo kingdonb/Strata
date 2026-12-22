@@ -94,3 +94,73 @@ Notes:
   file (id count, range, BOS first, `.txt` present, `-short` == first 64).
 - The chat template plays no part in encoding; `convert_files` wants it only
   because it writes the serve directory as a whole.
+
+## The two chat-template prompts (`chat-01`, `chat-02`)
+
+Two conversations, rendered and encoded the way serving builds a prompt, for the
+prefill-vs-decode path-parity check (`docs/CASCADE3.md`, "Prefill path vs decode path"):
+
+- `chat-01.ids` (180 ids) — a system message, a two-turn prose chat, then a question; the
+  prose shape that showed top-1 flips in the suffix drafter's measurements.
+- `chat-02.ids` (75 ids) — a system message and one request for a JSON tool list.
+
+These two sit outside the six pairs' 250-350 band (a short conversation renders short), so
+`test_cascade3_pack_compare.py`'s `PROMPT_NAMES` list keeps checking the six pairs only.
+
+The ids were captured with the repository's own renderer, not a hand-written template: the
+pack's `chat_template.jinja` fed to `terminal/serve/frontend.py`'s `ChatTemplate` — the same
+class `terminal/serve/server.py` constructs for a request — and `render(messages)` with
+`add_generation_prompt=True` (the serving default). The message lists:
+
+```python
+CONVS = {
+  "chat-01": [
+    {"role": "system", "content": "You are a helpful assistant. Answer plainly."},
+    {"role": "user", "content": "Tell me about the lighthouse at harbour point and why the "
+                                "keepers kept a log of every ship that passed."},
+    {"role": "assistant", "content": "The lighthouse at harbour point was built to guide the "
+        "fishing fleet home. Its keepers kept a log of every ship that passed, noting the "
+        "hour, the weather and the flag each vessel flew. The log was the port's memory: it "
+        "settled disputes about arrival times, recorded wrecks, and let the town learn the "
+        "sea's habits."},
+    {"role": "user", "content": "Why did the keepers write the weather down too?"},
+  ],
+  "chat-02": [
+    {"role": "system", "content": "You are a helpful assistant that answers with JSON."},
+    {"role": "user", "content": "List the three tools a harbour office needs, as a JSON array "
+        "of objects with keys name, purpose and frequency. Answer with JSON only."},
+  ],
+}
+```
+
+The rendering + encoding commands (the same two `.scratch/` files the section above fetches;
+the ids follow the same whitespace-separated 16-per-line shape, BOS 1 first, like the six
+pairs above):
+
+```
+python3 - <<'PY'
+import sys
+sys.path.insert(0, "terminal")
+sys.path.insert(0, "terminal/tools")
+from pathlib import Path
+from serve.frontend import ChatTemplate
+from nemochonk_tokenizer import load_dir
+from cascade3_tokenizer import convert_files
+
+convert_files(".scratch/tokenizer.json", ".scratch/chat_template.jinja", ".scratch/c3-tok")
+tok = load_dir(".scratch/c3-tok")
+ct = ChatTemplate(".scratch/chat_template.jinja")
+name, messages = "chat-01", CONVS["chat-01"]     # and "chat-02"
+text = ct.render(messages)
+body = tok.encode(text)
+assert tok.decode(body) == text, name            # the authoring-time round-trip check
+ids = [1] + body                                 # BOS 1, what serving feeds
+lines = (" ".join(map(str, ids[i:i+16])) for i in range(0, len(ids), 16))
+Path(f"tools/cascade3_prompts/{name}.ids").write_text("\n".join(lines) + "\n", encoding="utf-8")
+print(name, len(ids))
+PY
+```
+
+The rendered text carries the template's special markers; the repo tokenizer encodes them to
+their control ids (`<|im_end|>` 11 and the rest), and the round-trip check runs on the whole
+rendered text.
