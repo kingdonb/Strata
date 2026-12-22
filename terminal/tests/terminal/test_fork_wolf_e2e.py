@@ -58,7 +58,7 @@ MBP_RTX_KEY = "e52bcd0bc55781a9"
 ROLLING = "https://github.com/kingdonb/Strata/releases/download/wolf"
 ROLLING_PAGE = "https://github.com/kingdonb/Strata/releases/tag/wolf"
 LATEST = "https://github.com/kingdonb/Strata/releases/latest/download"
-INKLING, NEMOCHONK, CASCADE = "inkling-2-mini", "nemochonk", "cascade-3"
+INKLING, NEMOCHONK, CASCADE, GLIMMER = "inkling-2-mini", "nemochonk", "cascade-3", "glimmer"
 #: where Inkling-2-Mini's DFlash 2 drafter comes from: upstream's re-quantised copy, and the original of Inco AI, Inc. The Wolf policy lists both
 DRAFTER_REPOS = ("strata-engine/Inkling-2-Mini-DFlash2", "incoai/Inkling-2-Mini-DFlash2")
 UPSTREAM_TAG, UPSTREAM_SEQUENCE, N = "v9.9.9", 160, 7
@@ -74,8 +74,8 @@ COPIED_FILES = ("terminal/setup.py", "terminal/strata.py", "terminal/ref/load.py
 LEFT_OUT_NAMES = ("Qwen", "Hy4", "HY-4", "Hunyuan", "DeepSeek", "Ornith")
 #: what a setup that names no model is told, and what every refusal ends with
 NAME_THE_MODEL = ("name the model to set up: --family and --model. The Wolf release of Strata offers only Inkling-2-Mini (Thinking Machines), "
-                  "NemoChonk-Nano-95B-A7B (Mistral AI) and Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA)")
-ONLY = "It offers only Inkling-2-Mini (Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI) and Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA)."
+                  "NemoChonk-Nano-95B-A7B (Mistral AI), Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA) and Meta Muse-Glimmer 1.5 30B (Meta Superintelligence Labs)")
+ONLY = "It offers only Inkling-2-Mini (Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI), Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA) and Meta Muse-Glimmer 1.5 30B (Meta Superintelligence Labs)."
 
 
 def make_copy(dst: Path) -> Path:
@@ -192,10 +192,10 @@ SYSTEMS = (("linux-x86_64", "cuda", "cuda13"), ("linux-x86_64", "hip", "rx7900")
 
 
 def upstream_document() -> dict:
-    """Every member upstream's feed has: the main engine, two Qwen drafters, the frozen DeepSeek member, a model list, its own Control, and five
+    """Every member upstream's feed has: the main engine, two Qwen drafters, the frozen DeepSeek member, a model list, its own Control, and six
     shapes on three systems. The carried engines of an earlier release have whole addresses, this release's own are file names, as upstream writes."""
-    shapes = [engine_entry(shape, program, *system, "0.9.9", absolute=shape != "nemochonk")
-              for shape, program in (("inkling2", "strata-inkling"), ("nemochonk", "strata-nemochonk"), ("hy4", "strata-hy4"), ("ling32", "strata-ling32"),
+    shapes = [engine_entry(shape, program, *system, "0.9.9", absolute=shape not in ("nemochonk", "glimmer"))
+              for shape, program in (("inkling2", "strata-inkling"), ("nemochonk", "strata-nemochonk"), ("glimmer", "strata-glimmer"), ("hy4", "strata-hy4"), ("ling32", "strata-ling32"),
                                      ("q4_lite", "strata-q4-lite")) for system in SYSTEMS]
     control = {"version": "0.9.9", "packages": [{"platform": p, "format": "tar.gz", "url": f"strata-control-0.9.9-{p}.tar.gz", "size": 5, "installed_bytes": 9,
                                                  "sha256": hashlib.sha256(p.encode()).hexdigest(), "entry": "strata.py"} for p in ("linux-x86_64", "macos-arm64")]}
@@ -720,16 +720,16 @@ class WolfEndToEnd(unittest.TestCase):
         self.assertEqual(verify.returncode, 0, verify.stdout + verify.stderr[-2000:])      # (the feed's own check does not look inside an archive: the audit is the one that does)
 
     # ---- what the Terminal offers and refuses
-    def test_the_catalog_offers_the_three_families_and_recommends_one_of_them_or_nothing(self):
+    def test_the_catalog_offers_the_four_families_and_recommends_one_of_them_or_nothing(self):
         t = self.terminal
-        self.assertEqual(t["families"], sorted([INKLING, NEMOCHONK, CASCADE]))
+        self.assertEqual(t["families"], sorted([INKLING, NEMOCHONK, CASCADE, GLIMMER]))
         for table, families in t["tables"].items():
-            self.assertTrue(set(families) <= {INKLING, NEMOCHONK, CASCADE}, (table, families))
+            self.assertTrue(set(families) <= {INKLING, NEMOCHONK, CASCADE, GLIMMER}, (table, families))
         self.assertEqual(len(t["recommend"]), 5)
         for label, rec in t["recommend"].items():
             self.assertIn(rec["family"], (INKLING, NEMOCHONK, CASCADE, None), label)
             self.assertEqual(rec["launch"], rec["family"], label)                    # `strata launch` recommends what the catalog does
-            self.assertTrue(set(rec["listed"]) <= {INKLING, NEMOCHONK, CASCADE} and set(rec["rows"]) <= {INKLING, NEMOCHONK, CASCADE}, (label, rec))
+            self.assertTrue(set(rec["listed"]) <= {INKLING, NEMOCHONK, CASCADE, GLIMMER} and set(rec["rows"]) <= {INKLING, NEMOCHONK, CASCADE, GLIMMER}, (label, rec))
             self.assertTrue(rec["why"], label)
             for word in ("Qwen", "Hy4", "Ling", "DeepSeek"):
                 self.assertNotIn(word, rec["why"], label)
@@ -750,7 +750,7 @@ class WolfEndToEnd(unittest.TestCase):
         for name, c in configs.items():
             self.assertEqual(c["file"], c["reason"], name)                           # the config as a file on the disk is judged the same
             if c["reason"]:
-                self.assertIn("This is the Wolf release, which runs only Inkling-2-Mini (Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI) and Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA)", c["said"], name)
+                self.assertIn("This is the Wolf release, which runs only Inkling-2-Mini (Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI), Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA) and Meta Muse-Glimmer 1.5 30B (Meta Superintelligence Labs)", c["said"], name)
                 self.assertNotIn("DeepSeek", c["said"], name)
 
     def test_the_download_guard_on_real_addresses_of_both_kinds(self):
@@ -852,8 +852,8 @@ class WolfEndToEnd(unittest.TestCase):
         self.assertNotIn("Plan for", done.stdout)
         self.assertIn("strata: The Wolf release of Strata does not offer that model. " + ONLY, done.stderr)
         self.assertEqual(self.left_out_names_in(done.stdout + done.stderr), [])
-        sizes = [size for family in (INKLING, NEMOCHONK, CASCADE) for size in self.terminal["sizes"][family]]
-        self.assertEqual(len(sizes), 8)
+        sizes = list(dict.fromkeys(size for family in (INKLING, NEMOCHONK, CASCADE, GLIMMER) for size in self.terminal["sizes"][family]))      # a name two families share (UD-Q4_K_XL) is listed once
+        self.assertEqual(len(sizes), 18)
         unknown = self.program("strata.py", "launch", "--plan", "--model", "Q4_K_M")
         self.assertEqual(unknown.returncode, 2, (unknown.stdout[-800:], unknown.stderr[-1500:]))
         self.assertNotIn("Plan for", unknown.stdout)
@@ -905,21 +905,21 @@ class WolfEndToEnd(unittest.TestCase):
         told = answers[1]["instructions"]
         self.assertEqual(told, self.terminal["instructions"])
         self.assertTrue(told.startswith("This is the Wolf release of Strata. It runs these AI models locally on this computer's GPU and RAM, and no others: "
-                                        "Inkling-2-Mini (Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI) and Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA). "), told)
+                                        "Inkling-2-Mini (Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI), Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA) and Meta Muse-Glimmer 1.5 30B (Meta Superintelligence Labs). "), told)
         tools = {tool["name"]: tool for tool in answers[2]["tools"]}
         self.assertGreater(len(tools), 8)
-        sizes = [size for family in (INKLING, NEMOCHONK, CASCADE) for size in self.terminal["sizes"][family]]
+        sizes = list(dict.fromkeys(size for family in (INKLING, NEMOCHONK, CASCADE, GLIMMER) for size in self.terminal["sizes"][family]))      # a name two families share (UD-Q4_K_XL) is listed once
         for tool in tools.values():
             for key, prop in tool["inputSchema"].get("properties", {}).items():
                 if key == "family" and "enum" in prop:
-                    self.assertLessEqual(set(prop["enum"]), {INKLING, NEMOCHONK, CASCADE}, tool["name"])
+                    self.assertLessEqual(set(prop["enum"]), {INKLING, NEMOCHONK, CASCADE, GLIMMER}, tool["name"])
                 if key == "model" and "enum" in prop:
                     self.assertLessEqual(set(prop["enum"]), set(sizes), tool["name"])
         install = tools["strata_install"]["inputSchema"]["properties"]
-        self.assertEqual((install["family"]["enum"], install["model"]["enum"]), ([INKLING, NEMOCHONK, CASCADE], sizes))
+        self.assertEqual((install["family"]["enum"], install["model"]["enum"]), ([INKLING, NEMOCHONK, CASCADE, GLIMMER], sizes))
         self.assertFalse(answers[3].get("isError"), answers[3])
         table = json.loads(answers[3]["content"][0]["text"])
-        self.assertLessEqual({row["family"] for row in table["families"]}, {INKLING, NEMOCHONK, CASCADE})
+        self.assertLessEqual({row["family"] for row in table["families"]}, {INKLING, NEMOCHONK, CASCADE, GLIMMER})
         for row in table["families"]:
             self.assertLessEqual({size["model"] for size in row["sizes"]}, set(self.terminal["sizes"][row["family"]]), row["family"])
         for label, text in (("the instructions", told), ("the tools", json.dumps(answers[2])), ("the model table", json.dumps(table))):
@@ -939,9 +939,9 @@ class WolfEndToEnd(unittest.TestCase):
         self.assertEqual((doc["channel"], doc["sequence"], doc["expires_at"]), ("wolf", self.sequence, None))
         engines = doc["shape_engines"]["packages"]
         fork_shapes = set(self.train["feed"].get("fork_shapes") or ())
-        self.assertEqual(sorted({e["shape"] for e in engines}), sorted(["inkling2", "nemochonk", *fork_shapes]))
+        self.assertEqual(sorted({e["shape"] for e in engines}), sorted(["inkling2", "nemochonk", "glimmer", *fork_shapes]))
         self.assertEqual(sorted({e["platform"] for e in engines}), ["linux-x86_64", "macos-arm64", "windows-x86_64"])      # every system upstream lists, the Mac's too
-        self.assertEqual(len(engines), 2 * len(SYSTEMS) + len(fork_shapes))                # the fork's own engine, on the one system it builds for
+        self.assertEqual(len(engines), 3 * len(SYSTEMS) + len(fork_shapes))                # the fork's own engine, on the one system it builds for
         upstream = {e["url"].rsplit("/", 1)[-1]: e for e in upstream_document()["shape_engines"]["packages"]}
         for e in engines:
             if e["shape"] in fork_shapes:
@@ -985,7 +985,7 @@ class WolfEndToEnd(unittest.TestCase):
         self.assertEqual((reads["channel"], reads["trusted"]), ("wolf", sorted([UPSTREAM_KEY, self.key["key_id"]])))
         got = reads["feeds"][str(self.release)]
         self.assertEqual(got, {"ok": True, "key_id": self.key["key_id"], "sequence": self.sequence, "channel": "wolf", "engines": 0, "drafters": 0, "models": 0,
-                               "shapes": sorted(["inkling2", "nemochonk", "cascade3"]), "control": ["linux-x86_64", "macos-arm64"]})
+                               "shapes": sorted(["inkling2", "nemochonk", "cascade3", "glimmer"]), "control": ["linux-x86_64", "macos-arm64"]})
         stable = reads["feeds"][str(self.stable)]
         self.assertFalse(stable["ok"])
         self.assertIn("the feed is for the 'stable' channel, this PC follows 'wolf'", stable["why"])
