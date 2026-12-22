@@ -1,6 +1,6 @@
 # Implementation Tasks: Cascade-3 Parallel Pread Pack Loader With Overlapped Trunk Upload
 
-- [ ] Add `engine/src/cascade3/loader/c3_parallel_read.hpp`: `C3ReadSegment`,
+- [~] Add `engine/src/cascade3/loader/c3_parallel_read.hpp`: `C3ReadSegment`,
       `c3_split_segments` (32 MiB default target), `c3_parallel_pread` (transient pool
       `min(hardware_concurrency, 8)`, ≥ 1 clamp, atomic-index dispatch, join before return,
       short-read errors), `c3_sequential_pread` fallback
