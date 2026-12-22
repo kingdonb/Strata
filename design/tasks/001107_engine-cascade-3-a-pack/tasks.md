@@ -1,8 +1,14 @@
 # Implementation Tasks: Cascade-3 Pack-vs-Pack Quality Harness (Logits Dump + KL / Top-1 Compare)
 
+> Scope cut by review (2026-12-22): this ticket is **slice 1 only** — the dump writer, the CPU
+> pack road, the flag, the ctest and the real-pack validation. Slice 2 (the compare tool, its
+> pytest, the prompt files, the docs section and the fork-check line) is ticket
+> spt_01maff0dpvpcjwyp7v85bdvk48. The header format stays exactly as design.md Decision 2 says,
+> because slice 2 builds to it.
+
 ## Engine: the dump writer (slice 1)
 
-- [ ] Add `engine/src/cascade3/c3_logits_dump.hpp`: format constants, the 256-byte header write/parse, a
+- [~] Add `engine/src/cascade3/c3_logits_dump.hpp`: format constants, the 256-byte header write/parse, a
       self-contained SHA-256, FP32->FP16 round-to-nearest-even encode, a buffered row writer, and a minimal
       reader with the magic/version/dtype/size checks and one-line refusal reasons.
 - [ ] Extend `WeightSource` in `c3_main.cpp` with the pack branch: `open_pack` (wrapping `PackSource`),
@@ -20,41 +26,33 @@
       -DSTRATA_CASCADE3_MAIN=ON` + build + `.venv/bin/ctest --test-dir .scratch/build-c3 --output-on-failure`;
       `python3 tools/check_no_ggml.py --sources` reports 0 problems.
 
-## Tool, prompts, docs, CI (slice 2)
-
-- [ ] Add `tools/cascade3_pack_compare.py`: header validation + refusals (exit 1), streaming float64 metrics
-      (mean/p99/max KL baseline->candidate, top-1 agreement %, 5 worst positions), fixed-width table by default,
-      `--json` for machine output, exit codes 0/1/2.
-- [ ] Add `tools/test_cascade3_pack_compare.py`: synthetic small-vocab dumps with an analytically known KL matched
-      to 1e-5; identical dumps -> KL 0 and 100% top-1; mismatched token files refused; table and JSON agree; a
-      sanity block on the committed prompt files (parse, 250-350 ids, in [0, 131072), text exists).
-- [ ] Author `tools/cascade3_prompts/`: prose-01/02, code-01/02, json-01/02, each `.txt` + `.ids` (~300 ids,
-      250-350, BOS id 1 prepended, decode round-trip verified, ids wrapped 16 per line), plus a README recording
-      the exact authoring commands and the tokenizer.json's sha256.
-- [ ] Add the pytest file to `.github/workflows/fork-check.yml`'s pytest line; add the short "Comparing two
-      packs" section to `docs/CASCADE3.md`: the two commands, what the metrics mean, and the size math
-      (256 KiB/row, 2,000 rows ≈ 500 MiB).
-
-## Validation on the sandbox (the ticket's Done-when)
+## Validation on the sandbox (slice 1's Done-when, per review)
 
 - [ ] Fetch the real pack to `.scratch/` (Helix filestore, or HF
       `kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata` / `cascade3-q4g32-bf16trunk.c3q`) and verify its
       sha256 `7078e81d36ad1aa97a2ae45118bafc42b06de1417c5dbf21fd0acae4960d6b09`.
-- [ ] Build the CPU-only binary (`-DSTRATA_CASCADE3_MAIN=ON`), then dump one prompt file (e.g.
-      `tools/cascade3_prompts/prose-01.ids`) twice with `--backend cpu` (timeout-wrapped) and compare the two
-      dumps: expect KL exactly 0 and 100% top-1 — if not, report the CPU path is not deterministic and stop.
-- [ ] Record the dump tok/s and the `lscpu` model line for the PR body (the next tickets' prompt-set sizing
-      input), plus the dump duration and RAM high-water if easy to capture.
+- [ ] Measure the dump run with `--expert-cache-mb 4096` and `--expert-cache-mb 32768` over a 20-id token file
+      (one expert pair is ~38 MiB FP32, a token wants up to 138, so 4096 thrashes); report tok/s for both,
+      put the faster command in the PR. Do not change the default.
+- [ ] Build the CPU-only binary, then dump a 64-id token file twice with `--backend cpu` at the faster cache
+      size (timeout-wrapped) and compare the two dump files byte for byte (`cmp` / `sha256sum`): byte-identical
+      is the pass — if not, the CPU path is not deterministic; report and stop.
+- [ ] Report the top-1 id of the last row for "The capital of France is" if its ids are at hand from an earlier
+      parity run (they are not in this fresh sandbox — say so in the PR if not).
 - [ ] Docker CUDA compile check of the changed shared code
       (`docker run --rm -v /home/retro/work/Strata:/w -w /w nvidia/cuda:13.0.2-devel-ubuntu24.04`, CMake with
       `-DSTRATA_CASCADE3_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89`, `-Wall -Wextra`) — compile only, no GPU run.
 
 ## Ship
 
-- [ ] Size checkpoint: `git diff --stat` on code+tests; if over ~600 lines, split per design.md "Size and
-      slicing" (engine slice first) and say so in the task notes.
-- [ ] Run the fork-check steps locally: cleanroom, the pytest line including the new test, the CPU build + ctest.
+- [ ] Run the fork-check steps locally: cleanroom (`tools/check_no_ggml.py --sources`), the fork's pytest line
+      (unchanged in this slice), the CPU build + ctest including the new dump test.
 - [ ] Rebase onto `main` (record which commit), push to kingdonb/Strata, open the `[Engine]` PR with the fork's
-      template filled in order: what was run (exact commands, machine, counts — e.g. ctest N/N, pytest N passed)
-      and the Not run list (Metal build, sm_120 on hardware, GPU dumps, the real HF reference, real-card
-      benchmarks).
+      template filled in order: what was run (exact commands, machine, counts) and the Not run list (Metal
+      build, sm_120 on hardware, GPU dumps, the compare tool and prompt set — slice 2, the real HF reference).
+
+## Not in this ticket (slice 2, spt_01maff0dpvpcjwyp7v85bdvk48)
+
+- `tools/cascade3_pack_compare.py` + `tools/test_cascade3_pack_compare.py` + the fork-check pytest line.
+- `tools/cascade3_prompts/` (2 prose, 2 code, 2 JSON/tool-call, ~300 ids, BOS 1 prepended) + README.
+- `docs/CASCADE3.md` "Comparing two packs" section.
