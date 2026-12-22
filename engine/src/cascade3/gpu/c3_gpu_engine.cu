@@ -232,23 +232,6 @@ __global__ void c3_gpu_kv_append_q_kernel(uint8_t* __restrict__ data, uint16_t* 
         scales[c3_kvq_scale_plane_base(slot, layer, kv, head, capacity) + pos] = row_scale_bits[row];
 }
 
-cudaError_t c3_gpu_launch_kv_append_q(uint8_t* data, uint16_t* scales, int slot, int layer, int pos,
-                                      int capacity, const float* k, const float* v, C3KvDtype dtype,
-                                      cudaStream_t stream) {
-    if (data == nullptr || scales == nullptr || k == nullptr || v == nullptr || capacity <= 0 ||
-        pos < 0 || pos >= capacity)
-        return cudaErrorInvalidValue;
-    if (dtype == C3KvDtype::FP8)
-        c3_gpu_kv_append_q_kernel<2>
-            <<<dim3(1), dim3((unsigned)C3AttnDims::kKVPerTokenPerLayer), 0, stream>>>(
-                data, scales, slot, layer, pos, capacity, k, v);
-    else
-        c3_gpu_kv_append_q_kernel<1>
-            <<<dim3(1), dim3((unsigned)C3AttnDims::kKVPerTokenPerLayer), 0, stream>>>(
-                data, scales, slot, layer, pos, capacity, k, v);
-    return cudaGetLastError();
-}
-
 cudaError_t c3_gpu_launch_moe_combine(const float* obuf, const float* shared_out, const float* w,
                                       float* out, int d_model, int top_k, cudaStream_t stream) {
     if (obuf == nullptr || shared_out == nullptr || w == nullptr || out == nullptr || d_model <= 0 ||
@@ -362,22 +345,6 @@ __global__ void c3_gpu_kv_append_chunk_q_kernel(uint8_t* __restrict__ data,
         scales[c3_kvq_scale_plane_base(slot, layer, kv, head, capacity) + pos + t] = sb_shared;
 }
 
-cudaError_t c3_gpu_launch_kv_append_chunk_q(uint8_t* data, uint16_t* scales, int slot, int layer,
-                                            int pos, int capacity, const float* k, const float* v,
-                                            int n_tokens, C3KvDtype dtype, cudaStream_t stream) {
-    if (data == nullptr || scales == nullptr || k == nullptr || v == nullptr || capacity <= 0 ||
-        n_tokens <= 0 || pos < 0 || pos + n_tokens > capacity)
-        return cudaErrorInvalidValue;
-    const dim3 grid((unsigned)n_tokens, (unsigned)(2 * C3AttnDims::kNKVHeads));
-    if (dtype == C3KvDtype::FP8)
-        c3_gpu_kv_append_chunk_q_kernel<2><<<grid, dim3((unsigned)C3AttnDims::kHeadDim), 0, stream>>>(
-            data, scales, slot, layer, pos, capacity, k, v, n_tokens);
-    else
-        c3_gpu_kv_append_chunk_q_kernel<1><<<grid, dim3((unsigned)C3AttnDims::kHeadDim), 0, stream>>>(
-            data, scales, slot, layer, pos, capacity, k, v, n_tokens);
-    return cudaGetLastError();
-}
-
 // (The chunked attention's launcher, c3_gpu_launch_attn_prefill, lives beside the tile
 // kernel it launches, after the kernels - declared in the hpp for the parity test.)
 
@@ -407,6 +374,43 @@ cudaError_t c3_gpu_launch_moe_combine_batch(const float* obuf, const float* shar
 }
 
 }  // namespace
+
+// The quantized KV append launchers: external linkage (declared in the hpp - the parity
+// test drives them against the host quantizer's bytes; the engine calls them from the
+// decode step and the chunked prefill).  Their kernels live in the anonymous namespace
+// above; the launchers pick the storage instantiation from the dtype.
+cudaError_t c3_gpu_launch_kv_append_q(uint8_t* data, uint16_t* scales, int slot, int layer,
+                                      int pos, int capacity, const float* k, const float* v,
+                                      C3KvDtype dtype, cudaStream_t stream) {
+    if (data == nullptr || scales == nullptr || k == nullptr || v == nullptr || capacity <= 0 ||
+        pos < 0 || pos >= capacity)
+        return cudaErrorInvalidValue;
+    if (dtype == C3KvDtype::FP8)
+        c3_gpu_kv_append_q_kernel<2>
+            <<<dim3(1), dim3((unsigned)C3AttnDims::kKVPerTokenPerLayer), 0, stream>>>(
+                data, scales, slot, layer, pos, capacity, k, v);
+    else
+        c3_gpu_kv_append_q_kernel<1>
+            <<<dim3(1), dim3((unsigned)C3AttnDims::kKVPerTokenPerLayer), 0, stream>>>(
+                data, scales, slot, layer, pos, capacity, k, v);
+    return cudaGetLastError();
+}
+
+cudaError_t c3_gpu_launch_kv_append_chunk_q(uint8_t* data, uint16_t* scales, int slot, int layer,
+                                            int pos, int capacity, const float* k, const float* v,
+                                            int n_tokens, C3KvDtype dtype, cudaStream_t stream) {
+    if (data == nullptr || scales == nullptr || k == nullptr || v == nullptr || capacity <= 0 ||
+        n_tokens <= 0 || pos < 0 || pos + n_tokens > capacity)
+        return cudaErrorInvalidValue;
+    const dim3 grid((unsigned)n_tokens, (unsigned)(2 * C3AttnDims::kNKVHeads));
+    if (dtype == C3KvDtype::FP8)
+        c3_gpu_kv_append_chunk_q_kernel<2><<<grid, dim3((unsigned)C3AttnDims::kHeadDim), 0, stream>>>(
+            data, scales, slot, layer, pos, capacity, k, v, n_tokens);
+    else
+        c3_gpu_kv_append_chunk_q_kernel<1><<<grid, dim3((unsigned)C3AttnDims::kHeadDim), 0, stream>>>(
+            data, scales, slot, layer, pos, capacity, k, v, n_tokens);
+    return cudaGetLastError();
+}
 
 // ---- the kernels ----
 
@@ -1730,6 +1734,56 @@ __global__ void c3_gpu_kv_attn_decode_small_q_kernel(const uint8_t* __restrict__
     out[static_cast<size_t>(h) * A::kHeadDim + d] = acc * bcast[0];
 }
 
+// The quantized decode's launchers (declared in the hpp: the parity test drives them the way
+// it drives the prefill entries).  The split-K one is the decode path's entry at cache_pos
+// > 256: pass 1 writes the per-split online-softmax states, pass 2 (the bf16 reduce, the
+// cache never enters it) merges them.  The small one is the below-256 walk.
+cudaError_t c3_gpu_launch_kv_attn_decode_split_q(const uint8_t* data, const uint16_t* scales,
+                                                 const float* q, float* partials, float* out,
+                                                 int capacity, int cache_pos, int slot, int layer,
+                                                 float scale, int n_splits, C3KvDtype dtype,
+                                                 cudaStream_t stream) {
+    if (data == nullptr || scales == nullptr || q == nullptr || partials == nullptr ||
+        out == nullptr || capacity <= 0 || cache_pos <= 0 || cache_pos > capacity ||
+        n_splits <= 0)
+        return cudaErrorInvalidValue;
+    if (slot < 0 || layer < 0 || layer >= C3AttnDims::kNLayers) return cudaErrorInvalidValue;
+    if (dtype == C3KvDtype::FP8)
+        c3_gpu_kv_attn_decode_split_q_kernel<2>
+            <<<dim3((unsigned)C3AttnDims::kNKVHeads, (unsigned)n_splits),
+                dim3((unsigned)(C3AttnDims::kQPerKV * 32)), 0, stream>>>(
+                data, scales, q, partials, capacity, cache_pos, slot, layer, scale, n_splits);
+    else
+        c3_gpu_kv_attn_decode_split_q_kernel<1>
+            <<<dim3((unsigned)C3AttnDims::kNKVHeads, (unsigned)n_splits),
+                dim3((unsigned)(C3AttnDims::kQPerKV * 32)), 0, stream>>>(
+                data, scales, q, partials, capacity, cache_pos, slot, layer, scale, n_splits);
+    C3_GPU_CUDA_CHECK(cudaGetLastError());
+    c3_gpu_attn_decode_reduce_kernel<<<dim3((unsigned)C3AttnDims::kNHeads),
+                                       dim3((unsigned)C3AttnDims::kHeadDim), 0, stream>>>(
+        partials, out, n_splits);
+    return cudaGetLastError();
+}
+
+cudaError_t c3_gpu_launch_kv_attn_decode_small_q(const uint8_t* data, const uint16_t* scales,
+                                                 const float* q, float* out, int capacity,
+                                                 int cache_pos, int slot, int layer, float scale,
+                                                 C3KvDtype dtype, cudaStream_t stream) {
+    if (data == nullptr || scales == nullptr || q == nullptr || out == nullptr || capacity <= 0 ||
+        cache_pos <= 0 || cache_pos > capacity)
+        return cudaErrorInvalidValue;
+    if (slot < 0 || layer < 0 || layer >= C3AttnDims::kNLayers) return cudaErrorInvalidValue;
+    if (dtype == C3KvDtype::FP8)
+        c3_gpu_kv_attn_decode_small_q_kernel<2>
+            <<<dim3((unsigned)C3AttnDims::kNHeads), dim3((unsigned)C3AttnDims::kHeadDim), 0,
+                stream>>>(data, scales, q, out, capacity, cache_pos, slot, layer, scale);
+    else
+        c3_gpu_kv_attn_decode_small_q_kernel<1>
+            <<<dim3((unsigned)C3AttnDims::kNHeads), dim3((unsigned)C3AttnDims::kHeadDim), 0,
+                stream>>>(data, scales, q, out, capacity, cache_pos, slot, layer, scale);
+    return cudaGetLastError();
+}
+
 // Gathers the chunk tokens' BF16 x_norm rows into the perm's order - the grouped expert
 // GEMM's B matrix, one contiguous row range per expert group.
 __global__ void c3_gpu_moe_gather_rows_kernel(const __nv_bfloat16* __restrict__ x,
@@ -2725,41 +2779,25 @@ cudaError_t C3GpuEngine::decode_step_impl_(int slot, int token, int* out_token, 
                 int n_splits = (cache_pos + 127) / 128;
                 if (n_splits > 32) n_splits = 32;
                 if (kv_q) {
-                    if (cfg_.kv_dtype == C3KvDtype::FP8)
-                        c3_gpu_kv_attn_decode_split_q_kernel<2>
-                            <<<dim3((unsigned)A::kNKVHeads, (unsigned)n_splits),
-                                dim3((unsigned)(A::kQPerKV * 32)), 0, stream>>>(
-                                d_kvq_data_, d_kvq_scale_, d_attn_q_, d_attn_heads_chunk_, kv_tier_,
-                                cache_pos, slot, layer, c3_attn_softmax_scale(), n_splits);
-                    else
-                        c3_gpu_kv_attn_decode_split_q_kernel<1>
-                            <<<dim3((unsigned)A::kNKVHeads, (unsigned)n_splits),
-                                dim3((unsigned)(A::kQPerKV * 32)), 0, stream>>>(
-                                d_kvq_data_, d_kvq_scale_, d_attn_q_, d_attn_heads_chunk_, kv_tier_,
-                                cache_pos, slot, layer, c3_attn_softmax_scale(), n_splits);
+                    C3_GPU_CUDA_CHECK(c3_gpu_launch_kv_attn_decode_split_q(
+                        d_kvq_data_, d_kvq_scale_, d_attn_q_, d_attn_heads_chunk_, d_attn_heads_,
+                        kv_tier_, cache_pos, slot, layer, c3_attn_softmax_scale(), n_splits,
+                        cfg_.kv_dtype, stream));
                 } else {
                     c3_gpu_attn_decode_split_kernel<<<dim3((unsigned)A::kNKVHeads, (unsigned)n_splits),
                                                       dim3((unsigned)(A::kQPerKV * 32)), 0, stream>>>(
                         d_kv_, d_attn_q_, d_attn_heads_chunk_, kv_tier_, cache_pos, slot, layer,
                         c3_attn_softmax_scale(), n_splits);
+                    C3_GPU_CUDA_CHECK(cudaGetLastError());
+                    c3_gpu_attn_decode_reduce_kernel<<<dim3((unsigned)A::kNHeads),
+                                                       dim3((unsigned)A::kHeadDim), 0, stream>>>(
+                        d_attn_heads_chunk_, d_attn_heads_, n_splits);
+                    C3_GPU_CUDA_CHECK(cudaGetLastError());
                 }
-                C3_GPU_CUDA_CHECK(cudaGetLastError());
-                c3_gpu_attn_decode_reduce_kernel<<<dim3((unsigned)A::kNHeads),
-                                                   dim3((unsigned)A::kHeadDim), 0, stream>>>(
-                    d_attn_heads_chunk_, d_attn_heads_, n_splits);
-                C3_GPU_CUDA_CHECK(cudaGetLastError());
             } else if (kv_q) {
-                if (cfg_.kv_dtype == C3KvDtype::FP8)
-                    c3_gpu_kv_attn_decode_small_q_kernel<2>
-                        <<<dim3((unsigned)A::kNHeads), dim3((unsigned)A::kHeadDim), 0, stream>>>(
-                            d_kvq_data_, d_kvq_scale_, d_attn_q_, d_attn_heads_, kv_tier_,
-                            cache_pos, slot, layer, c3_attn_softmax_scale());
-                else
-                    c3_gpu_kv_attn_decode_small_q_kernel<1>
-                        <<<dim3((unsigned)A::kNHeads), dim3((unsigned)A::kHeadDim), 0, stream>>>(
-                            d_kvq_data_, d_kvq_scale_, d_attn_q_, d_attn_heads_, kv_tier_,
-                            cache_pos, slot, layer, c3_attn_softmax_scale());
-                C3_GPU_CUDA_CHECK(cudaGetLastError());
+                C3_GPU_CUDA_CHECK(c3_gpu_launch_kv_attn_decode_small_q(
+                    d_kvq_data_, d_kvq_scale_, d_attn_q_, d_attn_heads_, kv_tier_, cache_pos,
+                    slot, layer, c3_attn_softmax_scale(), cfg_.kv_dtype, stream));
             } else {
                 C3AttnDecodeArgs aa;
                 aa.cache = d_kv_;

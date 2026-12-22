@@ -595,6 +595,27 @@ cudaError_t c3_gpu_launch_attn_prefill_q(const uint8_t* data, const uint16_t* sc
                                          const float* q, float* out, int capacity, int pos,
                                          int slot, int layer, float scale, int n_tokens,
                                          C3KvDtype dtype, cudaStream_t stream);
+// The quantized decode's launchers: the split-K entry at cache_pos > 256 (pass 1 writes the
+// per-split online-softmax states, pass 2 - the bf16 reduce, the cache never enters it -
+// merges them) and the small one-block-per-head walk below it.  The parity test drives them
+// the way it drives the prefill entries.
+cudaError_t c3_gpu_launch_kv_attn_decode_split_q(const uint8_t* data, const uint16_t* scales,
+                                                 const float* q, float* partials, float* out,
+                                                 int capacity, int cache_pos, int slot, int layer,
+                                                 float scale, int n_splits, C3KvDtype dtype,
+                                                 cudaStream_t stream);
+cudaError_t c3_gpu_launch_kv_attn_decode_small_q(const uint8_t* data, const uint16_t* scales,
+                                                 const float* q, float* out, int capacity,
+                                                 int cache_pos, int slot, int layer, float scale,
+                                                 C3KvDtype dtype, cudaStream_t stream);
+// The quantized append launchers (the decode step's one token and the chunked prefill's
+// block-per-row grid; the parity test drives both against the host quantizer's bytes).
+cudaError_t c3_gpu_launch_kv_append_q(uint8_t* data, uint16_t* scales, int slot, int layer,
+                                      int pos, int capacity, const float* k, const float* v,
+                                      C3KvDtype dtype, cudaStream_t stream);
+cudaError_t c3_gpu_launch_kv_append_chunk_q(uint8_t* data, uint16_t* scales, int slot, int layer,
+                                            int pos, int capacity, const float* k, const float* v,
+                                            int n_tokens, C3KvDtype dtype, cudaStream_t stream);
 __global__ void c3_gpu_moe_gather_rows_kernel(const __nv_bfloat16* __restrict__ x,
                                               const int* __restrict__ perm,
                                               __nv_bfloat16* __restrict__ xg, int cols, int top_k,
