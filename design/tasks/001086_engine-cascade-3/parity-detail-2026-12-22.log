@@ -1,0 +1,66 @@
+[c3] gpu: pack fill: 15.39 GiB of experts in 12.3s (8 readers), the trunk upload overlapped
+[c3] gpu: engine loaded: 13.09 GiB device buffers, 15.39 GiB pinned host RAM, prefill chunk cap 512
+[c3] parity: chunk perf   hits=229 misses=761 h2d=4073.28 MiB cpu_runs=0
+[c3] parity: n=16 tokens, chunk=512 (1 chunk), vocab 131072
+[c3] parity: first argmax   seq=2713 chunked=2713 MATCH
+[c3] parity: hidden         max_abs 19.31  mean_abs 0.5407  cos 0.999860707
+[c3] parity: mamba conv     max_abs 0.8259  mean_abs 0.0287  cos 0.999455804
+[c3] parity: mamba ssm      max_abs 2.215  mean_abs 0.0003404  cos 0.999999237
+[c3] parity:   conv l 0  cos 1.000000000  max_abs 5.627e-05
+[c3] parity:   ssm  l 0  cos 1.000000000  max_abs 0.00676
+[c3] parity:   conv l 1  cos 0.999999754  max_abs 0.01246
+[c3] parity:   ssm  l 1  cos 0.999999553  max_abs 0.02437
+[c3] parity:   conv l 2  cos 0.999997583  max_abs 0.02688
+[c3] parity:   ssm  l 2  cos 0.999789132  max_abs 0.2584
+[c3] parity:   conv l 3  cos 0.999739772  max_abs 0.4601
+[c3] parity:   ssm  l 3  cos 0.999719950  max_abs 0.4626
+[c3] parity:   conv l 4  cos 0.999800901  max_abs 0.1525
+[c3] parity:   ssm  l 4  cos 0.999539871  max_abs 0.09137
+[c3] parity:   conv l 5  cos 0.999903262  max_abs 0.1593
+[c3] parity:   ssm  l 5  cos 0.999996972  max_abs 0.08139
+[c3] parity:   conv l 6  cos 0.998511245  max_abs 0.3415
+[c3] parity:   ssm  l 6  cos 0.999012902  max_abs 0.04619
+[c3] parity:   conv l 7  cos 0.998357882  max_abs 0.4655
+[c3] parity:   ssm  l 7  cos 0.999234002  max_abs 0.02345
+[c3] parity:   conv l 8  cos 0.999176845  max_abs 0.3263
+[c3] parity:   ssm  l 8  cos 0.999998298  max_abs 0.01288
+[c3] parity:   conv l 9  cos 0.997972551  max_abs 0.2818
+[c3] parity:   ssm  l 9  cos 0.998786836  max_abs 0.021
+[c3] parity:   conv l10  cos 0.998256647  max_abs 0.225
+[c3] parity:   ssm  l10  cos 0.999094115  max_abs 0.03627
+[c3] parity:   conv l11  cos 0.998780682  max_abs 0.1924
+[c3] parity:   ssm  l11  cos 0.999917012  max_abs 0.0253
+[c3] parity:   conv l12  cos 0.998047910  max_abs 0.3535
+[c3] parity:   ssm  l12  cos 0.998655336  max_abs 0.0272
+[c3] parity:   conv l13  cos 0.998337734  max_abs 0.3591
+[c3] parity:   ssm  l13  cos 0.999108657  max_abs 0.04177
+[c3] parity:   conv l14  cos 0.999289050  max_abs 0.3735
+[c3] parity:   ssm  l14  cos 0.999722407  max_abs 0.3683
+[c3] parity:   conv l15  cos 0.999034684  max_abs 0.5141
+[c3] parity:   ssm  l15  cos 0.999085610  max_abs 0.0838
+[c3] parity:   conv l16  cos 0.999355871  max_abs 0.1873
+[c3] parity:   ssm  l16  cos 0.999698241  max_abs 0.03328
+[c3] parity:   conv l17  cos 0.999369634  max_abs 0.6585
+[c3] parity:   ssm  l17  cos 0.999497146  max_abs 0.296
+[c3] parity:   conv l18  cos 0.999623443  max_abs 0.3545
+[c3] parity:   ssm  l18  cos 0.999524127  max_abs 0.1567
+[c3] parity:   conv l19  cos 0.998991301  max_abs 0.6592
+[c3] parity:   ssm  l19  cos 0.999166696  max_abs 0.1578
+[c3] parity:   conv l20  cos 0.999185701  max_abs 0.4959
+[c3] parity:   ssm  l20  cos 0.997802699  max_abs 1.165
+[c3] parity:   conv l21  cos 0.999277867  max_abs 0.8259
+[c3] parity:   ssm  l21  cos 0.999906123  max_abs 2.215
+[c3] parity:   conv l22  cos 0.999585451  max_abs 0.4292
+[c3] parity:   ssm  l22  cos 0.999669388  max_abs 0.2823
+[c3] parity:   conv top-8 (ch's region: x, B or C; tok 'reset' = the
+[c3] parity:   window's zero words from the slot reset):
+[c3] parity:     l21 ch 1863(x) w1 tok14    seq 0.584678411  chunk -0.241217196
+[c3] parity:     l21 ch  446(x) w1 tok14    seq -2.09291124  chunk -1.33857822
+[c3] parity:     l19 ch 2803(x) w2 tok15    seq -3.62439299  chunk -2.96516371
+[c3] parity:     l17 ch  409(x) w0 tok13    seq -5.26751041  chunk -4.60897827
+[c3] parity:     l21 ch 1908(x) w1 tok14    seq -1.14829493  chunk -0.495452583
+[c3] parity:     l21 ch  415(x) w1 tok14    seq 9.60817623  chunk 10.232275
+[c3] parity:     l19 ch 2778(x) w2 tok15    seq -0.33918798  chunk 0.258350044
+[c3] parity:     l21 ch  317(x) w1 tok14    seq -2.85030556  chunk -2.277354
+[c3] parity: continuation  8 tokens MATCH
+[c3] parity: PASS (gates: argmax equal, continuation equal, hidden/conv/ssm cos >= 0.999)

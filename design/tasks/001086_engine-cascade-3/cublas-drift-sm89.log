@@ -1,0 +1,37 @@
+c3_gpu_cublas_drift_test: gemm_bf16(n=16) vs gemv_bf16(n=1) on in_proj [10304 x 2688], last-3-token xBC (layer count 23)
+c3_gpu_cublas_drift_test: device NVIDIA RTX 4000 SFF Ada Generation (sm_89), CUDART 13.0
+c3_gpu_cublas_drift_test: l 0  cos 1.000000000  max_abs 1.764e-05  mean_abs 2.57e-06
+c3_gpu_cublas_drift_test: l 1  cos 1.000000000  max_abs 1.812e-05  mean_abs 2.551e-06
+c3_gpu_cublas_drift_test: l 2  cos 1.000000000  max_abs 1.717e-05  mean_abs 2.547e-06
+c3_gpu_cublas_drift_test: l 3  cos 1.000000000  max_abs 1.693e-05  mean_abs 2.512e-06
+c3_gpu_cublas_drift_test: l 4  cos 1.000000000  max_abs 1.907e-05  mean_abs 2.574e-06
+c3_gpu_cublas_drift_test: l 5  cos 1.000000000  max_abs 1.669e-05  mean_abs 2.557e-06
+c3_gpu_cublas_drift_test: l 6  cos 1.000000000  max_abs 2.146e-05  mean_abs 2.592e-06
+c3_gpu_cublas_drift_test: l 7  cos 1.000000000  max_abs 1.788e-05  mean_abs 2.543e-06
+c3_gpu_cublas_drift_test: l 8  cos 1.000000000  max_abs 1.836e-05  mean_abs 2.589e-06
+c3_gpu_cublas_drift_test: l 9  cos 1.000000000  max_abs 2.337e-05  mean_abs 2.502e-06
+c3_gpu_cublas_drift_test: l10  cos 1.000000000  max_abs 1.812e-05  mean_abs 2.558e-06
+c3_gpu_cublas_drift_test: l11  cos 1.000000000  max_abs 2.05e-05  mean_abs 2.606e-06
+c3_gpu_cublas_drift_test: l12  cos 1.000000000  max_abs 1.931e-05  mean_abs 2.543e-06
+c3_gpu_cublas_drift_test: l13  cos 1.000000000  max_abs 1.693e-05  mean_abs 2.565e-06
+c3_gpu_cublas_drift_test: l14  cos 1.000000000  max_abs 1.669e-05  mean_abs 2.58e-06
+c3_gpu_cublas_drift_test: l15  cos 1.000000000  max_abs 1.86e-05  mean_abs 2.546e-06
+c3_gpu_cublas_drift_test: l16  cos 1.000000000  max_abs 1.74e-05  mean_abs 2.572e-06
+c3_gpu_cublas_drift_test: l17  cos 1.000000000  max_abs 1.74e-05  mean_abs 2.525e-06
+c3_gpu_cublas_drift_test: l18  cos 1.000000000  max_abs 1.836e-05  mean_abs 2.565e-06
+c3_gpu_cublas_drift_test: l19  cos 1.000000000  max_abs 1.621e-05  mean_abs 2.555e-06
+c3_gpu_cublas_drift_test: l20  cos 1.000000000  max_abs 1.693e-05  mean_abs 2.544e-06
+c3_gpu_cublas_drift_test: l21  cos 1.000000000  max_abs 1.669e-05  mean_abs 2.544e-06
+c3_gpu_cublas_drift_test: l22  cos 1.000000000  max_abs 1.74e-05  mean_abs 2.594e-06
+c3_gpu_cublas_drift_test: pool (23 layers x 18432)  cos 1.000000000  max_abs 2.337e-05  mean_abs 2.558e-06
+c3_gpu_cublas_drift_test: worst layer l10  cos 1.000000000
+c3_gpu_cublas_drift_test: top-8 (ch, w) offenders:
+c3_gpu_cublas_drift_test:   l 9 ch 3051 w0  seq -0.546522975  gemm -0.546520948
+c3_gpu_cublas_drift_test:   l 6 ch 4357 w0  seq -1.5789907  gemm -1.57898653
+c3_gpu_cublas_drift_test:   l11 ch 4296 w0  seq 1.18539429  gemm 1.1853931
+c3_gpu_cublas_drift_test:   l 6 ch 3230 w0  seq -0.136743397  gemm -0.136743799
+c3_gpu_cublas_drift_test:   l12 ch 1425 w0  seq -1.93120873  gemm -1.93120253
+c3_gpu_cublas_drift_test:   l 4 ch 1083 w2  seq -0.986548781  gemm -0.986547589
+c3_gpu_cublas_drift_test:   l15 ch 2281 w2  seq -0.950927138  gemm -0.950925231
+c3_gpu_cublas_drift_test:   l 8 ch 3362 w0  seq -0.773331285  gemm -0.773329318
+c3_gpu_cublas_drift_test: done (report-only, no threshold asserted)

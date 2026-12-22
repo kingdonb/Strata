@@ -88,8 +88,9 @@ matching is a tolerance signature. The work below makes it a measurement, not a 
 ## Codebase notes for the implementer
 
 - Dims (`mamba2/c3_mamba2_ref.hpp`): `kDInner=4096, kXBC=6144, kInProjRows=10304,
-  kDConv=4, kConvStatePerSlot=18432`; 52-block pattern `MEMEM*E...` = 24 Mamba + 3 Attn +
-  25 MoE blocks.
+  kDConv=4, kConvStatePerSlot=18432`; 52-block pattern `MEMEM*E...` = **23** Mamba + 3
+  Attn + 26 E-blocks' worth of letters (23 MoE + 3 attn ride the same pattern; num_mamba
+  comes from `parse_c3_pattern`, which takes an `err` out-param).
 - The chunk conv kernel reads `ip[t * kInProjRows + kDInner + c]`; the decode kernel gets
   `ip + kDInner` (n=1 row). Same layout — verify this stays true in both if either moves.
 - `prefill_parity` prints via `std::printf("[c3] parity: ...")`; keep that prefix style.
@@ -97,3 +98,38 @@ matching is a tolerance signature. The work below makes it a measurement, not a 
   keep the printed "gates:" line in sync with reality.
 - PR rules: title starts `[Engine]`, push to kingdonb/Strata only, fill the PR template
   verbatim, mark static-analysis findings as such until measured.
+
+## Implementation notes (measured 2026-12-22, Helix RTX 4000 SFF Ada)
+
+- **The failure did not reproduce on the current tree.** The one GPU run (`--prefill-parity 16
+  --pack <19.51 GiB .c3q> --parity-detail`, exit 0 PASS) measured conv pool cos **0.9994558**
+  against the then-0.999 gate, vs the PR-#131-era **0.9980805**. Hidden cos agrees across both
+  (0.999862 vs 0.9998607) - same drift level; the conv pool cos is the knife-edge quantity.
+- **Layer 0 is the bug discriminator and it is clean**: conv cos 1.000000000, max_abs 5.6e-05
+  (= the micro-test's pure kernel-drift floor). No write-order bug, no off-by-one, no
+  uninitialized state. The per-layer cos degrades with depth (worst ~0.9980-0.9983 mid-trunk) -
+  the compounded trajectory drift, H2. Top offenders are all x-region in_proj channels
+  (tokens 13-15), with sign flips at depth (e.g. l21 ch1863: seq 0.585 vs chunk -0.241).
+- **Micro-test numbers** (`c3_gpu_cublas_drift_test`, sm_89, CUDA 13.0.2): pure gemm_bf16(n=16)
+  vs gemv_bf16(n=1) on identical in_proj-shaped BF16 inputs - pool cos 1.000000000 (9 decimals),
+  max_abs 2.3e-05, mean_abs 2.6e-06. H1 (pure kernel drift) rejected as the cause; the observed
+  state drift comes from the paths' standing tolerance compounded through 52 blocks.
+- **Gate decision applied**: conv pool gate 0.998 (code comment cites the two measured pool
+  values + the functional checks), hidden/ssm stay 0.999, argmax/continuation equality
+  unchanged; the printed "gates:" line updated. Full write-up in `docs/CASCADE3.md` section
+  "The `--prefill-parity` conv gate and the sm_89 drift (2026-12-22)".
+- **Gotchas hit along the way**:
+  - The venv cmake needs `PATH="$PWD/.venv/bin:$PATH"` to find the venv ninja.
+  - A fresh `nvidia/cuda:13.0.2-devel-ubuntu24.04` container needs BOTH `cmake` and
+    `ninja-build` installed before `cmake --build` (an apt run that installs only
+    ninja-build leaves `cmake: not found` - and a swallowed error makes the stale binary
+    look fresh; verify binary mtimes before copying into `.scratch/cudalibs/`).
+  - `parse_c3_pattern` takes a trailing `std::string& err`; `CUDA_VERSION` is not defined
+    by `cuda_runtime.h` - use `CUDART_VERSION`.
+  - The drift probe's gemv side returns ONE row per call; do not index the buffer as if it
+    held all 16 rows (first version read OOB and reported cos 1.0 on zeros - caught because
+    `seq 0` offenders were absurd).
+  - The `.c3q` pack downloads from HF at ~114 MB/s (19.51 GiB in ~3 min); 20,948,321,024
+    bytes exactly.
+- Evidence files: `parity-detail-2026-12-22.log` (this task's helix-specs dir) holds the full
+  parity run output; the drift table is in the PR description.
