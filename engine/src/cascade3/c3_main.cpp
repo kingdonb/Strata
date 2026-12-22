@@ -142,9 +142,11 @@
 #include "c3_prefix_cache.hpp"
 #include "c3_suffix_drafter.hpp"
 #include "c3_host_snap_cache.hpp"
+#include "c3_logits_dump.hpp"  // the pack-quality dump mode's file format (c3_logits_dump.hpp owns it)
 #include "plan/c3_memory_plan.hpp"
 #include "loader/c3_safetensors.hpp"
 #include "loader/c3_parallel_read.hpp"  // the pack's parallel chunked pread reader
+#include "quant/c3_q4g32.hpp"  // the .c3q container and its Q4G32 math (PackSource below, the dump mode's CPU road)
 #include "runtime/c3_forward.hpp"
 #include "mamba2/c3_mamba2_ref.hpp"
 #include "attn/c3_attn_ref.hpp"
@@ -229,6 +231,7 @@ constexpr long long kDefaultCtx = 131072;            // the config's context_len
 constexpr long long kElasticAutoCtx = 65536;
 constexpr double kDefaultExpertCacheMb = 4096.0;     // the serve default (the parity check's is 2048)
 constexpr double kDefaultVramExpertsMb = -1.0;       // -1: the pool fits the free VRAM (see the gpu section)
+constexpr char kC3EngineVersion[] = "0.1.90.1";      // what --version prints and the INFO engine= carries
 
 // ---- exit paths ---------------------------------------------------------------
 
@@ -266,6 +269,7 @@ struct Args {
     int suffix_k = 8;                   // --suffix-k: the round's draft cap
     std::string parity_tokens_file;     // the parity prompt's ids (default: the mode's builder)
     bool parity_detail = false;         // --parity-detail: the parity rows' per-layer breakdown
+    std::string logits_dump;            // --logits-dump FILE: the dump mode's output file
 };
 
 void usage() {
@@ -286,6 +290,8 @@ void usage() {
         "  strata-cascade3 --suffix-parity N [--model-dir DIR | --pack FILE.c3q] [--ctx N]"
         " [--slots N]\n"
         "                  [--parity-tokens-file FILE]\n"
+        "  strata-cascade3 --logits-dump FILE (--pack FILE.c3q | --model-dir DIR)\n"
+        "                  --parity-tokens-file FILE [--backend cpu] [--ctx N] [--expert-cache-mb N]\n"
         "  strata-cascade3 --help\n"
         "\n"
         "  --model-dir DIR      the checkpoint directory (model.safetensors.index.json plus its\n"
@@ -349,11 +355,14 @@ void usage() {
         "  --suffix-draft       the speculative round road on --serve for greedy requests: a\n"
         "                       CPU-side suffix/n-gram drafter proposes draft tokens from the\n"
         "                       conversation's own history and one batched trunk pass\n"
-        "                       verifies up to K of them; the model's own picks are emitted\n"
-        "                       either way, so the output is lossless by construction\n"
-        "                       (--suffix-parity is the gate).  Sampled requests decode plain\n"
-        "                       (the chunk trunk cannot replay a seeded sample's exact rows).\n"
-        "                       Default off; STRATA_C3_SUFFIX_DRAFT=0/1 overrides\n"
+        "                       verifies up to K of them; the model's own greedy picks are\n"
+        "                       emitted either way.  On real chat prompts the drafted stream\n"
+        "                       matched the plain decode on 4 of 6 - the drafted round's\n"
+        "                       trunk argmax can drift from the decode path's, so this is a\n"
+        "                       measured property, not a guarantee (--suffix-parity is the\n"
+        "                       gate).  Sampled requests decode plain (the chunk trunk\n"
+        "                       cannot replay a seeded sample's exact rows).  Default off;\n"
+        "                       STRATA_C3_SUFFIX_DRAFT=0/1 overrides\n"
         "  --suffix-k N         the round's draft cap, 1..8 (default 8); STRATA_C3_SUFFIX_K\n"
         "                       overrides\n"
         "  --suffix-parity N    the suffix-drafter parity mode: the same structured prompt (a\n"
@@ -365,6 +374,15 @@ void usage() {
         "                       PASS only when both pairs match; per-road tok/s and the round\n"
         "                       stats print beside the verdict.  Needs a weight source and a\n"
         "                       card; exit 0 on PASS, 1 on FAIL\n"
+        "  --logits-dump FILE  the pack-quality dump mode: feed the --parity-tokens-file ids one\n"
+        "                       at a time (teacher forced - the next input is always the file's\n"
+        "                       next token, never the model's own pick) and write each position's\n"
+        "                       full logits row as FP16 (a 256-byte header with the token file's\n"
+        "                       sha256, the backend and the row count; then one 256 KiB row per\n"
+        "                       position, 2,000 positions about 500 MiB).  The CPU backend's road\n"
+        "                       (--backend cpu); it is the first that reads a .c3q pack.  Two\n"
+        "                       dumps of one pack and one token file come out byte-identical, so\n"
+        "                       two packs' dumps on one token file compare row by row\n"
         "\n"
         "exit: 0 ran as asked, 2 an operational error.\n");
 }
@@ -401,7 +419,7 @@ Args parse_args(int argc, char** argv) {
             usage();
             std::exit(0);
         } else if (name == "--version") {
-            std::printf("strata-cascade3 0.1.90.1\n");
+            std::printf("strata-cascade3 %s\n", kC3EngineVersion);
             std::exit(0);
         } else if (name == "--model-dir") {
             a.model_dir = value(name);
@@ -466,15 +484,27 @@ Args parse_args(int argc, char** argv) {
             a.suffix_k = int_value(name);
             if (a.suffix_k < 1 || a.suffix_k > 8)
                 die("--suffix-k takes 1..8 (the verify pass's chunk headroom)");
+        } else if (name == "--logits-dump") {
+            a.logits_dump = value(name);
         } else {
             die("unknown argument '" + arg + "' (try --help)");
         }
     }
     if (a.plan_only && a.serve) die("--plan-only and --serve are two modes; pick one");
     if (!a.plan_only && !a.serve && a.prefill_parity <= 0 && a.graphs_parity <= 0 &&
-        a.suffix_parity <= 0)
-        die("pick a mode: --plan-only, --serve, --prefill-parity, --graphs-parity or "
-            "--suffix-parity (try --help)");
+        a.suffix_parity <= 0 && a.logits_dump.empty())
+        die("pick a mode: --plan-only, --serve, --prefill-parity, --graphs-parity, "
+            "--suffix-parity or --logits-dump (try --help)");
+    if (!a.logits_dump.empty()) {
+        if (a.serve || a.plan_only || a.prefill_parity > 0 || a.graphs_parity > 0 ||
+            a.suffix_parity > 0)
+            die("--logits-dump is its own mode; drop --serve/--plan-only/--prefill-parity/"
+                "--graphs-parity/--suffix-parity");
+        if (a.model_dir.empty() && a.pack_path.empty())
+            die("--logits-dump needs a weight source: --model-dir or --pack");
+        if (a.parity_tokens_file.empty())
+            die("--logits-dump needs --parity-tokens-file: the ids to feed, one dump row each");
+    }
     if (a.prefill_parity > 0 && (a.plan_only || a.serve))
         die("--prefill-parity is its own mode; drop --serve/--plan-only");
     if (a.prefill_parity > 0 && a.model_dir.empty() && a.pack_path.empty())
@@ -551,12 +581,18 @@ std::string plan_line(const Args& a) {
 // The parity check's WeightSource, unchanged in behavior: one tensor source for both layouts -
 // a sharded checkpoint (model.safetensors.index.json plus its shards, the real model's layout)
 // or a single model.safetensors.  The first info() call on the sharded path parses every
-// shard's header, so a wrong name or shape fails before any compute.
+// shard's header, so a wrong name or shape fails before any compute.  The --logits-dump mode
+// adds a third layout: a .c3q pack read through PackSource (defined below; the method bodies
+// that reach into it live below it too).
+
+class PackSource;  // the .c3q container reader, defined below
 
 struct WeightSource {
     bool sharded = false;
+    PackSource* pack = nullptr;      // the .c3q road (--logits-dump --pack): set by open_pack, not owned
     C3ShardedSafetensors sh;
     C3SafetensorsShard single;
+    mutable C3TensorInfo pack_view;  // the pack branch's fabricated tensor view (one call at a time)
 
     bool open(const std::string& dir, std::string& err) {
         const std::string idx_path = dir + "/model.safetensors.index.json";
@@ -575,27 +611,509 @@ struct WeightSource {
         return false;
     }
 
-    const C3TensorInfo* info(const std::string& name, std::string& err) const {
-        if (!sharded) return single.find(name);
-        std::string shard_file;
-        if (!sh.shard_of(name, shard_file)) return nullptr;
-        const C3SafetensorsShard* s = sh.shard(shard_file, err);
-        if (!s) return nullptr;
-        return s->find(name);
-    }
+    // The .c3q road: adopt the caller's PackSource (it must outlive this source and the run).
+    bool open_pack(PackSource& p, const std::string& path, std::string& err);
 
-    // BF16 or F32 tensor -> FP32 (exact for BF16; the checkpoints are BF16).
-    bool f32(const std::string& name, std::vector<float>& out, std::string& err) const {
-        if (sharded) return sh.tensor_f32(name, out, err);
-        return single.tensor_f32(name, out, err);
-    }
-
+    const C3TensorInfo* info(const std::string& name, std::string& err) const;
+    // BF16 or F32 tensor -> FP32 (exact for BF16; the checkpoints are BF16).  A pack's Q4G32
+    // entry dequantizes per read (the streamed routed experts' road).
+    bool f32(const std::string& name, std::vector<float>& out, std::string& err) const;
     // The raw little-endian bytes (the embedding table stays as bits and decodes per row).
-    bool bytes(const std::string& name, std::vector<uint8_t>& out, std::string& err) const {
-        if (sharded) return sh.tensor_bytes(name, out, err);
-        return single.tensor_bytes(name, out, err);
-    }
+    bool bytes(const std::string& name, std::vector<uint8_t>& out, std::string& err) const;
 };
+
+// ---- the .c3q pack as a weight source (the --pack serve, the --logits-dump CPU road) ----
+//
+// c3_quantize's container (quant/c3_q4g32.hpp owns the format): a 24-byte header ('C3Q4',
+// version 1, the tensor count), a table of 160-byte entries, then every tensor's bytes back
+// to back.  The header and the table sit in memory (about 1 MB for the whole arch); a
+// tensor's bytes read on demand straight into the caller's buffer (the pinned expert store)
+// or a staging vector - a whole-file read would double a ~20 GB pack's footprint for
+// nothing, and each tensor is read once.
+//
+// The reads: POSIX opens the pack once (::open) and every read goes through pread() with an
+// explicit offset - thread-safe under the load's concurrent readers (the trunk upload thread
+// and the expert reader pool share one fd, nothing moves a shared file position); the bulk
+// road (read_segments) fills a segment list through the parallel chunked reader
+// (loader/c3_parallel_read.hpp).  Windows keeps the sequential std::ifstream road with the
+// same contract and the same messages.
+
+class PackSource {
+public:
+    PackSource() = default;
+    PackSource(const PackSource&) = delete;
+    PackSource& operator=(const PackSource&) = delete;
+    ~PackSource() {
+#if !defined(_WIN32)
+        if (fd_ >= 0) ::close(fd_);
+#endif
+        fd_ = -1;
+    }
+
+    // The pack's file descriptor (the parallel reader's road).  -1 where there is no fd:
+    // the Windows build (sequential ifstream), or before open() succeeded.
+    int fd() const { return fd_; }
+
+    // Opens the file, reads and strictly parses the header and the whole table, and bounds
+    // every entry's data range against the file size.  A malformed pack fails here with a
+    // one-line reason, before any weight byte moves.
+    bool open(const std::string& path, std::string& err) {
+#if !defined(_WIN32)
+        fd_ = ::open(path.c_str(), O_RDONLY);
+        if (fd_ < 0) {
+            err = "cannot open the pack";
+            return false;
+        }
+        const off_t end = ::lseek(fd_, 0, SEEK_END);
+        if (end <= 0) {
+            err = "cannot size the pack (empty or unseekable)";
+            return false;
+        }
+        file_size_ = static_cast<uint64_t>(end);
+#else
+        file_.open(path, std::ios::binary);
+        if (!file_) {
+            err = "cannot open the pack";
+            return false;
+        }
+        file_.seekg(0, std::ios::end);
+        const std::streamoff end = file_.tellg();
+        if (end <= 0) {
+            err = "cannot size the pack (empty or unseekable)";
+            return false;
+        }
+        file_size_ = static_cast<uint64_t>(end);
+#endif
+        if (file_size_ < quant::kC3Q4HeaderBytes + quant::kC3Q4EntryBytes) {
+            err = std::to_string(file_size_) + " bytes: smaller than a header and one entry";
+            return false;
+        }
+        quant::C3Q4PackHeader h;
+        {
+            std::vector<uint8_t> head(quant::kC3Q4HeaderBytes);
+            if (!read_raw(0, head.data(), head.size(), "reading the pack header", err)) {
+                return false;
+            }
+            if (!quant::c3_q4g32_pack_header_parse(head.data(), head.size(), h, err)) {
+                if (err.empty()) err = "the pack header did not parse";
+                return false;
+            }
+        }
+        const uint64_t table_bytes =
+            static_cast<uint64_t>(h.n_tensors) * quant::kC3Q4EntryBytes;
+        if (file_size_ < quant::kC3Q4HeaderBytes + table_bytes) {
+            err = "the table of " + std::to_string(h.n_tensors) + " tensors does not fit in " +
+                  std::to_string(file_size_) + " bytes";
+            return false;
+        }
+        // One buffer: the header in front, the table after it - the entry parser's shape.
+        std::vector<uint8_t> head_table(
+            static_cast<size_t>(quant::kC3Q4HeaderBytes + table_bytes));
+        if (!read_raw(0, head_table.data(), head_table.size(),
+                      "reading the " + std::to_string(head_table.size()) + "-byte table",
+                      err)) {
+            return false;
+        }
+        entries_.reserve(static_cast<size_t>(h.n_tensors));
+        for (uint32_t i = 0; i < h.n_tensors; ++i) {
+            quant::C3Q4PackEntry e;
+            if (!quant::c3_q4g32_pack_entry_parse(head_table.data(), head_table.size(), i, e,
+                                                  err)) {
+                err = "tensor entry " + std::to_string(i) + ": " + err;
+                return false;
+            }
+            if (e.data_offset > file_size_ || e.data_bytes > file_size_ - e.data_offset) {
+                err = "tensor '" + e.name + "': its " + std::to_string(e.data_bytes) +
+                      " bytes at " + std::to_string(e.data_offset) + " do not fit in " +
+                      std::to_string(file_size_) + " bytes";
+                return false;
+            }
+            if (!by_name_.emplace(e.name, entries_.size()).second) {
+                err = "tensor '" + e.name + "' appears twice in the table";
+                return false;
+            }
+            entries_.push_back(std::move(e));
+        }
+        path_ = path;
+        return true;
+    }
+
+    const std::string& path() const { return path_; }
+    size_t n_tensors() const { return entries_.size(); }
+    // True when a Q4G32 trunk tensor dequantized at load (the serve line reports it).
+    bool trunk_dequant() const { return trunk_dequant_; }
+
+    const quant::C3Q4PackEntry* find(const std::string& name) const {
+        const auto it = by_name_.find(name);
+        return it == by_name_.end() ? nullptr : &entries_[it->second];
+    }
+
+    static const char* dtype_name(uint8_t dtype) {
+        switch (dtype) {
+        case quant::kC3Q4DtypeFP32: return "FP32";
+        case quant::kC3Q4DtypeBF16: return "BF16";
+        case quant::kC3Q4DtypeQ4G32: return "Q4G32";
+        default: return "unknown";
+        }
+    }
+
+    // The table-only side of bf16_bytes: the shape/dtype gates the converted read would
+    // run, plus the byte count its output would hold.  The pack load's alloc pass sizes and
+    // gates the trunk from the table alone (nothing reads), so a bad pack still fails before
+    // any weight byte moves - with the same one-line reasons the read paths produce.
+    bool bf16_plan(const std::string& name, std::initializer_list<uint64_t> dims,
+                   uint64_t& out_bytes, std::string& err) const {
+        const quant::C3Q4PackEntry* e = find_checked(name, err);
+        if (e == nullptr || !shape_ok(*e, name, dims, err)) return false;
+        if (e->dtype == quant::kC3Q4DtypeBF16) {
+            out_bytes = e->data_bytes;
+            return true;
+        }
+        if (e->dtype == quant::kC3Q4DtypeFP32) {
+            out_bytes = static_cast<uint64_t>(e->data_bytes / 4) * 2u;
+            return true;
+        }
+        const int cols = static_cast<int>(e->cols);
+        const size_t row_b = quant::c3_q4g32_row_bytes(cols);
+        if (e->rows == 0 || row_b == 0 || e->data_bytes != static_cast<uint64_t>(e->rows) * row_b) {
+            err = "'" + name + "': a Q4G32 tensor needs rows x row_bytes(" +
+                  std::to_string(cols) + ") bytes, has " + std::to_string(e->data_bytes);
+            return false;
+        }
+        out_bytes = static_cast<uint64_t>(e->rows) * static_cast<uint64_t>(cols) * 2u;
+        return true;
+    }
+
+    // The table-only side of f32_vec, the same shape (see bf16_plan).
+    bool f32_plan(const std::string& name, std::initializer_list<uint64_t> dims,
+                  uint64_t& out_bytes, std::string& err) const {
+        const quant::C3Q4PackEntry* e = find_checked(name, err);
+        if (e == nullptr || !shape_ok(*e, name, dims, err)) return false;
+        const uint64_t numel =
+            e->cols == 1 ? static_cast<uint64_t>(e->rows)
+                         : static_cast<uint64_t>(e->rows) * static_cast<uint64_t>(e->cols);
+        if (e->dtype == quant::kC3Q4DtypeFP32) {
+            if (e->data_bytes != numel * 4u) {
+                err = "'" + name + "': " + std::to_string(e->data_bytes) + " bytes is not " +
+                      std::to_string(numel) + " FP32 elements";
+                return false;
+            }
+            out_bytes = e->data_bytes;
+            return true;
+        }
+        if (e->dtype == quant::kC3Q4DtypeBF16) {
+            if (e->data_bytes != numel * 2u) {
+                err = "'" + name + "': " + std::to_string(e->data_bytes) + " bytes is not " +
+                      std::to_string(numel) + " BF16 elements";
+                return false;
+            }
+            out_bytes = numel * 4u;
+            return true;
+        }
+        const int cols = static_cast<int>(e->cols);
+        const size_t row_b = quant::c3_q4g32_row_bytes(cols);
+        if (e->rows == 0 || row_b == 0 ||
+            e->data_bytes != static_cast<uint64_t>(e->rows) * row_b ||
+            numel != static_cast<uint64_t>(e->rows) * static_cast<uint64_t>(e->cols)) {
+            err = "'" + name + "': a Q4G32 tensor needs rows x row_bytes(" +
+                  std::to_string(cols) + ") bytes, has " + std::to_string(e->data_bytes);
+            return false;
+        }
+        out_bytes = numel * 4u;
+        return true;
+    }
+
+    // The tensor's bytes as the engine's BF16: BF16 copies as stored, FP32 rounds to BF16
+    // (round to nearest even, the cache helper's form), Q4G32 dequantizes row-wise then
+    // rounds.  The shape check is the same gate the checkpoint path runs per tensor.
+    bool bf16_bytes(const std::string& name, std::initializer_list<uint64_t> dims,
+                    std::vector<uint8_t>& out, std::string& err) {
+        uint64_t out_bytes = 0;
+        if (!bf16_plan(name, dims, out_bytes, err)) return false;
+        const quant::C3Q4PackEntry* e = find_checked(name, err);
+        if (e == nullptr) return false;
+        return bf16_bytes_entry(*e, name, out, err);
+    }
+
+    // The converted read itself, entry in hand (the shape/dtype gates already ran - the
+    // plan's out_bytes is this output's size).  The trunk upload's road: the same conversion
+    // math bf16_bytes always ran, minus the re-found entry and re-run gates.
+    bool bf16_bytes_entry(const quant::C3Q4PackEntry& e, const std::string& name,
+                          std::vector<uint8_t>& out, std::string& err) {
+        if (e.dtype == quant::kC3Q4DtypeBF16) return bytes(name, out, err);
+        if (e.dtype == quant::kC3Q4DtypeFP32) {
+            std::vector<uint8_t> raw;
+            if (!bytes(name, raw, err)) return false;
+            const size_t n = raw.size() / 4;
+            out.resize(n * 2);
+            for (size_t i = 0; i < n; ++i) {
+                const uint16_t h = c3_f32_to_bf16_rne(c3_sf_le_f32(raw.data() + i * 4));
+                out[i * 2] = static_cast<uint8_t>(h & 0xffu);
+                out[i * 2 + 1] = static_cast<uint8_t>(h >> 8);
+            }
+            return true;
+        }
+        // Q4G32: the rows sit back to back, c3_q4g32_row_bytes(cols) each; dequantize one
+        // row at a time (the rows' packed bytes come straight from the file).
+        const int cols = static_cast<int>(e.cols);
+        const size_t row_b = quant::c3_q4g32_row_bytes(cols);
+        std::vector<uint8_t> raw;
+        if (!bytes(name, raw, err)) return false;
+        out.resize(static_cast<size_t>(e.rows) * static_cast<size_t>(cols) * 2u);
+        std::vector<float> row(static_cast<size_t>(cols));
+        for (uint32_t r = 0; r < e.rows; ++r) {
+            quant::c3_q4g32_dequant_row(raw.data() + static_cast<size_t>(r) * row_b, cols,
+                                        row.data());
+            uint8_t* dst = out.data() + static_cast<size_t>(r) * static_cast<size_t>(cols) * 2u;
+            for (int c = 0; c < cols; ++c) {
+                const uint16_t h = c3_f32_to_bf16_rne(row[static_cast<size_t>(c)]);
+                dst[c * 2] = static_cast<uint8_t>(h & 0xffu);
+                dst[c * 2 + 1] = static_cast<uint8_t>(h >> 8);
+            }
+        }
+        trunk_dequant_ = true;
+        return true;
+    }
+
+    // The tensor as FP32 floats: FP32 copies as stored (the pack is little-endian, as the
+    // host), BF16 widens, Q4G32 dequantizes.
+    bool f32_vec(const std::string& name, std::initializer_list<uint64_t> dims,
+                 std::vector<float>& out, std::string& err) {
+        uint64_t out_bytes = 0;
+        if (!f32_plan(name, dims, out_bytes, err)) return false;
+        const quant::C3Q4PackEntry* e = find_checked(name, err);
+        if (e == nullptr) return false;
+        return f32_vec_entry(*e, name, out, err);
+    }
+
+    // The converted read itself, entry in hand (the f32_plan gates already ran).
+    bool f32_vec_entry(const quant::C3Q4PackEntry& e, const std::string& name,
+                       std::vector<float>& out, std::string& err) {
+        const uint64_t numel =
+            e.cols == 1 ? static_cast<uint64_t>(e.rows)
+                        : static_cast<uint64_t>(e.rows) * static_cast<uint64_t>(e.cols);
+        if (e.dtype == quant::kC3Q4DtypeFP32) {
+            std::vector<uint8_t> raw;
+            if (!bytes(name, raw, err)) return false;
+            out.resize(static_cast<size_t>(numel));
+            std::memcpy(out.data(), raw.data(), raw.size());
+            return true;
+        }
+        if (e.dtype == quant::kC3Q4DtypeBF16) {
+            std::vector<uint8_t> raw;
+            if (!bytes(name, raw, err)) return false;
+            out.resize(static_cast<size_t>(numel));
+            for (size_t i = 0; i < out.size(); ++i)
+                out[i] = c3_sf_le_bf16_to_f32(raw.data() + i * 2);
+            return true;
+        }
+        // Q4G32, as bf16_bytes_entry above: rows of row_bytes(cols) bytes, dequantized one
+        // row at a time (the plan pinned data_bytes to the row footprint).
+        const int cols = static_cast<int>(e.cols);
+        const size_t row_b = quant::c3_q4g32_row_bytes(cols);
+        std::vector<uint8_t> raw;
+        if (!bytes(name, raw, err)) return false;
+        out.resize(static_cast<size_t>(numel));
+        std::vector<float> row(static_cast<size_t>(cols));
+        for (uint32_t r = 0; r < e.rows; ++r)
+            quant::c3_q4g32_dequant_row(raw.data() + static_cast<size_t>(r) * row_b, cols,
+                                        out.data() + static_cast<size_t>(r) * row.size());
+        trunk_dequant_ = true;
+        return true;
+    }
+
+    // The tensor's bytes as stored, straight into the caller's buffer (the pinned expert
+    // store's slot slice): a verbatim read, no conversion anywhere.
+    bool read_into(const std::string& name, uint8_t* dst, size_t want, std::string& err) {
+        const quant::C3Q4PackEntry* e = find_checked(name, err);
+        if (e == nullptr) return false;
+        if (e->data_bytes != want) {
+            err = "'" + name + "': the pack holds " + std::to_string(e->data_bytes) +
+                  " bytes, the slot wants " + std::to_string(want);
+            return false;
+        }
+        return read_raw(e->data_offset, dst, want,
+                        "'" + name + "': reading " + std::to_string(want) + " bytes at " +
+                            std::to_string(e->data_offset),
+                        err);
+    }
+
+    // The bulk road: every segment pread()'d in parallel into its destination (the pinned
+    // expert store's fill - loader/c3_parallel_read.hpp owns the pool).  Segments are the
+    // caller's, built off the table; fd() is -1 where the parallel road does not exist
+    // (Windows keeps its sequential per-tensor reads).
+    bool read_segments(const std::vector<loader::C3ReadSegment>& segs, std::string& err) {
+#if !defined(_WIN32)
+        return loader::c3_parallel_pread(fd_, segs, 8, err);
+#else
+        (void)segs;
+        err = "the parallel pack reader is POSIX-only";
+        return false;
+#endif
+    }
+
+private:
+    const quant::C3Q4PackEntry* find_checked(const std::string& name, std::string& err) const {
+        const quant::C3Q4PackEntry* e = find(name);
+        if (e == nullptr) err = "'" + name + "': no tensor in the pack";
+        return e;
+    }
+
+    // The pack's two shapes: a 2-D entry stores the matrix as rows x cols (the checkpoint's
+    // own row-major order); an exact entry is flat (rows = the element count, cols = 1) and
+    // matches any layout whose element count it equals - the bytes are the same order.
+    static bool shape_ok(const quant::C3Q4PackEntry& e, const std::string& name,
+                         std::initializer_list<uint64_t> dims, std::string& err) {
+        uint64_t want_numel = 1;
+        for (const uint64_t d : dims) want_numel *= d;
+        if (e.cols == 1) {
+            if (static_cast<uint64_t>(e.rows) == want_numel) return true;
+            err = "'" + name + "' is " + std::to_string(e.rows) + " elements flat; the run needs " +
+                  std::to_string(want_numel);
+            return false;
+        }
+        if (dims.size() == 2 && static_cast<uint64_t>(e.rows) == *dims.begin() &&
+            static_cast<uint64_t>(e.cols) == *(dims.begin() + 1))
+            return true;
+        std::string want_s;
+        for (const uint64_t d : dims)
+            want_s += (want_s.empty() ? "" : " x ") + std::to_string(d);
+        err = "'" + name + "' is [" + std::to_string(e.rows) + " x " + std::to_string(e.cols) +
+              "]; the run needs [" + want_s + "]";
+        return false;
+    }
+
+    bool bytes(const std::string& name, std::vector<uint8_t>& out, std::string& err) {
+        const quant::C3Q4PackEntry* e = find_checked(name, err);
+        if (e == nullptr) return false;
+        out.resize(static_cast<size_t>(e->data_bytes));
+        return read_raw(e->data_offset, out.data(), out.size(),
+                        "'" + name + "': reading " + std::to_string(e->data_bytes) +
+                            " bytes at " + std::to_string(e->data_offset),
+                        err);
+    }
+
+    // One contiguous range of the pack into dst, on the road this build has: pread() with an
+    // explicit offset on POSIX (thread-safe under the load's concurrent readers), seek+read
+    // on the ifstream (Windows).  A short read fails with `what` and the position/reason
+    // named - never silence, never a partial tensor reported as loaded.
+    bool read_raw(uint64_t off, uint8_t* dst, size_t want, const std::string& what,
+                  std::string& err) {
+#if !defined(_WIN32)
+        size_t done = 0;
+        while (done < want) {
+            const ssize_t got =
+                ::pread(fd_, dst + done, want - done, static_cast<off_t>(off + done));
+            if (got <= 0) {
+                err = what + " (" + std::to_string(want - done) + " bytes were left at " +
+                      std::to_string(off + done) + (got < 0 ? ": I/O error)" : ": EOF)");
+                return false;
+            }
+            done += static_cast<size_t>(got);
+        }
+        return true;
+#else
+        file_.clear();
+        file_.seekg(static_cast<std::streamoff>(off));
+        file_.read(reinterpret_cast<char*>(dst), static_cast<std::streamsize>(want));
+        if (!file_) {
+            err = what + " (short read)";
+            return false;
+        }
+        return true;
+#endif
+    }
+
+#if !defined(_WIN32)
+    int fd_ = -1;  // the pack, opened once (open()); every read preads at an explicit offset
+#endif
+    std::ifstream file_;  // the Windows road
+    std::string path_;
+    uint64_t file_size_ = 0;
+    std::vector<quant::C3Q4PackEntry> entries_;
+    std::unordered_map<std::string, size_t> by_name_;
+    bool trunk_dequant_ = false;
+};
+
+// ---- WeightSource's pack branch (the bodies live here, below PackSource) --------
+//
+// The --logits-dump mode's road: the CPU backend's first pack reader.  The trunk reads as
+// stored (FP32 or BF16; a Q4G32-stored trunk tensor fails want_fp with a clear line), and the
+// routed experts dequantize Q4G32 -> FP32 per read, through the same ExpertCache the checkpoint
+// road streams them with.  The serve paths are untouched: a pack still serves on --backend cuda
+// only (the dump mode's dispatch runs before that gate).
+
+bool WeightSource::open_pack(PackSource& p, const std::string& path, std::string& err) {
+    if (!p.open(path, err)) {
+        err = path + ": " + err;
+        return false;
+    }
+    pack = &p;
+    return true;
+}
+
+// The pack tensor's fabricated reader view: the entry's rows x cols and its storage dtype.  A
+// Q4G32 entry reports UNKNOWN with the name "Q4G32" - the trunk gate refuses it with that name;
+// the routed experts never pass through here (the ExpertCache reads them via f32() below).
+const C3TensorInfo* WeightSource::info(const std::string& name, std::string& err) const {
+    if (pack != nullptr) {
+        const quant::C3Q4PackEntry* e = pack->find(name);
+        if (e == nullptr) {
+            err = "'" + name + "': no tensor in the pack";
+            return nullptr;
+        }
+        pack_view.dtype = e->dtype == quant::kC3Q4DtypeFP32   ? loader::C3SfDType::F32
+                          : e->dtype == quant::kC3Q4DtypeBF16 ? loader::C3SfDType::BF16
+                                                              : loader::C3SfDType::UNKNOWN;
+        pack_view.dtype_name = PackSource::dtype_name(e->dtype);
+        pack_view.shape = e->cols == 1
+                              ? std::vector<uint64_t>{static_cast<uint64_t>(e->rows)}
+                              : std::vector<uint64_t>{static_cast<uint64_t>(e->rows),
+                                                      static_cast<uint64_t>(e->cols)};
+        pack_view.offset = e->data_offset;
+        pack_view.end = e->data_offset + e->data_bytes;
+        pack_view.numel = e->cols == 1
+                              ? static_cast<uint64_t>(e->rows)
+                              : static_cast<uint64_t>(e->rows) * static_cast<uint64_t>(e->cols);
+        return &pack_view;
+    }
+    if (!sharded) return single.find(name);
+    std::string shard_file;
+    if (!sh.shard_of(name, shard_file)) return nullptr;
+    const C3SafetensorsShard* s = sh.shard(shard_file, err);
+    if (!s) return nullptr;
+    return s->find(name);
+}
+
+bool WeightSource::f32(const std::string& name, std::vector<float>& out, std::string& err) const {
+    if (pack != nullptr) {
+        const quant::C3Q4PackEntry* e = pack->find(name);
+        if (e == nullptr) {
+            err = "'" + name + "': no tensor in the pack";
+            return false;
+        }
+        return pack->f32_vec_entry(*e, name, out, err);
+    }
+    if (sharded) return sh.tensor_f32(name, out, err);
+    return single.tensor_f32(name, out, err);
+}
+
+bool WeightSource::bytes(const std::string& name, std::vector<uint8_t>& out,
+                         std::string& err) const {
+    if (pack != nullptr) {
+        const quant::C3Q4PackEntry* e = pack->find(name);
+        if (e == nullptr) {
+            err = "'" + name + "': no tensor in the pack";
+            return false;
+        }
+        // The tensor's bytes as stored (read_into is PackSource's verbatim read): the embedding
+        // table keeps its bits exactly, BF16 or FP32 as the pack holds them.
+        out.resize(static_cast<size_t>(e->data_bytes));
+        return pack->read_into(name, out.data(), out.size(), err);
+    }
+    if (sharded) return sh.tensor_bytes(name, out, err);
+    return single.tensor_bytes(name, out, err);
+}
 
 // The HF tensor names, exactly as the model ships them.
 std::string block_prefix(int b) { return "backbone.layers." + std::to_string(b); }
@@ -860,6 +1378,41 @@ public:
         return true;
     }
 
+    // The dump mode's road: the .c3q pack as the weight source.  The caller owns the PackSource
+    // and keeps it alive for the engine's whole run; the same load path runs over the pack
+    // branch of the WeightSource (the trunk as stored, the routed experts dequantizing per
+    // read).  The serve paths never take it: a pack serves on --backend cuda only.
+    bool load_pack(const std::string& pack_path, PackSource& pack, std::string& err) {
+        if (!src_.open_pack(pack, pack_path, err)) return false;
+        if (!load_globals(err)) return false;
+        if (!load_blocks(err)) return false;
+        build_plan();
+        loaded_ = true;
+        return true;
+    }
+
+    // The dump mode's run (run_dump below): a fresh slot-0 state, the tokens fed one at a time
+    // (teacher forced - the next input is always the token file's next token, never the model's
+    // own pick), the row sink called after each token with the full logits row.  No prefix
+    // cache, no checkpoint, no sampling: a second run of the same weights and the same token
+    // file walks the same rows bitwise, which is what makes two dumps comparable.
+    bool run_dump_tokens(const std::vector<int>& tokens,
+                         const std::function<bool(const float*)>& row_sink, std::string& err) {
+        if (!loaded_) {
+            err = "model_not_loaded";
+            return false;
+        }
+        cur_slot_ = 0;
+        cur_pos_ = 0;
+        for (MambaLayer& l : mamba_.layers) l.states.reset(0);
+        if (!ensure_kv(static_cast<long long>(tokens.size()), err)) return false;
+        for (const int token : tokens) {
+            if (!run_token(token, err)) return false;
+            if (!row_sink(logits_.data())) return false;  // the sink's error is its own message
+        }
+        return true;
+    }
+
     // The protocol's decode step: the first call of a request (generated empty) prefills the
     // whole prompt and samples the first token (exactly one id); every later call feeds the
     // last generated token and returns the next id or ids (one for a plain decode, several
@@ -1114,6 +1667,15 @@ private:
             size_t i = 0;
             for (const uint64_t want : dims)
                 ok = ok && i < t.shape.size() && t.shape[i++] == want;
+        }
+        if (!ok && t.shape.size() == 1) {
+            // The pack container stores exact (non-matrix) tensors flat, rows = the element
+            // count: any layout with the same element count is the same bytes in the same
+            // order (PackSource::shape_ok's contract, the --pack serve's rule).  The
+            // checkpoint's [6144, 1, 4] conv1d weight is the pack's flat [24576].
+            uint64_t numel = 1;
+            for (const uint64_t want : dims) numel *= want;
+            ok = t.shape[0] == numel;
         }
         if (ok) return true;
         std::string got, want_s;
@@ -1937,418 +2499,6 @@ bool gpu_load_f32_dev(WeightSource& src, const std::string& name,
     return true;
 }
 
-// ---- the .c3q pack as the weight source (the --pack serve) --------------------
-//
-// c3_quantize's container (quant/c3_q4g32.hpp owns the format): a 24-byte header ('C3Q4',
-// version 1, the tensor count), a table of 160-byte entries, then every tensor's bytes back
-// to back.  The header and the table sit in memory (about 1 MB for the whole arch); a
-// tensor's bytes read on demand straight into the caller's buffer (the pinned expert store)
-// or a staging vector - a whole-file read would double a ~20 GB pack's footprint for
-// nothing, and each tensor is read once.
-//
-// The reads: POSIX opens the pack once (::open) and every read goes through pread() with an
-// explicit offset - thread-safe under the load's concurrent readers (the trunk upload thread
-// and the expert reader pool share one fd, nothing moves a shared file position); the bulk
-// road (read_segments) fills a segment list through the parallel chunked reader
-// (loader/c3_parallel_read.hpp).  Windows keeps the sequential std::ifstream road with the
-// same contract and the same messages.
-
-class PackSource {
-public:
-    PackSource() = default;
-    PackSource(const PackSource&) = delete;
-    PackSource& operator=(const PackSource&) = delete;
-    ~PackSource() {
-#if !defined(_WIN32)
-        if (fd_ >= 0) ::close(fd_);
-#endif
-        fd_ = -1;
-    }
-
-    // The pack's file descriptor (the parallel reader's road).  -1 where there is no fd:
-    // the Windows build (sequential ifstream), or before open() succeeded.
-    int fd() const { return fd_; }
-
-    // Opens the file, reads and strictly parses the header and the whole table, and bounds
-    // every entry's data range against the file size.  A malformed pack fails here with a
-    // one-line reason, before any weight byte moves.
-    bool open(const std::string& path, std::string& err) {
-#if !defined(_WIN32)
-        fd_ = ::open(path.c_str(), O_RDONLY);
-        if (fd_ < 0) {
-            err = "cannot open the pack";
-            return false;
-        }
-        const off_t end = ::lseek(fd_, 0, SEEK_END);
-        if (end <= 0) {
-            err = "cannot size the pack (empty or unseekable)";
-            return false;
-        }
-        file_size_ = static_cast<uint64_t>(end);
-#else
-        file_.open(path, std::ios::binary);
-        if (!file_) {
-            err = "cannot open the pack";
-            return false;
-        }
-        file_.seekg(0, std::ios::end);
-        const std::streamoff end = file_.tellg();
-        if (end <= 0) {
-            err = "cannot size the pack (empty or unseekable)";
-            return false;
-        }
-        file_size_ = static_cast<uint64_t>(end);
-#endif
-        if (file_size_ < quant::kC3Q4HeaderBytes + quant::kC3Q4EntryBytes) {
-            err = std::to_string(file_size_) + " bytes: smaller than a header and one entry";
-            return false;
-        }
-        quant::C3Q4PackHeader h;
-        {
-            std::vector<uint8_t> head(quant::kC3Q4HeaderBytes);
-            if (!read_raw(0, head.data(), head.size(), "reading the pack header", err)) {
-                return false;
-            }
-            if (!quant::c3_q4g32_pack_header_parse(head.data(), head.size(), h, err)) {
-                if (err.empty()) err = "the pack header did not parse";
-                return false;
-            }
-        }
-        const uint64_t table_bytes =
-            static_cast<uint64_t>(h.n_tensors) * quant::kC3Q4EntryBytes;
-        if (file_size_ < quant::kC3Q4HeaderBytes + table_bytes) {
-            err = "the table of " + std::to_string(h.n_tensors) + " tensors does not fit in " +
-                  std::to_string(file_size_) + " bytes";
-            return false;
-        }
-        // One buffer: the header in front, the table after it - the entry parser's shape.
-        std::vector<uint8_t> head_table(
-            static_cast<size_t>(quant::kC3Q4HeaderBytes + table_bytes));
-        if (!read_raw(0, head_table.data(), head_table.size(),
-                      "reading the " + std::to_string(head_table.size()) + "-byte table",
-                      err)) {
-            return false;
-        }
-        entries_.reserve(static_cast<size_t>(h.n_tensors));
-        for (uint32_t i = 0; i < h.n_tensors; ++i) {
-            quant::C3Q4PackEntry e;
-            if (!quant::c3_q4g32_pack_entry_parse(head_table.data(), head_table.size(), i, e,
-                                                  err)) {
-                err = "tensor entry " + std::to_string(i) + ": " + err;
-                return false;
-            }
-            if (e.data_offset > file_size_ || e.data_bytes > file_size_ - e.data_offset) {
-                err = "tensor '" + e.name + "': its " + std::to_string(e.data_bytes) +
-                      " bytes at " + std::to_string(e.data_offset) + " do not fit in " +
-                      std::to_string(file_size_) + " bytes";
-                return false;
-            }
-            if (!by_name_.emplace(e.name, entries_.size()).second) {
-                err = "tensor '" + e.name + "' appears twice in the table";
-                return false;
-            }
-            entries_.push_back(std::move(e));
-        }
-        path_ = path;
-        return true;
-    }
-
-    const std::string& path() const { return path_; }
-    size_t n_tensors() const { return entries_.size(); }
-    // True when a Q4G32 trunk tensor dequantized at load (the serve line reports it).
-    bool trunk_dequant() const { return trunk_dequant_; }
-
-    const quant::C3Q4PackEntry* find(const std::string& name) const {
-        const auto it = by_name_.find(name);
-        return it == by_name_.end() ? nullptr : &entries_[it->second];
-    }
-
-    static const char* dtype_name(uint8_t dtype) {
-        switch (dtype) {
-        case quant::kC3Q4DtypeFP32: return "FP32";
-        case quant::kC3Q4DtypeBF16: return "BF16";
-        case quant::kC3Q4DtypeQ4G32: return "Q4G32";
-        default: return "unknown";
-        }
-    }
-
-    // The table-only side of bf16_bytes: the shape/dtype gates the converted read would
-    // run, plus the byte count its output would hold.  The pack load's alloc pass sizes and
-    // gates the trunk from the table alone (nothing reads), so a bad pack still fails before
-    // any weight byte moves - with the same one-line reasons the read paths produce.
-    bool bf16_plan(const std::string& name, std::initializer_list<uint64_t> dims,
-                   uint64_t& out_bytes, std::string& err) const {
-        const quant::C3Q4PackEntry* e = find_checked(name, err);
-        if (e == nullptr || !shape_ok(*e, name, dims, err)) return false;
-        if (e->dtype == quant::kC3Q4DtypeBF16) {
-            out_bytes = e->data_bytes;
-            return true;
-        }
-        if (e->dtype == quant::kC3Q4DtypeFP32) {
-            out_bytes = static_cast<uint64_t>(e->data_bytes / 4) * 2u;
-            return true;
-        }
-        const int cols = static_cast<int>(e->cols);
-        const size_t row_b = quant::c3_q4g32_row_bytes(cols);
-        if (e->rows == 0 || row_b == 0 || e->data_bytes != static_cast<uint64_t>(e->rows) * row_b) {
-            err = "'" + name + "': a Q4G32 tensor needs rows x row_bytes(" +
-                  std::to_string(cols) + ") bytes, has " + std::to_string(e->data_bytes);
-            return false;
-        }
-        out_bytes = static_cast<uint64_t>(e->rows) * static_cast<uint64_t>(cols) * 2u;
-        return true;
-    }
-
-    // The table-only side of f32_vec, the same shape (see bf16_plan).
-    bool f32_plan(const std::string& name, std::initializer_list<uint64_t> dims,
-                  uint64_t& out_bytes, std::string& err) const {
-        const quant::C3Q4PackEntry* e = find_checked(name, err);
-        if (e == nullptr || !shape_ok(*e, name, dims, err)) return false;
-        const uint64_t numel =
-            e->cols == 1 ? static_cast<uint64_t>(e->rows)
-                         : static_cast<uint64_t>(e->rows) * static_cast<uint64_t>(e->cols);
-        if (e->dtype == quant::kC3Q4DtypeFP32) {
-            if (e->data_bytes != numel * 4u) {
-                err = "'" + name + "': " + std::to_string(e->data_bytes) + " bytes is not " +
-                      std::to_string(numel) + " FP32 elements";
-                return false;
-            }
-            out_bytes = e->data_bytes;
-            return true;
-        }
-        if (e->dtype == quant::kC3Q4DtypeBF16) {
-            if (e->data_bytes != numel * 2u) {
-                err = "'" + name + "': " + std::to_string(e->data_bytes) + " bytes is not " +
-                      std::to_string(numel) + " BF16 elements";
-                return false;
-            }
-            out_bytes = numel * 4u;
-            return true;
-        }
-        const int cols = static_cast<int>(e->cols);
-        const size_t row_b = quant::c3_q4g32_row_bytes(cols);
-        if (e->rows == 0 || row_b == 0 ||
-            e->data_bytes != static_cast<uint64_t>(e->rows) * row_b ||
-            numel != static_cast<uint64_t>(e->rows) * static_cast<uint64_t>(e->cols)) {
-            err = "'" + name + "': a Q4G32 tensor needs rows x row_bytes(" +
-                  std::to_string(cols) + ") bytes, has " + std::to_string(e->data_bytes);
-            return false;
-        }
-        out_bytes = numel * 4u;
-        return true;
-    }
-
-    // The tensor's bytes as the engine's BF16: BF16 copies as stored, FP32 rounds to BF16
-    // (round to nearest even, the cache helper's form), Q4G32 dequantizes row-wise then
-    // rounds.  The shape check is the same gate the checkpoint path runs per tensor.
-    bool bf16_bytes(const std::string& name, std::initializer_list<uint64_t> dims,
-                    std::vector<uint8_t>& out, std::string& err) {
-        uint64_t out_bytes = 0;
-        if (!bf16_plan(name, dims, out_bytes, err)) return false;
-        const quant::C3Q4PackEntry* e = find_checked(name, err);
-        if (e == nullptr) return false;
-        return bf16_bytes_entry(*e, name, out, err);
-    }
-
-    // The converted read itself, entry in hand (the shape/dtype gates already ran - the
-    // plan's out_bytes is this output's size).  The trunk upload's road: the same conversion
-    // math bf16_bytes always ran, minus the re-found entry and re-run gates.
-    bool bf16_bytes_entry(const quant::C3Q4PackEntry& e, const std::string& name,
-                          std::vector<uint8_t>& out, std::string& err) {
-        if (e.dtype == quant::kC3Q4DtypeBF16) return bytes(name, out, err);
-        if (e.dtype == quant::kC3Q4DtypeFP32) {
-            std::vector<uint8_t> raw;
-            if (!bytes(name, raw, err)) return false;
-            const size_t n = raw.size() / 4;
-            out.resize(n * 2);
-            for (size_t i = 0; i < n; ++i) {
-                const uint16_t h = c3_f32_to_bf16_rne(c3_sf_le_f32(raw.data() + i * 4));
-                out[i * 2] = static_cast<uint8_t>(h & 0xffu);
-                out[i * 2 + 1] = static_cast<uint8_t>(h >> 8);
-            }
-            return true;
-        }
-        // Q4G32: the rows sit back to back, c3_q4g32_row_bytes(cols) each; dequantize one
-        // row at a time (the rows' packed bytes come straight from the file).
-        const int cols = static_cast<int>(e.cols);
-        const size_t row_b = quant::c3_q4g32_row_bytes(cols);
-        std::vector<uint8_t> raw;
-        if (!bytes(name, raw, err)) return false;
-        out.resize(static_cast<size_t>(e.rows) * static_cast<size_t>(cols) * 2u);
-        std::vector<float> row(static_cast<size_t>(cols));
-        for (uint32_t r = 0; r < e.rows; ++r) {
-            quant::c3_q4g32_dequant_row(raw.data() + static_cast<size_t>(r) * row_b, cols,
-                                        row.data());
-            uint8_t* dst = out.data() + static_cast<size_t>(r) * static_cast<size_t>(cols) * 2u;
-            for (int c = 0; c < cols; ++c) {
-                const uint16_t h = c3_f32_to_bf16_rne(row[static_cast<size_t>(c)]);
-                dst[c * 2] = static_cast<uint8_t>(h & 0xffu);
-                dst[c * 2 + 1] = static_cast<uint8_t>(h >> 8);
-            }
-        }
-        trunk_dequant_ = true;
-        return true;
-    }
-
-    // The tensor as FP32 floats: FP32 copies as stored (the pack is little-endian, as the
-    // host), BF16 widens, Q4G32 dequantizes.
-    bool f32_vec(const std::string& name, std::initializer_list<uint64_t> dims,
-                 std::vector<float>& out, std::string& err) {
-        uint64_t out_bytes = 0;
-        if (!f32_plan(name, dims, out_bytes, err)) return false;
-        const quant::C3Q4PackEntry* e = find_checked(name, err);
-        if (e == nullptr) return false;
-        return f32_vec_entry(*e, name, out, err);
-    }
-
-    // The converted read itself, entry in hand (the f32_plan gates already ran).
-    bool f32_vec_entry(const quant::C3Q4PackEntry& e, const std::string& name,
-                       std::vector<float>& out, std::string& err) {
-        const uint64_t numel =
-            e.cols == 1 ? static_cast<uint64_t>(e.rows)
-                        : static_cast<uint64_t>(e.rows) * static_cast<uint64_t>(e.cols);
-        if (e.dtype == quant::kC3Q4DtypeFP32) {
-            std::vector<uint8_t> raw;
-            if (!bytes(name, raw, err)) return false;
-            out.resize(static_cast<size_t>(numel));
-            std::memcpy(out.data(), raw.data(), raw.size());
-            return true;
-        }
-        if (e.dtype == quant::kC3Q4DtypeBF16) {
-            std::vector<uint8_t> raw;
-            if (!bytes(name, raw, err)) return false;
-            out.resize(static_cast<size_t>(numel));
-            for (size_t i = 0; i < out.size(); ++i)
-                out[i] = c3_sf_le_bf16_to_f32(raw.data() + i * 2);
-            return true;
-        }
-        // Q4G32, as bf16_bytes_entry above: rows of row_bytes(cols) bytes, dequantized one
-        // row at a time (the plan pinned data_bytes to the row footprint).
-        const int cols = static_cast<int>(e.cols);
-        const size_t row_b = quant::c3_q4g32_row_bytes(cols);
-        std::vector<uint8_t> raw;
-        if (!bytes(name, raw, err)) return false;
-        out.resize(static_cast<size_t>(numel));
-        std::vector<float> row(static_cast<size_t>(cols));
-        for (uint32_t r = 0; r < e.rows; ++r)
-            quant::c3_q4g32_dequant_row(raw.data() + static_cast<size_t>(r) * row_b, cols,
-                                        out.data() + static_cast<size_t>(r) * row.size());
-        trunk_dequant_ = true;
-        return true;
-    }
-
-    // The tensor's bytes as stored, straight into the caller's buffer (the pinned expert
-    // store's slot slice): a verbatim read, no conversion anywhere.
-    bool read_into(const std::string& name, uint8_t* dst, size_t want, std::string& err) {
-        const quant::C3Q4PackEntry* e = find_checked(name, err);
-        if (e == nullptr) return false;
-        if (e->data_bytes != want) {
-            err = "'" + name + "': the pack holds " + std::to_string(e->data_bytes) +
-                  " bytes, the slot wants " + std::to_string(want);
-            return false;
-        }
-        return read_raw(e->data_offset, dst, want,
-                        "'" + name + "': reading " + std::to_string(want) + " bytes at " +
-                            std::to_string(e->data_offset),
-                        err);
-    }
-
-    // The bulk road: every segment pread()'d in parallel into its destination (the pinned
-    // expert store's fill - loader/c3_parallel_read.hpp owns the pool).  Segments are the
-    // caller's, built off the table; fd() is -1 where the parallel road does not exist
-    // (Windows keeps its sequential per-tensor reads).
-    bool read_segments(const std::vector<loader::C3ReadSegment>& segs, std::string& err) {
-#if !defined(_WIN32)
-        return loader::c3_parallel_pread(fd_, segs, 8, err);
-#else
-        (void)segs;
-        err = "the parallel pack reader is POSIX-only";
-        return false;
-#endif
-    }
-
-private:
-    const quant::C3Q4PackEntry* find_checked(const std::string& name, std::string& err) const {
-        const quant::C3Q4PackEntry* e = find(name);
-        if (e == nullptr) err = "'" + name + "': no tensor in the pack";
-        return e;
-    }
-
-    // The pack's two shapes: a 2-D entry stores the matrix as rows x cols (the checkpoint's
-    // own row-major order); an exact entry is flat (rows = the element count, cols = 1) and
-    // matches any layout whose element count it equals - the bytes are the same order.
-    static bool shape_ok(const quant::C3Q4PackEntry& e, const std::string& name,
-                         std::initializer_list<uint64_t> dims, std::string& err) {
-        uint64_t want_numel = 1;
-        for (const uint64_t d : dims) want_numel *= d;
-        if (e.cols == 1) {
-            if (static_cast<uint64_t>(e.rows) == want_numel) return true;
-            err = "'" + name + "' is " + std::to_string(e.rows) + " elements flat; the run needs " +
-                  std::to_string(want_numel);
-            return false;
-        }
-        if (dims.size() == 2 && static_cast<uint64_t>(e.rows) == *dims.begin() &&
-            static_cast<uint64_t>(e.cols) == *(dims.begin() + 1))
-            return true;
-        std::string want_s;
-        for (const uint64_t d : dims)
-            want_s += (want_s.empty() ? "" : " x ") + std::to_string(d);
-        err = "'" + name + "' is [" + std::to_string(e.rows) + " x " + std::to_string(e.cols) +
-              "]; the run needs [" + want_s + "]";
-        return false;
-    }
-
-    bool bytes(const std::string& name, std::vector<uint8_t>& out, std::string& err) {
-        const quant::C3Q4PackEntry* e = find_checked(name, err);
-        if (e == nullptr) return false;
-        out.resize(static_cast<size_t>(e->data_bytes));
-        return read_raw(e->data_offset, out.data(), out.size(),
-                        "'" + name + "': reading " + std::to_string(e->data_bytes) +
-                            " bytes at " + std::to_string(e->data_offset),
-                        err);
-    }
-
-    // One contiguous range of the pack into dst, on the road this build has: pread() with an
-    // explicit offset on POSIX (thread-safe under the load's concurrent readers), seek+read
-    // on the ifstream (Windows).  A short read fails with `what` and the position/reason
-    // named - never silence, never a partial tensor reported as loaded.
-    bool read_raw(uint64_t off, uint8_t* dst, size_t want, const std::string& what,
-                  std::string& err) {
-#if !defined(_WIN32)
-        size_t done = 0;
-        while (done < want) {
-            const ssize_t got =
-                ::pread(fd_, dst + done, want - done, static_cast<off_t>(off + done));
-            if (got <= 0) {
-                err = what + " (" + std::to_string(want - done) + " bytes were left at " +
-                      std::to_string(off + done) + (got < 0 ? ": I/O error)" : ": EOF)");
-                return false;
-            }
-            done += static_cast<size_t>(got);
-        }
-        return true;
-#else
-        file_.clear();
-        file_.seekg(static_cast<std::streamoff>(off));
-        file_.read(reinterpret_cast<char*>(dst), static_cast<std::streamsize>(want));
-        if (!file_) {
-            err = what + " (short read)";
-            return false;
-        }
-        return true;
-#endif
-    }
-
-#if !defined(_WIN32)
-    int fd_ = -1;  // the pack, opened once (open()); every read preads at an explicit offset
-#endif
-    std::ifstream file_;  // the Windows road
-    std::string path_;
-    uint64_t file_size_ = 0;
-    std::vector<quant::C3Q4PackEntry> entries_;
-    std::unordered_map<std::string, size_t> by_name_;
-    bool trunk_dequant_ = false;
-};
 
 // One planned trunk tensor: the pack's table entry, the device slice its converted bytes
 // land in, and which engine form the upload pass produces.  alloc_trunk_pack builds the plan
@@ -4535,7 +4685,7 @@ int run_serve_gpu(const Args& a, const C3Config& cfg) {
                  : "gpu: decode CUDA graphs off (STRATA_C3_CUDA_GRAPHS=0)");
 
     c3serve::C3SessionOptions opts;
-    opts.engine_name = "0.1.90.1";
+    opts.engine_name = kC3EngineVersion;
     opts.arch = "nemotron_h_moe";
     opts.backend = "cuda";  // what computes
     opts.max_ctx = engine.kv_capacity();
@@ -5033,7 +5183,7 @@ int run_serve_metal(const Args& a, const C3Config& cfg) {
     mt::C3MetalServe serve(engine, cfg);
 
     c3serve::C3SessionOptions opts;
-    opts.engine_name = "0.1.90.1";
+    opts.engine_name = kC3EngineVersion;
     opts.arch = "nemotron_h_moe";
     opts.backend = "metal";  // what computes
     opts.max_ctx = engine.kv_capacity();
@@ -5142,7 +5292,7 @@ int run_serve_cpu(const Args& a, const C3Config& cfg, const std::string& gpu_fie
     }
 
     c3serve::C3SessionOptions opts;
-    opts.engine_name = "0.1.90.1";
+    opts.engine_name = kC3EngineVersion;
     opts.arch = "nemotron_h_moe";
     opts.backend = "cpu";  // what computes; the [c3] gpu: lines above say what the GPU does
     opts.max_ctx = static_cast<int>(a.ctx);
@@ -5171,6 +5321,108 @@ int run_serve_cpu(const Args& a, const C3Config& cfg, const std::string& gpu_fie
     return run_session_with_stop_reader(session);
 }
 
+// ---- the logits dump (the pack-quality harness's CPU road) ---------------------
+//
+// strata-cascade3 --logits-dump FILE (--pack P.c3q | --model-dir DIR) --parity-tokens-file
+// TOKS [--backend cpu]: the teacher-forced run writes one FP16 logits row per input token
+// (c3_logits_dump.hpp owns the format), so two packs measured on the same token file compare
+// row by row.  The header carries the token file's sha256 and the backend tag, so a comparison
+// can refuse a mismatched pair before it reads a row.  The CUDA road would share the flag
+// cheaply (decode_step stages the whole logits row already) but stays out of the dump mode
+// until a real-card determinism check earns it - --backend cuda refuses here with the reason.
+
+int run_dump(const Args& a, const C3Config& cfg) {
+    if (!a.backend.empty() && a.backend != "cpu")
+        die("--logits-dump runs on the CPU backend (--backend cpu); the " + a.backend +
+            " road is not wired into the dump mode");
+
+    // The token file: every id, one dump row each.  The file's raw bytes are what the dump
+    // header hashes, so two dumps of one comparison must come from byte-identical files.
+    std::vector<int> tokens;
+    {
+        std::ifstream in(a.parity_tokens_file);
+        if (!in) die("parity tokens file: " + a.parity_tokens_file + ": cannot open");
+        long long v = 0;
+        size_t i = 0;
+        while (in >> v) {
+            if (v < 0 || v >= cfg.vocab_size)
+                die("parity tokens file: " + a.parity_tokens_file + ": id " + std::to_string(v) +
+                    " at index " + std::to_string(i) + " is outside the vocab (" +
+                    std::to_string(cfg.vocab_size) + ")");
+            tokens.push_back(static_cast<int>(v));
+            ++i;
+        }
+        if (!in.eof())
+            die("parity tokens file: " + a.parity_tokens_file +
+                ": stopped at something that is not a whole id");
+        if (tokens.empty()) die("parity tokens file: " + a.parity_tokens_file + ": no ids");
+    }
+    if (static_cast<long long>(tokens.size()) > a.ctx)
+        die("parity tokens file: " + a.parity_tokens_file + ": " +
+            std::to_string(tokens.size()) + " ids, the dump's KV runs on --ctx " +
+            std::to_string(a.ctx));
+
+    uint8_t token_sha[dump::kTokenShaBytes];
+    std::string err;
+    if (!dump::c3_sha256_file(a.parity_tokens_file, token_sha, err))
+        die("parity tokens file: " + err);
+
+    // The weights: the pack road (the CPU backend's first) or the checkpoint road, both through
+    // the same engine and the same one-token-at-a-time run.
+    CpuEngine engine(cfg, 1, a.ctx, a.expert_cache_mb);
+    PackSource pack;
+    const auto load_t0 = std::chrono::steady_clock::now();
+    const bool loaded = a.pack_path.empty() ? engine.load(a.model_dir, err)
+                                            : engine.load_pack(a.pack_path, pack, err);
+    if (!loaded) die("the weights: " + err);
+    {
+        const double load_secs = std::chrono::duration_cast<std::chrono::duration<double>>(
+                                     std::chrono::steady_clock::now() - load_t0)
+                                     .count();
+        char buf[128];
+        std::snprintf(buf, sizeof buf,
+                      "weights loaded in %.1fs (expert cache %.0f MB, experts stream on demand)",
+                      load_secs, a.expert_cache_mb);
+        log_line(buf);
+    }
+
+    // The dump: the header first (the row count is known up front - the token file was read
+    // before the engine loaded), one FP16 row per token, then the tok/s line the next tickets
+    // size their prompt sets from.
+    dump::Writer writer;
+    const std::string source =
+        "source=" + (!a.pack_path.empty() ? a.pack_path : a.model_dir) +
+        ";tokens=" + a.parity_tokens_file;
+    if (!writer.begin(a.logits_dump, cfg.vocab_size, tokens.size(), token_sha, "cpu",
+                      kC3EngineVersion, source, err))
+        die("the dump: " + err);
+    const auto run_t0 = std::chrono::steady_clock::now();
+    bool rows_ok = true;
+    if (!engine.run_dump_tokens(
+            tokens,
+            [&](const float* row) {
+                rows_ok = writer.write_row(row, err);
+                return rows_ok;
+            },
+            err) ||
+        !rows_ok)
+        die("the dump run: " + err);
+    if (!writer.finish(err)) die("the dump: " + err);
+    {
+        const double run_secs = std::chrono::duration_cast<std::chrono::duration<double>>(
+                                    std::chrono::steady_clock::now() - run_t0)
+                                    .count();
+        char buf[192];
+        std::snprintf(buf, sizeof buf,
+                      "dump: %s: %zu rows of %d in %.1fs (%.2f tok/s, token sha256 %s)",
+                      a.logits_dump.c_str(), tokens.size(), cfg.vocab_size, run_secs,
+                      run_secs > 0.0 ? static_cast<double>(tokens.size()) / run_secs : 0.0,
+                      dump::c3_sha256_hex(token_sha).c_str());
+        log_line(buf);
+    }
+    return 0;
+}
+
 // ---- main ---------------------------------------------------------------------
 
 }  // namespace
@@ -5191,6 +5443,11 @@ int main(int argc, char** argv) {
         die("the planner's constants disagree with the config's");
 
     if (a.plan_only) return run_plan_only(a);
+
+    // The dump mode: the CPU road, pack or checkpoint.  It runs before the pack gate below -
+    // that gate keeps --pack out of the serve paths, which are untouched; the dump mode is the
+    // one place the CPU references read a .c3q pack.
+    if (!a.logits_dump.empty()) return run_dump(a, cfg);
 
     // The pack serves on the card: the CPU references read a --model-dir checkpoint, not a
     // .c3q pack, and a fallback there would strand the serve without a weight source.
