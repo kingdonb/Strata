@@ -8700,6 +8700,10 @@ def choices_from_config(cfg_path: Path) -> dict:
         ctx_flag = "--context" if (cfg.get("arch") == "hy4-flash" and "--context" in a) else ("--max-context" if "--max-context" in a else "--ctx")        # the Hy4-Flash GGUF engine's own spelling; Ling-3.2-Air's engine calls it --ctx
         ctx = a[a.index(ctx_flag) + 1] if ctx_flag in a and a.index(ctx_flag) + 1 < len(a) else None
         vis = cfg.get("vision")
+        kv_dtype = None
+        if d.get("cascade3"):
+            raw = val("--kv-dtype")
+            kv_dtype = cascade3_family.KV_DTYPE_ALIASES.get(str(raw or "").strip().lower()) if raw else None
         return {"family": own, "model": size, "context": int(ctx) if ctx and ctx.isdigit() else None, "kv": None,
                 "vision": ("yes" if (cfg.get(nemochonk_family.VISION_CONFIG_KEY) or "--vision" in a) else "none") if d.get("nemochonk") else ("yes" if ("--vision" in a or "--vision-shard" in a) else "none") if (d.get("hy4") or d.get("inkling") or d.get("ling32") or d.get("qwen4")) else (("gpu" if vis.get("gpu") else "cpu") if isinstance(vis, dict) else "none"),
                 "esp": "off", "host": cfg.get("host"), "api_key": cfg.get("api_key"),
@@ -8707,7 +8711,8 @@ def choices_from_config(cfg_path: Path) -> dict:
                 "cuda": 12 if config_toolkit(cfg) == 12 else None, "vram_reserve_mib": None,
                 **({"mtp": "on" if cfg.get(ling32_family.MTP_CONFIG_KEY) else "off"} if d.get("ling32") else {}),
                 **({"mtp": "on" if cfg.get(nemochonk_family.DMTP5_CONFIG_KEY) else "off"} if d.get("nemochonk") else {}),
-                **({"mtp": "on" if cfg.get(qwen4_family.MTP_CONFIG_KEY) else "off"} if d.get("qwen4") else {})}
+                **({"mtp": "on" if cfg.get(qwen4_family.MTP_CONFIG_KEY) else "off"} if d.get("qwen4") else {}),
+                **({"kv_dtype": kv_dtype} if d.get("cascade3") else {})}
     family = next((f for f, d in FAMILIES.items() if d["tag"] and tag.startswith(d["tag"])), "qwen")
     model = (tag[len(FAMILIES[family]["tag"]):] if tag.startswith(FAMILIES[family]["tag"]) else tag).upper()
     model = next((m for m in MODELS if m.upper() == model), model)       # (the catalog's spelling: UD-IQ4_XS-v31 has a lower-case v)
@@ -9421,6 +9426,8 @@ def refresh_untouched_config(cfg_path: Path, cfg: dict, a=None) -> bool:
         cmd += ["--context", str(ch["context"])]
     if ch.get("kv"):
         cmd += ["--kv", str(ch["kv"])]
+    if ch.get("kv_dtype"):
+        cmd += ["--kv-dtype", str(ch["kv_dtype"])]
     vision = ch.get("vision")
     if vision in ("yes", "no", "none", "gpu", "cpu"):
         cmd += ["--vision", "no" if vision == "none" else str(vision)]
@@ -16070,6 +16077,14 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
         cascade3_tokenizer.convert_files(model_dir / "tokenizer.json", model_dir / "chat_template.jinja", tok_dir)
     ctx = int(getattr(a, "context", None) or cascade3_family.DEFAULT_CONTEXT)
     ctx = max(4096, min(ctx, cascade3_family.MAX_CONTEXT))
+    # The KV planes' storage: the person's --kv-dtype (or --kv's Cascade-3 spelling, runner
+    # forwards it as --kv-dtype) wins; with none said, q8 above the trained context (the BF16
+    # planes would cost 1.5-3 GiB at 256K/512K) and the engine's exact bf16 at 131,072 and
+    # below. The ladder switch rides along only when the auto rule fires (the engine's own
+    # elastic-kv auto is on from 65536 anyway), so a config written at 128K keeps today's flag set.
+    chosen = cascade3_family.KV_DTYPE_ALIASES.get(str(getattr(a, "kv_dtype", None) or getattr(a, "kv", None) or "").strip().lower(), "")
+    auto_q8 = chosen not in cascade3_family.KV_DTYPE_RATES and ctx >= cascade3_fit.AUTO_KV_DTYPE_MIN_CONTEXT
+    dtype = chosen or ("q8" if auto_q8 else None)
     tag = cascade3_family.TAG + cascade3_family.DEFAULT_BUILD.lower()
     cfg = {
         "model_name": tag,
@@ -16078,12 +16093,20 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
         "family": cascade3_family.FAMILY,
         "backend": "cuda",
         "exe": f"component:{cascade3_family.COMPONENT}",
-        "args": cascade3_fit.engine_args(str(pack_path), backend="cuda", ctx=ctx, slots=1),
+        "args": cascade3_fit.engine_args(str(pack_path), backend="cuda", ctx=ctx, slots=1,
+                                         kv_dtype=dtype, elastic_kv="on" if auto_q8 else None),
         "tokenizer": str(tok_dir),
         "tokenizer_dir": str(model_dir),
         "port": int(port or 8080),
         "host": getattr(a, "host", None) or "127.0.0.1",
+        "kv_dtype": dtype or "bf16",
     }
+    # The conversation-snapshot budget (MiB): a bigger one on high-RAM hosts so 512K snapshots
+    # fit without eviction. The person's own STRATA_C3_HOST_SNAP_MB in the environment wins
+    # (the lanecell rule: a run config never overrides what was exported at setup).
+    snap = cascade3_fit.snap_mb_recommend(float(ram) if ram else None)
+    if snap and "STRATA_C3_HOST_SNAP_MB" not in os.environ:
+        cfg["env"] = {"STRATA_C3_HOST_SNAP_MB": str(snap)}
     if getattr(a, "api_key", None):
         cfg["api_key"] = a.api_key
     if getattr(a, "browser", None) is not None:
@@ -16695,6 +16718,11 @@ def main() -> int:
     ap.add_argument("--kv", choices=["int8", "q4_0", "k8v4", "fp16", "fp8", "k8v8", "bf16", "q8_0"],
                     help="KV cache precision above 8K context: int8 (default), q4_0 (half the memory, a little less "
                          "precise) k8v4 (hybrid: INT8 K + 4-bit V, 816 B/cell) or fp16 (16-bit, twice the memory of int8)")
+    ap.add_argument("--kv-dtype", choices=["bf16", "q8", "fp8"], default=None,
+                    help="Cascade-3's KV planes' storage: bf16 (the exact path, the engine's default), q8 or fp8 "
+                         "(quantized rows + fp16 scale, half the memory and the KV read). With none said: q8 above "
+                         "the trained 131K (chosen automatically at 256K/512K), bf16 at 131K and below. A --kv word "
+                         "Cascade-3 also reads (bf16, q8_0, fp8, fp16) does the same for it")
     ap.add_argument("--vision", choices=["yes", "no", "none", "gpu", "cpu"],
                     help="let the model read images (on by default where the model can; yes = the best reader for this card: NemoChonk uses CPU "
                          "under 40 GB discrete and GPU on 40 GB+ / unified memory; other models use CPU under 24 GB; gpu / cpu = that reader; no = text only)")
@@ -17035,6 +17063,7 @@ def main() -> int:
                 a.family, a.model, a.context = ch["family"], ch["model"], a.context or ch["context"]
                 adopted = prev
                 a.kv = a.kv or ch["kv"]
+                a.kv_dtype = getattr(a, "kv_dtype", None) or ch.get("kv_dtype")
                 a.vision = a.vision or ch["vision"]
                 a.experimental_speed_projection = a.experimental_speed_projection or ch["esp"]
                 a.host, a.api_key = a.host or ch["host"], a.api_key or ch["api_key"]

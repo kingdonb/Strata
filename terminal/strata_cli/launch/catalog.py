@@ -839,7 +839,9 @@ class Catalog:
             return nemochonk_fit.kv_gib(tokens, fmt, dmtp5=False) * 1.073741824      # the 8 DSA layers' K/V by format (bf16 1152 B, q8_0 672, q4_0 416 a token and layer); the 32 GDP layers keep a fixed state
         if family == "cascade-3":
             from strata_control import cascade3_family
-            return tokens * cascade3_family.KV_BYTES_PER_TOKEN / 1e9
+            from strata_control import cascade3_fit
+            dtype = cascade3_fit.effective_kv_dtype(tokens, kv)          # the launch's dtype choice; else the auto rule (q8 above the trained 131K)
+            return tokens * cascade3_family.KV_DTYPE_RATES[dtype] / 1e9
         if family == "qwen4-35b-a3b":
             from strata_control import qwen4_fit
             return tokens * qwen4_fit.kv_bytes_per_token(kv) / 1e9           # the 10 full-attention layers' K/V by format; the 30 GDN layers keep a fixed state

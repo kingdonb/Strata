@@ -288,6 +288,11 @@ def desc_matches(desc: dict, s: S.LaunchSettings, *, arch: str | None = None) ->
         want_kv = s.kv or ("int8" if (s.context or 32768) > 8192 else "fp16")
         if desc.get("kv") not in (None, want_kv) and (s.context or 32768) > 8192:
             return False
+    if s.family == "cascade-3":                          # Cascade-3's KV dtype: the installed config's --kv-dtype (or nothing, the engine's bf16 default) against what this launch names
+        from strata_control import cascade3_family as _c3f
+        want = _c3f.KV_DTYPE_ALIASES.get(str(s.kv or "").strip().lower())
+        if want is not None and _c3f.KV_DTYPE_ALIASES.get(str(desc.get("kv_dtype") or "").strip().lower()) != want:
+            return False                                  # setup runs again and writes the dtype (a 128K config keeps the engine default when none is named)
     images = desc.get("images") or "off"
     if s.vision is None:
         return True                                          # no preference yet: the run settles it before it compares
@@ -464,6 +469,9 @@ def apply_choices(cfg: dict, s: S.LaunchSettings) -> dict:
         from strata_control import cascade3_family as _c3
         if s.context:
             put("--ctx", str(max(4096, min(int(s.context), _c3.MAX_CONTEXT))))
+        mapped = _c3.KV_DTYPE_ALIASES.get(str(s.kv or "").strip().lower())
+        if mapped:
+            put("--kv-dtype", mapped)                        # what this launch runs (setup writes the same: desc_matches re-runs it on a dtype change)
         cfg["args"] = args
         return cfg
     if s.family in ("ling-3.2-air", "qwen4-35b-a3b") or str(cfg.get("arch") or "").lower() in ("ling32", "qwen4exp_q4_lite"):     # Ling-3.2-Air and Qwen4-35B-A3B: `--ctx`, and the Vision shard (`--vision FILE`, the encoder's `--vision-device`)
@@ -1969,6 +1977,11 @@ class Runner:
             eff_kv, _ = S.safe_inkling_kv(s.kv, be)
             if eff_kv:
                 args += ["--kv", eff_kv]
+        elif s.kv and self.is_cascade3():                    # Cascade-3: the KV planes' storage (bf16/q8/fp8) is the engine's --kv-dtype; a --kv word this family reads maps to it
+            from strata_control import cascade3_family as _c3
+            mapped = _c3.KV_DTYPE_ALIASES.get(str(s.kv).strip().lower())
+            if mapped:
+                args += ["--kv-dtype", mapped]
         if self.is_inkling() and str(s.drafting or "").strip().lower() == "off":
             args += ["--drafter", "off"]
         if self.is_inkling() and s.parallel and int(s.parallel) > 1:

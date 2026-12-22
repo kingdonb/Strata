@@ -49,7 +49,9 @@ TURBO_SSD_NOTE = "--turbo-ssd: faster, may change answers. It only acts in tier 
 DRAFTING_MODES = ("auto", "mtp", "dflash2", "off")
 #: setup.py DRAFT_VOCABS (tests/terminal/test_launch_draft_vocab.py keeps the two the same)
 DRAFT_VOCAB_MODES = ("cjk", "en", "cyrillic", "fr", "latin", "arabic")
-KV_MODES = ("int8", "q4_0", "k8v4", "fp16", "fp8", "k8v8", "bf16", "q8_0")      # bf16 and q8_0: NemoChonk-Nano-95B-A7B (its --kv takes bf16 | q8_0 | q4_0)
+#: q8: Cascade-3's KV planes' storage (--kv-dtype bf16|q8|fp8); only cascade-3 maps it, the
+#: other families' engines never see the word (runner.setup_args forwards --kv-dtype there).
+KV_MODES = ("int8", "q4_0", "k8v4", "fp16", "fp8", "k8v8", "bf16", "q8_0", "q8")      # bf16 and q8_0: NemoChonk-Nano-95B-A7B (its --kv takes bf16 | q8_0 | q4_0)
 INKLING_KV_MODES_CUDA = ("fp16", "fp8", "k8v8", "k8v4")
 INKLING_KV_MODES_SAFE = ("fp16", "fp8")        # #6681: HIP/Metal/SYCL support fp16 and fp8 only (k8v4/k8v8 OOM on HIP)
 
@@ -756,6 +758,15 @@ def check_context(s: LaunchSettings, *, max_fit_tokens: int | None = None) -> li
     if is_hy4_gguf(s):
         if s.context and s.context > 131072:
             out.append(Notice("warn", f"{context_label(s.context)} is more than Hy4-Flash is set up for (128K).", ""))
+        return out
+    if s.family == "cascade-3":                          # NoPE attention + the Mamba-2 recurrence: no hard limit, no rope scaling - only the trained-context note
+        from strata_control import cascade3_family as _c3
+        if s.context is not None and s.context > _c3.TRAINED_CONTEXT:
+            out.append(Notice("warn", f"{context_label(s.context)} runs past Cascade-3's trained context ({context_label(_c3.TRAINED_CONTEXT)}).",
+                              "The engine serves it (there is no hard limit); answer quality past the trained context is unverified."))
+        if max_fit_tokens and s.context and s.context > max_fit_tokens:
+            out.append(Notice("warn", f"{context_label(s.context)} is bigger than this computer's memory comfortably holds.",
+                              f"{context_label(max_fit_tokens)} is the recommended size."))
         return out
     if s.context is not None and s.context > 262144:
         out.append(Notice("warn", f"{context_label(s.context)} is more than the model was trained on (256K).",
