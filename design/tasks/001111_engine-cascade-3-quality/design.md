@@ -163,14 +163,41 @@ slice 1 has merged by then — if it has, dump `tools/cascade3_prompts/prose-01.
 backend (timeout-wrapped; slice 1 measured ~0.12 tok/s on the real pack, so a ~300-id dump is
 ~40 min per run) and paste the compare output.
 
+## Implementation notes (written during the work)
+
+- **The authoring tokenizer, corrected.** The approved design said ids come from
+  `nemochonk_tokenizer.load_hf(<HF tokenizer.json>)` — wrong for this model: `load_hf` enforces the
+  NemoChonk Tekken v15 pre rule and the Cascade-3 HF tokenizer.json is Llama-3 style (splits digits
+  one at a time), so `load_hf` refuses the file. The engine serves Cascade-3 with pre `nemochonk`
+  (`cascade3_tokenizer.convert` writes it — the repo's own serve road), so the ids are authored
+  `convert_files(.scratch/tokenizer.json, .scratch/chat_template.jinja, .scratch/c3-tok)` →
+  `nemochonk_tokenizer.load_dir(".scratch/c3-tok")` → `encode`. The two tokenizers genuinely differ
+  on digit runs (Tekken: groups of three; HF json: single digits), so the ids are pinned to the
+  engine's tokenizer and the README says so. BOS is id 1 either way.
+- **The round-trip check runs on the body.** `decode(encode(text)) == text` holds for all six
+  prompts; decoding the ids *with* BOS renders the BOS marker as text, so the check is deliberately
+  on the body and the BOS prepend is a separate recorded fact (README).
+- **Prompt id counts** (BOS included): prose-01 330, prose-02 263, code-01 250, code-02 278,
+  json-01 315, json-02 344. json-02 needed two trims to get under 351 (started at 452).
+- **Diff size:** 23 files, 820 insertions — but ~312 of those are the 12 committed data files
+  (`tools/cascade3_prompts/`); code+test+docs alone is ~508 (tool 190, test 285, docs 32, workflow
+  1). One PR with the breakdown said plainly in the body, per slice 1's precedent.
+- **Reviewer additions landed as asked:** `NAME-short.ids` (first 64 ids incl. BOS) for all six
+  prompts, the non-finite-row refusal (exit 1, "row i is not finite"), and the real-pack
+  determinism run against `prose-01-short.ids`.
+- **Local validation:** tool tests 20 passed + 12 subtests (2.5 s); the fork-check pytest line
+  (now 9 files) 312 passed, 1 skipped, 381 subtests in 2:52 (sandbox i5-13500); cleanroom
+  `check_no_ggml.py --sources` 0 problems.
+
 ## Risks / notes for the implementer
 
 - Authoring needs the HF `tokenizer.json` once (network or the Helix filestore); tests never do.
-- `np.percentile`'s default method is already "linear" — call it with the positional args and do
-  not pass a method, so the ticket's wording stays true by construction.
-- `np.argmax`'s first-max rule is the lower id — the tie-break comes for free; do not add custom
-  tie logic.
+- **np.percentile**'s default method is already "linear" — call it with the positional args and do
+  not pass a method, so the ticket's wording stays true by construction. (Landed as written.)
+- **np.argmax**'s first-max rule is the lower id — the tie-break comes for free; do not add custom
+  tie logic. (Landed as written.)
 - The tool has no dependencies beyond numpy; keep it that way (stdlib + numpy only).
-- The `.ids` files must end with a trailing newline and contain no blank lines (the C++ reader is
+- The `.ids` files end with a trailing newline and contain no blank lines (the C++ reader is
   `in >> v`, so it would be harmless, but the format contract in the README says one line of 16).
-- Scratch (dump experiments, tokenizer.json copy) under `.scratch/`; nothing from there committed.
+- Scratch (dump experiments, tokenizer.json copy) under `.scratch/`; nothing from there committed
+  (`.gitignore` already excludes `.scratch/`).
