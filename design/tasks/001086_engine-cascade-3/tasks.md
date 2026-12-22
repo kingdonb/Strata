@@ -12,4 +12,14 @@
 - [x] Apply the decision rule from design.md: real bug -> fix kernel so parity passes 0.999; tolerance -> measured gate adjustment (conv only, documented in code comment) with hidden/ssm gates unchanged
 - [x] Record the measured numbers (per-layer rows, top offenders, micro-test table, final parity verdict) in the PR description
 - [x] Update `docs/CASCADE3.md` parity section with the sm_89 numbers, cause, and final gate
-- [~] Clean `.scratch/` artifacts, open the `[Engine]` PR against kingdonb/Strata `main` with the template filled verbatim
+- [x] Clean `.scratch/` artifacts, open the `[Engine]` PR against kingdonb/Strata `main` with the template filled verbatim
+
+## Outcome
+
+- **Verdict: not a kernel bug — gate calibration.** Layer 0 conv cos 1.000000000 (max_abs 5.6e-05,
+  the pure kernel-drift floor); drift probe cos 1.000000000 on identical inputs; per-layer drift
+  compounds with depth (H2). The current tree measured conv pool cos 0.9994558 (PASS) vs the
+  PR-#131-era 0.9980805 — hidden cos nearly identical across both, so the conv pool cos is the
+  knife edge, and the gate moved to a measured 0.998 (hidden/ssm unchanged at 0.999).
+- Branch `feature/001086-diagnose-cascade-3-conv` (3 commits), PR proposed 2026-12-22.
+- Evidence: `parity-detail-2026-12-22.log`, `cublas-drift-sm89.log` in this directory.
