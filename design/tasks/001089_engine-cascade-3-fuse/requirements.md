@@ -52,7 +52,8 @@ Work starts AFTER the 001081 on-GPU sampling merges are in.
   `"family": "cascade-3"`. Covered by a unit test in `terminal/serve/test_cascade3_kind.py`.
 - **AC5** Validation all green:
   - CPU ctest: `.venv/bin/ctest --test-dir .scratch/build-c3 --output-on-failure` — same test set as
-    main, all pass (10/10 as measured on `b9a3d00ab`; no C++ test added or removed).
+    main, all pass (13/13 as measured on `b9a3d00ab` — the tree grew past the request text's 10;
+    no C++ test added or removed).
   - `.venv/bin/python -m pytest terminal/serve/test_cascade3_kind.py -q` passes.
   - `python3 tools/check_no_ggml.py --sources` reports 0 problems.
   - Docker CUDA compile (`nvidia/cuda:13.0.2-devel-ubuntu24.04`, `-DCMAKE_CUDA_ARCHITECTURES=89`,

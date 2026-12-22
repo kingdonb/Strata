@@ -268,6 +268,29 @@ test pins the constant; the /health behavior is verified on the live serve.
 7. Follow-up (out of this PR's gate): live verify on chudmax — the trailing 60-79 ms step gone from
    the logs, sampled-token parity vs the old road from the same seed, `GET /health` shows the family.
 
+## Implementation Notes (added during implementation)
+
+- The CPU ctest baseline on `b9a3d00ab` is **13/13**, not the 10/10 the request text said (the tree
+  grew past that count between the request being written and the branch point). No test was added
+  or removed; 13/13 pass after the change.
+- The `nvidia/cuda:13.0.2-devel-ubuntu24.04` image ships nvcc/g++/make but **no cmake or ninja**:
+  use the venv's pip-cmake real ELF (`.venv/lib/python3.13/site-packages/cmake/data/bin/cmake`)
+  inside the container with `-G "Unix Makefiles"` and `-j 16`. The Ninja-style `-G Ninja` build dir
+  from the CPU check is a separate directory (`.scratch/build-c3`), keep both.
+- Object paths in the Makefiles CUDA build: `gpu/CMakeFiles/c3_gpu_engine.dir/c3_gpu_engine.cu.o`,
+  `CMakeFiles/strata-cascade3.dir/{c3_main.cpp.o,c3_gpu_bridge.cu.o}`. To re-check warnings for
+  just the touched TUs, delete those `.o` files and rebuild — full rebuilds re-emit unrelated
+  noise.
+- **Pre-existing warning** (not this PR's): `gpu/c3_gpu_sample_cuda_test.cu:87` (`run_device`,
+  `-Wall -Wextra` host-side) warns on main (from the 001081 merge). The touched TUs compile with
+  0 warnings.
+- The GPU smoke test binaries land in `.scratch/build-c3-cuda/gpu/`, not the build root; the
+  cudalibs copy step's `so.13*` globs take both the symlink name and the real file (9 files).
+- `-Wall -Wextra` for nvcc: pass `-DCMAKE_CUDA_FLAGS="-Xcompiler=-Wall,-Wextra"` plus
+  `-DCMAKE_CXX_FLAGS="-Wall -Wextra"` for the plain C++ TUs.
+- `C3SampleParams` field order is `{temperature, top_p, int top_k}` (`gpu/c3_gpu_sampling.hpp:45`);
+  the fused tail's aggregate init mirrors `sample_next_`'s line verbatim.
+
 ## Learnings for Future Agents
 
 - The bridge (`c3_gpu_bridge`) is a thin C++-linkable facade over the nvcc-only `C3GpuEngine`; new
