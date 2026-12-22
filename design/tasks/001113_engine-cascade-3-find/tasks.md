@@ -2,10 +2,12 @@
 
 ## Set up
 
-- [ ] Create the feature branch from a fresh `main`; confirm the knobs exist
+- [~] Create the feature branch from a fresh `main`; confirm the knobs exist
       (`--vram-experts-mb`, `STRATA_CPU_EXPERTS`, `STRATA_C3_CUDA_GRAPHS`,
       `STRATA_CPU_PREFILL_MAX_TOKENS`) and the pack + `.scratch/cudalibs/` recipe from the
       001112 notes is usable; start `.scratch/find-notes.md`.
+      Reviewer lead folded in: test the CPU-miss pool ON vs OFF first (the 001105 switch,
+      `STRATA_CPU_EXPERTS=0`), and measure Part B with the pool off as well as on.
 - [ ] Docker build (sm_89) of the unmodified tree; run `--path-parity` on
       `prose-02-short.ids` once to confirm the baseline shape prints and the run completes.
 
