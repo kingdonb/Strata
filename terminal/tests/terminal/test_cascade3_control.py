@@ -199,16 +199,17 @@ class TestCascade3LaunchWiring(unittest.TestCase):
         r.move_data = False
         r.existing_data_dir = lambda: None
         r.installed_card_args = lambda: []
-        args = r.setup_args()
-        self.assertEqual(args[args.index("--kv-dtype") + 1], "q8")
-        self.assertNotIn("--kv", args)                       # the generic flag never reaches setup for this family
-        # an int8 word: nothing forwarded (the auto rule or the engine default decides)
-        r.s = S.LaunchSettings(family="cascade-3", model="Q4G32", kv="int8", vision="off")
-        self.assertNotIn("--kv-dtype", r.setup_args())
-        # a q8_0 spelling forwards as the engine's q8
-        r.s = S.LaunchSettings(family="cascade-3", model="Q4G32", kv="q8_0", vision="off")
-        args = r.setup_args()
-        self.assertEqual(args[args.index("--kv-dtype") + 1], "q8")
+        with mock.patch.object(R.sys, "platform", "linux"):  # macOS filters --kv-dtype in Runner.setup_args
+            args = r.setup_args()
+            self.assertEqual(args[args.index("--kv-dtype") + 1], "q8")
+            self.assertNotIn("--kv", args)                       # the generic flag never reaches setup for this family
+            # an int8 word: nothing forwarded (the auto rule or the engine default decides)
+            r.s = S.LaunchSettings(family="cascade-3", model="Q4G32", kv="int8", vision="off")
+            self.assertNotIn("--kv-dtype", r.setup_args())
+            # a q8_0 spelling forwards as the engine's q8
+            r.s = S.LaunchSettings(family="cascade-3", model="Q4G32", kv="q8_0", vision="off")
+            args = r.setup_args()
+            self.assertEqual(args[args.index("--kv-dtype") + 1], "q8")
 
     def test_catalog_kv_gb_follows_the_dtype(self):
         from tests.terminal.launch_support import HW_12, Home
