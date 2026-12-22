@@ -34,17 +34,23 @@
 - [x] Fetch the real pack to `.scratch/` (HF `kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata` /
       `cascade3-q4g32-bf16trunk.c3q`, 20,948,321,024 bytes) - sha256 verified
       `7078e81d36ad1aa97a2ae45118bafc42b06de1417c5dbf21fd0acae4960d6b09`.
-- [ ] Measure the dump run with `--expert-cache-mb 4096` and `--expert-cache-mb 32768` over a 20-id token file
+- [x] Measure the dump run with `--expert-cache-mb 4096` and `--expert-cache-mb 32768` over a 20-id token file
       (one expert pair is ~38 MiB FP32, a token wants up to 138, so 4096 thrashes); report tok/s for both,
-      put the faster command in the PR. Do not change the default.
-- [ ] Build the CPU-only binary, then dump a 64-id token file twice with `--backend cpu` at the faster cache
+      put the faster command in the PR. Do not change the default. — RESULT: 0.11 tok/s at 4096 (176.5 s),
+      0.07 at 32768 (293.4 s): the default wins on this sandbox (a spread-id 20-token dump barely reuses
+      experts; the 32 GB LRU fights the 20 GB pack's page cache). The faster command is the default one —
+      no flag needed.
+- [x] Build the CPU-only binary, then dump a 64-id token file twice with `--backend cpu` at the faster cache
       size (timeout-wrapped) and compare the two dump files byte for byte (`cmp` / `sha256sum`): byte-identical
-      is the pass — if not, the CPU path is not deterministic; report and stop.
-- [ ] Report the top-1 id of the last row for "The capital of France is" if its ids are at hand from an earlier
-      parity run (they are not in this fresh sandbox — say so in the PR if not).
-- [ ] Docker CUDA compile check of the changed shared code
+      is the pass — if not, the CPU path is not deterministic; report and stop. — RESULT: PASS. `cmp` clean;
+      both files sha256 `1029ea61a53d3ad5ee30e4fc8cd14a5884fdc4a372cfedf6ed9c9c251c8078f3`; 0.12 tok/s per run
+      (550.5 s / 546.4 s), weights load ~19 s.
+- [x] Report the top-1 id of the last row for "The capital of France is" if its ids are at hand from an earlier
+      parity run (they are not in this fresh sandbox — say so in the PR if not). — Not run; no ids on hand.
+- [x] Docker CUDA compile check of the changed shared code
       (`docker run --rm -v /home/retro/work/Strata:/w -w /w nvidia/cuda:13.0.2-devel-ubuntu24.04`, CMake with
       `-DSTRATA_CASCADE3_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89`, `-Wall -Wextra`) — compile only, no GPU run.
+      — RESULT: exit 0; the one warning is pre-existing in untouched `runtime/c3_forward.hpp:168`.
 
 ## Ship
 

@@ -58,7 +58,7 @@ A 256-byte little-endian header, then `rows * vocab * 2` bytes of FP16 rows in t
 | 32 | 32 | sha256 of the token file's raw bytes |
 | 64 | 8 | backend tag, NUL-padded ("cpu" / "cuda" / "metal") |
 | 72 | 8 | engine version string, NUL-padded (what `--version` prints) |
-| 80 | 8 | creation time, unix seconds (uint64) |
+| 80 | 8 | reserved (0) — no timestamp: two runs of the same weights and token file must come out byte-identical files, which is what a comparison's `cmp` / `sha256sum` pass wants |
 | 88 | 8 | reserved (0) |
 | 96 | 160 | provenance ASCII, NUL-padded, truncated: `source=<weight source>;tokens=<token file>` |
 
@@ -157,6 +157,46 @@ pytest ~170, fork-check 1 ≈ ~1,100 lines — over the 600-line guideline even 
 PR, measure `git diff --stat` and decide: one PR with the deviation said plainly in its body, or two PRs from
 this ticket (slice 1 engine+ctest ≈ 540; slice 2 tool+tests+prompts+docs+CI ≈ 450). The choice is surfaced at
 spec review (requirements.md, Open Questions) rather than decided mid-flight.
+
+## Implementation notes (slice 1, written during the work)
+
+- **`PackSource` lived inside `#if defined(STRATA_CASCADE3_HAS_GPU_ENGINE)`** — a CPU-only build had no
+  pack reader at all. Hoisted it (plus the `quant/c3_q4g32.hpp` include) out of the guard, right after
+  `WeightSource`, so every build compiles the pack road and fork-check's CPU build covers it. The moved text
+  is byte-identical to the original (~411 lines of pure motion; git's --stat double-counts it — the honest
+  c3_main number is ~245 net new lines + the move).
+- **The pack stores exact tensors flat**: the checkpoint's `[6144, 1, 4]` conv1d weight is the pack's flat
+  `[24576]`. `PackSource::shape_ok` already documented the rule (a flat entry matches any layout with the
+  same element count — same bytes, same order); `want_shape` now carries the same fallback so the CPU load
+  path takes the pack's flat form. Without it the first real-pack load died on conv1d.
+- **No timestamp in the header** (field 80 became reserved 0): the first ctest rerun crossed a second
+  boundary and the byte-identical check failed on the header alone. The rows were always identical; the
+  timestamp was the only non-deterministic byte in the file.
+- **SHA-256 gotchas, for the next person**: message words, digest words and the 64-bit length field are
+  all big-endian (FIPS 180-4) — the header's LE helpers must not be reused there. The empty-string vector
+  passes with a wrong length encoding (length 0 is LE/BE-identical), so the multi-byte vectors are what
+  actually pin the padding; they caught the bug.
+- **Cache-size measurement surprised**: `--expert-cache-mb 32768` was SLOWER than the default 4096 on the
+  20-token dump (0.07 vs 0.11 tok/s, i5-13500, same sandbox, run second so its page cache was warmer).
+  A teacher-forced dump of spread ids barely reuses experts within 20 tokens, so the bigger LRU buys
+  nothing while its 32 GB of anon memory fights the 20 GB pack's page cache. Keep the default; re-measure
+  on longer dumps if slice 2's prompt set changes the reuse picture.
+
+## Validation results (slice 1, the Helix sandbox, i5-13500, CPU backend)
+
+- Build + full ctest 15/15 (including the new `c3_logits_dump_test`); `tools/check_no_ggml.py --sources`
+  0 problems; Docker CUDA compile (sm_89, Release, `-Wall -Wextra`) exit 0 — the one warning is pre-existing
+  in untouched `runtime/c3_forward.hpp:168`.
+- The real pack `cascade3-q4g32-bf16trunk.c3q` (20,948,321,024 bytes) verified against
+  `7078e81d…d6b09`; weights load in ~19 s.
+- Determinism: two independent 64-token dumps (`--parity-tokens-file .scratch/dump-toks-64.ids`,
+  `--backend cpu`, default cache) are byte-identical — `cmp` clean, both files sha256
+  `1029ea61a53d3ad5ee30e4fc8cd14a5884fdc4a372cfedf6ed9c9c251c8078f3`.
+- tok/s over the first 20 tokens: **0.11** at `--expert-cache-mb 4096` (176.5 s), **0.07** at 32768
+  (293.4 s); the 64-token pair at 4096: 0.12 tok/s (550.5 s / 546.4 s). At 0.12 tok/s a 300-token prompt
+  dump is ~42 min — slice 2's prompt set should expect that per pack on this sandbox.
+- "The capital of France is" top-1 id: not run — its ids are not in this fresh sandbox (no tokenizer
+  checkout, no earlier parity run to reuse).
 
 ## Risks
 
