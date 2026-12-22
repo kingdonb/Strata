@@ -84,6 +84,9 @@ Branch `feature/001103-other-sync-upstream` from `main` (mirrors PR #132 flow). 
 - Every file under `terminal/data/` needs exactly one ruling in wolf.json (`keep` / `remove` / `sources`); a new upstream file stops the bake with a named message. v0.2.38 adds exactly one: `glimmer-sources.json`.
 - Fork vs upstream `settings-register.json` additions sit at different line offsets, so the file auto-merges despite both sides appending hundreds of lines.
 - The mock feed in `test_fork_wolf_release.py` is the only place `carried`/`left_out` counts are pinned — adding a shape to `feed.shapes` requires touching both the mock feed builder and the assertions.
+- **After a merge, regenerate the three generated docs files** or `tools/check --only docs` fails: `python3 tools/capability_table.py --write`, then run `python3 tools/bench_results_index.py` and `python3 tools/settings_register.py` **without** `--check` (they have no `--write`; bare invocation writes). The settings-register regen also normalizes the `first_commit`/`last_commit`/`since` metadata that a merge leaves inconsistent between the two sides — commit the regenerated files and the check stays green (the metadata derives from when each setting name appeared in code, not the JSON's own history).
+- **Version bumps for fork-built engines follow `<upstream-lineage>.<fork-patch>`** and live in 4 spots of `engine/src/cascade3/c3_main.cpp`; `tools/fork/cascade3_release.sh` reads the number live from `--version` to name the release pack. Bumped to `0.1.90.1` on this sync (owner's choice) because the merged shared headers compile into the binary.
+- **`git worktree add` + symlink for app/host checks on another commit:** `node_modules` is gitignored, so a worktree typecheck needs `ln -s <main checkout>/app/host/node_modules <worktree>/app/host/node_modules`.
 
 ## Implementation Notes (in progress)
 
