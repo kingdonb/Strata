@@ -27,7 +27,7 @@
       enabled, verify chunk, lazy-pick walk with EOS stop, rollback restore + set_kv_pos +
       accepted-prefix re-feed on mismatch, full-accept tail pick); append emitted to
       `live_tokens_[slot]`
-- [ ] Guards: KV headroom < L+1 -> plain decode; accept-rate auto-disable (3 consecutive
+- [x] Guards: KV headroom < L+1 -> plain decode; accept-rate auto-disable (3 consecutive
       zero-accept rounds -> drafter off for the request); stderr per-request stats line
       (proposals/rounds/full-accepts/drafted/accepted/restores)
 - [x] Change `C3StepFn` (serve/c3_serve_proto.hpp) to `std::vector<int>& next_ids`; `run_gen`
@@ -60,13 +60,44 @@
       same card) for the PR
 - [x] Flag-off regression: serve output and stderr unchanged (proto test + CPU tests cover it)
 
+## Reviewer-driven rework (post first review)
+
+- [x] Restore `engine/src/cascade3/metal/` to main's state and adapt the one-id Metal step
+      contract at the single wiring site in `run_serve_metal` (`next_ids.assign(1, id)`);
+      `git diff origin/main -- engine/src/cascade3/metal/` prints nothing (commit 721ce57c7)
+- [x] Merge origin/main again (86e486657, then 27721b6ee with the logits-dump PR); resolve
+      c3_main.cpp + CMakeLists conflicts keeping both `--suffix-*` and `--logits-dump`; add
+      `a.suffix_parity > 0` to the logits-dump mode-conflict guard (merge commit 15ed9ba8c)
+- [x] Re-run the checks on the merged tree: cleanroom 0 problems, 32 targeted pytest pass,
+      CPU build + 16/16 ctest, Docker CUDA sm_89 and sm_120 compile with 0 errors/warnings;
+      verified main's logits-dump PR did not functionally touch the serve paths (existing
+      parity results stand)
+- [x] Six real chat prompts through the server (not raw text - raw prompts degenerate):
+      4 of 6 identical, 2 prose diverged (chunk-vs-GEMV argmax drift); table + mechanism in
+      docs/CASCADE3.md and `.scratch/parity_chat_report.txt`
+- [x] Burst cut by `max_new`/EOS edge: CPU test `test_overread_stash` (stash length must
+      equal KV position), live burst pair turn1+turn2 identical off vs on, no unsound
+      host-snapshot hit (the fed-but-unseen tail is sound: stash tokens = exactly the fed
+      tokens)
+- [x] Reword every "lossless by construction" to the measured claim (4 of 6 chat prompts;
+      the structured `--suffix-parity` prompt still passes) in usage(), docs/CASCADE3.md,
+      requirements.md
+
 ## Docs & PR
 
-- [x] Short `docs/DETAILS.md` (or docs/CASCADE3.md) section: the flag, the losslessness
-      argument, the parity gate, the measured RTX 4000 numbers; plain-words style, measured
-      claims only
-- [~] Clean up `.scratch/` artifacts (keep nothing in the commit), then open the PR on
-      kingdonb/Strata only: branch `feat/cascade3-suffix-draft`, title
-      `[Engine] Cascade-3: lossless suffix/n-gram speculative drafting (dual-table drafter)`,
-      `.github/pull_request_template.md` filled verbatim and in order, live numbers attached,
+- [x] Short `docs/DETAILS.md` (or docs/CASCADE3.md) section: the flag, the measured parity
+      claim (4 of 6 chat prompts, 2 prose divergences reported), the parity gate, the
+      measured RTX 4000 numbers (labelled: a repeated-block prompt the model can copy,
+      sandbox Ada); plain-words style, measured claims only
+- [ ] Clean up `.scratch/` artifacts (keep nothing in the commit), then propose the PR on
+      kingdonb/Strata only via `propose_pull_request` (repository `Strata`): branch
+      `feature/001104-cascade-3-lossless`, title
+      `[Engine] Cascade-3: suffix/n-gram speculative drafting (dual-table drafter)`,
+      `.github/pull_request_template.md` filled verbatim and in order, the six-prompt table
+      attached, "Not run: Metal build, RTX 5060 Ti, sm_120 real-GPU run (compile-only)",
       note that the spec task is the linked scope approval
+- [ ] Proposed follow-up ticket (do NOT implement here): bit-exact batched verify -
+      strided-batched GEMV semantics for the verify trunk's lm_head/tail (or the
+      device-driven MoE-routing road) so the verify trunk's argmax equals `decode_step`'s
+      at every position; required before the drafted road can claim seed-replay
+      losslessness beyond high-margin workloads

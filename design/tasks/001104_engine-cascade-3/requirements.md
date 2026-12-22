@@ -29,9 +29,9 @@ glimmer code copied, no other engine touched.
    my agent loops finish sooner with provably identical output.
 2. As an operator, I want the feature opt-in (off by default) with a CLI flag and an env
    var, so the default decode path is untouched until I ask for it.
-3. As a developer/reviewer, I want a parity gate (`--suffix-parity`) that proves the
-   speculative token stream is bitwise identical to eager decode (greedy and sampled,
-   same seed), so losslessness is a tested property, not a claim.
+3. As a developer/reviewer, I want a parity gate (`--suffix-parity`) plus a server-path
+   chat comparison that measure whether the speculative token stream is identical to eager
+   decode (greedy), so the claim is a measured property, not an assumption.
 4. As a benchmark owner, I want accept-rate and tok/s (spec vs eager, same card) printed
    by the parity/live run, so published numbers come from reproducible commands.
 
@@ -61,14 +61,20 @@ glimmer code copied, no other engine touched.
   pick(M[L]). Every round ends with the engine state = after all committed tokens
   except the last emitted one (the same invariant eager decode keeps). Sampled requests
   decode plain (see R4's finding).
-- **R4 — Losslessness (the gate).** Given the parity gate passes, the emitted token
-  stream is bitwise identical to eager decode: every emitted token is the model's own
-  on-card argmax at its exact position, and greedy rounds consume no RNG draws, so the
-  splitmix64 stream replays exactly as the plain decode's would. The EOS ids (2 and 11)
-  stop a round exactly where eager stops. **The live run's finding:** a seeded *sampled*
-  request cannot replay its plain twin across the chunk-vs-GEMV trunk numerics (an
-  argmax survives the standing cuBLAS tolerance, a sample does not), so sampled requests
-  keep the plain decode path and the sampled parity pair runs as a regression guard.
+- **R4 — Output identity (the gate, measured).** The gate is `--suffix-parity`: on the
+  structured prompt the drafted greedy stream must match the plain decode exactly (it does).
+  Design intent was that every emitted token is the model's own on-card argmax at its exact
+  position and greedy rounds consume no RNG draws, so the stream would replay the plain
+  decode's exactly; **the live run found the hole**: the verify pass's argmax comes from the
+  chunk trunk (batched GEMM) while eager decode's comes from `decode_step` (per-token GEMV),
+  and when those two paths' argmaxes disagree the round emits the chunk's pick and the streams
+  diverge from that token on. Measured on six real chat prompts through the server
+  (`/v1/chat/completions`, temperature 0): 4 of 6 identical (both code, both JSON), 2 prose
+  answers diverged (first token / char 45). So: no by-construction losslessness claim; the
+  gate + the six-prompt table are the evidence. Sampled requests always decode plain: a
+  seeded sample cannot replay its plain twin across the chunk-vs-GEMV numerics (an argmax
+  survives the standing cuBLAS tolerance, a sample does not); the sampled parity pair runs
+  as a regression guard.
 - **R5 — Opt-in wiring.** `--suffix-draft` (serve flag, default off) and `--suffix-k N`
   (default 8); env overrides `STRATA_C3_SUFFIX_DRAFT=0/1` and `STRATA_C3_SUFFIX_K=N`
   parsed the way `STRATA_C3_CUDA_GRAPHS` is. The startup INFO line gains a suffix-draft
@@ -105,14 +111,16 @@ glimmer code copied, no other engine touched.
 1. `c3_suffix_drafter_test` passes in the standalone CMake/CTest build (crafted
    histories: exact repeats, JSON-ish alternation, collision and cap cases).
 2. `--suffix-parity` PASSes on the live RTX 4000 SFF Ada (greedy pair and sampled pair,
-   0 token mismatches), with accept rate and tok/s printed.
+   0 token mismatches on the structured prompt), with accept rate and tok/s printed.
+2b. The server-path six-prompt comparison is reported honestly: 4 of 6 identical, the 2
+   prose divergences named (this is a finding, not hidden).
 3. `python3 tools/check_no_ggml.py --sources` → 0 problems; the Docker CUDA compile is
    clean with `-Wall -Wextra` for sm_89 and sm_120.
 4. With the flag off, serve behavior is unchanged (the existing CPU tests and the
    proto test still pass; no new stderr output).
 5. Spec ON on the structured prompt is faster than eager on the same card (a positive,
    measured speedup; if measured slower, the numbers and the analysis ship anyway —
-   losslessness is the gate, speed is the goal).
+   parity is the gate, speed is the goal).
 
 ## Non-Goals
 

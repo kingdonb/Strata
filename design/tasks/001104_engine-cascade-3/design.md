@@ -10,12 +10,11 @@ history match for the recent context and propose the continuation that followed 
 ggml/llama.cpp code, zero copied glimmer code), following this repo's pure-header + standalone-test
 pattern (`c3_prefix_cache.hpp` / `c3_host_snap_cache.hpp`).
 
-## Why this is lossless by construction
+## Why the emitted stream *should* match eager (and where it can miss)
 
 The round never invents tokens. The verify pass computes the model's own logits at every position
-it feeds; every emitted token is the model's pick at that position — the on-card argmax for
-greedy, or the seeded sample for temperature > 0. The draft tokens only decide **where the round
-stops**:
+it feeds; every emitted token is the model's pick at that position. The draft tokens only decide
+**where the round stops**:
 
 - accepted draft position j means pick(M[j-1]) == d[j], i.e. the model itself proposed exactly
   what the drafter proposed — eager decode emits the same token there;
@@ -25,12 +24,16 @@ stops**:
 Eager decode consumes one RNG draw per emitted token (sampled) and none (greedy); the greedy
 round consumes no draws, so the splitmix64 draw stream advances identically. Therefore, *given
 per-position logits parity between the verify chunk and per-token decode*, the greedy streams are
-bitwise identical. That given is exactly what the shipped `--prefill-parity` gate already
-underwrites for this engine (chunk road vs token road: first argmax, hidden, Mamba-2 states, an
-8-token greedy continuation), and `--suffix-parity` re-proves it end-to-end on every generation
-position. The verify pass reuses the prefill chunk's trunk body verbatim, so it inherits whatever
-parity the chunk road has; the per-position lm_head runs as the decode-shaped M=1 GEMV so the
-head's numerics match decode exactly.
+bitwise identical. **The live run showed that given is not always true on real prompts**: the
+verify pass's argmax comes from the chunk trunk (batched GEMM, inside the standing cuBLAS
+tolerance) while eager decode's comes from `decode_step` (per-token GEMV); when the two paths'
+argmaxes disagree at a position the round emits the chunk's pick and the streams diverge from
+that token on. On six real chat prompts through the server (temperature 0), the drafted stream
+matched the plain decode on 4 of 6 (both code, both JSON); 2 prose answers diverged (the very
+first token; char 45). `--suffix-parity`'s structured repeated-block prompt still passes
+(0 mismatches) because copy-workloads give the two paths high-margin argmaxes. So the shipped
+claim is measured — 4 of 6 — never "lossless by construction". A bit-exact batched verify
+(strided-batched GEMV semantics, or device-driven MoE routing) is the proposed follow-up ticket.
 
 **Sampled requests decode plain (the live run's finding).** The chunk trunk's batched GEMMs and
 the plain decode's per-token GEMVs sit inside the standing cuBLAS tolerance - an argmax survives
@@ -196,3 +199,32 @@ gains `suffix_draft=on(k=8)|off`, and the DONE's stderr gains a `[c3] suffix:` s
   changes; always `python3 tools/check_no_ggml.py --sources`.
 - The live pack: `kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata`, 19.51 GiB `.c3q`
   (docs/CASCADE3.md); download under `.scratch/` if not present.
+
+## Reviewer-driven findings (server-path parity run, 2026-12-22)
+
+- **Validation instrument: the real serving path.** Raw-text prompts (no chat template)
+  degenerate into endless repetition, and the in-process `--suffix-parity` sequential engine
+  loads are an unsound instrument (a plain-vs-plain sampled pair diverged at moving positions
+  across reruns while fresh-process serve streams are bit-stable). All parity evidence comes
+  from the Python server (`terminal/serve/server.py`) rendering the chat template, six prompts
+  sent twice (drafter off/on) over `/v1/chat/completions` at temperature 0.
+- **The result: 4 of 6 identical, 2 prose diverged.** `prose_harbour` differs at char 0 (the
+  first answer token is the chunk trunk's argmax where `decode_step`'s differs), `prose_apology`
+  at char 45. The four matches include both JSON and both code prompts. Mechanism: the verify
+  chunk's batched-GEMM trunk argmax drifts from the decode path's per-token GEMV argmax; once
+  one argmax flips the streams diverge permanently. This kills any by-construction losslessness
+  claim; the PR and docs say "identical on 4 of 6 prompts".
+- **Burst cut / EOS edge is sound.** A `max_tokens` cut inside a verified burst leaves
+  fed-but-unseen tokens in `live_tokens_` and the host-snapshot stash; that is correct because
+  the stash's token list is exactly the tokens the engine fed (a later prompt can only hit it
+  by containing those same tokens). Measured: turn1 `max_tokens 24` cut a 27-token burst (stash
+  103 = 76 prompt + 27 fed), turn2 missed at lcp 72/91 and produced the same text off vs on.
+  CPU test `test_overread_stash` pins the stash-length-equals-KV-position contract.
+- **Merge learnings.** main's logits-dump PR (#164) restructured c3_main.cpp; conflicts were
+  all additive (usage/flag docs/parse_args/mode-check) — keep both sides, add
+  `a.suffix_parity > 0` to the logits-dump mode-conflict guard. main did not functionally
+  change the serve paths (the diff is comment relocation), so parity results taken before the
+  merge stand. Metal stays pinned to main's `int` step contract; adapt only at the wiring site.
+- **Speed labelling.** The 1.35x/1.49x numbers come from a repeated-block prompt the model can
+  copy, on the sandbox Ada; on the six real chat prompts the drafter was 0.92x-1.19x
+  (identical-but-slower is real when accepts are rare). Published numbers remain chudmax's.
