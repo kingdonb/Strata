@@ -18,3 +18,5 @@
 - [x] Bake rehearsal in throwaway git worktrees: the wolf bake AND the mbp.rtx bake both exit 0 (twice — incl. after the docs/settings regen)
 - [x] Draft ELI5 release-notes text (in the PR description; the 45.92 tok/s decode figure carries its measured-on note from the chudmax log)
 - [x] Push branch and propose the PR against kingdonb/Strata `main` titled `[Other] Sync upstream v0.2.38 and allowlist Meta Muse-Glimmer 1.5 30B in Wolf train` (never against upstream Niko1221/Strata); release tags `v0.2.38-mbp.rtx.1` / `v0.2.38-wolf.1` remain the follow-up
+
+- [x] PR #162 merged into kingdonb/Strata main (2026-12-22). Follow-up (out of scope here): cut `v0.2.38-mbp.rtx.1`, live-verify on chudmax, then `v0.2.38-wolf.1` per the Wolf cadence policy.
