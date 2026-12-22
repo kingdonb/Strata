@@ -1035,11 +1035,12 @@ int C3MetalServe::sample_(const serve::C3GenRequest& req) {
     return gpu::c3_gpu_sample_token(engine_.logits(), cfg_.vocab_size, p, rng_, prob_, order_);
 }
 
-bool C3MetalServe::step(const serve::C3GenRequest& req, const std::vector<int>& generated, int& next_id,
-                        std::string& err) {
+bool C3MetalServe::step(const serve::C3GenRequest& req, const std::vector<int>& generated,
+                        std::vector<int>& next_ids, std::string& err) {
+    // The Metal road never speculates: exactly one id per step, the plain decode.
     if (!generated.empty()) {
         if (!run_token_(generated.back(), true, err)) return false;
-        next_id = sample_(req);
+        next_ids.assign(1, sample_(req));
         return true;
     }
     if (req.prompt.empty()) {
@@ -1119,7 +1120,7 @@ bool C3MetalServe::step(const serve::C3GenRequest& req, const std::vector<int>& 
     }
     if (fired != n_prompt) fire(n_prompt);
     save_checkpoint_(req.prompt);
-    next_id = sample_(req);
+    next_ids.assign(1, sample_(req));
     return true;
 }
 

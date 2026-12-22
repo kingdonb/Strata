@@ -222,6 +222,23 @@ int c3_gpu_bridge_prefill_chunk_max(C3GpuBridge engine) {
     return engine == nullptr ? 0 : impl(engine).prefill_chunk_max();
 }
 
+// The suffix drafter's batched verify pass (C3GpuEngine::verify_chunk): the round's chunk
+// through the chunked prefill machinery, then the decode-shaped lm_head tail on every
+// position - the argmax ids come back per position and, when stage_rows, the full rows sit
+// in the pinned verify rows (c3_gpu_bridge_verify_rows) for the sampled round's host picks.
+int c3_gpu_bridge_verify_chunk(C3GpuBridge engine, int slot, const int* tokens, int n_tokens,
+                               int* out_argmax, bool stage_rows, void* stream) {
+    if (engine == nullptr) return cudaErrorInvalidValue;
+    return static_cast<int>(impl(engine).verify_chunk(slot, tokens, n_tokens, out_argmax,
+                                                      stage_rows,
+                                                      static_cast<cudaStream_t>(stream)));
+}
+
+// The pinned verify rows' base (null until the first verify_chunk call staged rows).
+const float* c3_gpu_bridge_verify_rows(C3GpuBridge engine) {
+    return engine == nullptr ? nullptr : impl(engine).verify_rows();
+}
+
 int c3_gpu_bridge_prefill_chunk_sample(C3GpuBridge engine, int slot, const int* tokens,
                                        int n_tokens, int* out_last_token,
                                        const C3SampleParams& params, float u, void* stream) {

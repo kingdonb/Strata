@@ -47,9 +47,8 @@
 //   o.eos_token_ids.assign(cfg.eos_token_ids.begin(), cfg.eos_token_ids.end());
 //   o.extra_info = {"blocks=52", "vocab=131072"};      // INFO fields beyond the four fixed ones
 //   C3ServeSession s(std::cin, std::cout, o,
-//                    [&](const C3GenRequest& r, const std::vector<int>& gen, int& next, std::string& err) {
-//                        return gen.empty() ? eng.prefill_and_sample(r, next, err) : eng.step(r, next, err);
-//                    });
+//                    [&](const C3GenRequest& r, const std::vector<int>& gen, std::vector<int>& next,
+//                        std::string& err) { return eng.step(r, gen, next, err); });
 //   return s.run();
 //
 // run() is single-threaded (it reads stdin itself).  A host that learns of a STOP another way (its own reader
@@ -255,11 +254,14 @@ inline bool c3_parse_gen(const std::string& line, const C3SessionOptions& opts, 
 }
 
 // The engine's decode step, injected so the CPU test and the CUDA binary share this code.  The first call of a
-// request (generated empty) is the prefill: read the whole prompt and sample the first token.  Every later call
-// feeds the last generated token and samples the next one.  False (err set) fails the request: the session
-// prints ERR <message> with no DONE and stays alive.
-using C3StepFn = std::function<bool(const C3GenRequest& req, const std::vector<int>& generated, int& next_id,
-                                    std::string& err)>;
+// request (generated empty) is the prefill: read the whole prompt and sample the first token - it returns exactly
+// one id.  Every later call feeds the last generated token and returns the next id or ids: one for a plain decode
+// step, several for a speculative round whose draft block the model verified (the suffix drafter's batched verify
+// pass - c3_main.cpp's suffix_round_).  The session emits whatever comes back, in order, applying the EOS / max_new
+// / stop checks per token, so a multi-token round streams and ends exactly as single steps would.  False (err set)
+// fails the request: the session prints ERR <message> with no DONE and stays alive.
+using C3StepFn = std::function<bool(const C3GenRequest& req, const std::vector<int>& generated,
+                                    std::vector<int>& next_ids, std::string& err)>;
 
 // One --serve session: the banner, then the line loop.  Lines are read from `in` (one at a time, CRLF tolerated,
 // empty lines skipped) and every line the session prints goes to `out` with a flush - the server reads one line
@@ -334,10 +336,10 @@ class C3ServeSession {
             emit_done(0, pt, C3Finish::Stopped, 0.0, 0.0);
             return;
         }
-        int first = 0;
         const auto t0 = std::chrono::steady_clock::now();
         std::vector<int> generated;
-        if (!step_(req, generated, first, err)) {
+        std::vector<int> first_ids;
+        if (!step_(req, generated, first_ids, err)) {
             if (err == kC3StoppedErr) {  // the engine aborted the prefill on the stop hook: the prompt-stop
                                          // answer, not a failure - the same shape the post-step stop below says
                 emit_done(0, pt, C3Finish::Stopped, elapsed_ms(t0), 0.0);
@@ -347,6 +349,11 @@ class C3ServeSession {
             say_err(err);
             return;
         }
+        if (first_ids.size() != 1) {  // the prefill's contract: exactly one id back
+            say_err("prefill_step_contract");
+            return;
+        }
+        const int first = first_ids[0];
         const double prompt_ms = elapsed_ms(t0);
         if (stop_.load(std::memory_order_acquire)) {
             emit_done(0, pt, C3Finish::Stopped, prompt_ms, 0.0);
@@ -380,18 +387,35 @@ class C3ServeSession {
                     finish = C3Finish::Stopped;
                     break;
                 }
-                int next = 0;
-                if (!step_(req, generated, next, err)) {
+                std::vector<int> next_ids;
+                if (!step_(req, generated, next_ids, err)) {
                     say_err(err);
                     return;
                 }
-                emit_token(next);
-                generated.push_back(next);
-                ++made;
-                if (is_eos(next)) {
-                    finish = C3Finish::Stop;
-                    break;
+                // One id or a speculative round's burst - the per-token checks run either way,
+                // so a multi-token round streams, caps and stops exactly as single steps would.
+                bool done = false;
+                for (int next : next_ids) {
+                    emit_token(next);
+                    generated.push_back(next);
+                    ++made;
+                    if (is_eos(next)) {
+                        finish = C3Finish::Stop;
+                        done = true;
+                        break;
+                    }
+                    if (made >= req.max_new || pt + (size_t)made >= (size_t)opts_.max_ctx) {
+                        finish = C3Finish::Length;
+                        done = true;
+                        break;
+                    }
+                    if (stop_.load(std::memory_order_acquire)) {
+                        finish = C3Finish::Stopped;
+                        done = true;
+                        break;
+                    }
                 }
+                if (done) break;
             }
         }
         const double decode_ms = elapsed_ms(t1);

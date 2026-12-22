@@ -317,7 +317,8 @@ class C3MetalServe {
 public:
     C3MetalServe(C3MetalEngine& engine, const C3Config& cfg);
 
-    bool step(const serve::C3GenRequest& req, const std::vector<int>& generated, int& next_id, std::string& err);
+    bool step(const serve::C3GenRequest& req, const std::vector<int>& generated,
+              std::vector<int>& next_ids, std::string& err);
     void set_prefill_hooks(std::function<bool()> stop,
                            std::function<void(size_t done, size_t total, double ms, double tok_s)> progress) {
         prefill_stop_ = std::move(stop);

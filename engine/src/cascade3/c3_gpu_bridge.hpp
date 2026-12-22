@@ -208,6 +208,24 @@ int c3_gpu_bridge_prefill_chunk(C3GpuBridge engine, int slot, const int* tokens,
 // The largest token count the chunked prefill accepts (init's chunk-scratch sizing).
 int c3_gpu_bridge_prefill_chunk_max(C3GpuBridge engine);
 
+// The suffix drafter's batched verify pass (the speculative round's one trunk pass): the
+// [context token, drafts...] chunk through the chunked prefill machinery, then the
+// decode-shaped lm_head tail on EVERY position.  out_argmax[j] receives the argmax id after
+// position j; when stage_rows each full logits row is additionally staged into the pinned
+// verify rows (c3_gpu_bridge_verify_rows, [n_tokens x vocab] floats, ready when this
+// returns) for the sampled round's host picks.  The slot's Mamba-2 states and KV planes
+// advance by n_tokens exactly as prefill_chunk's do; a rejected draft prefix rewinds them
+// from outside (c3_gpu_bridge_restore_slot_states + c3_gpu_bridge_set_kv_pos).  The verify
+// pins allocate lazily on the first call (zero cost while the drafter stays off).
+// C3GpuEngine::verify_chunk.
+int c3_gpu_bridge_verify_chunk(C3GpuBridge engine, int slot, const int* tokens, int n_tokens,
+                               int* out_argmax, bool stage_rows, void* stream);
+
+// The pinned verify rows' base: null until the first verify_chunk call, then
+// [kC3SuffixVerifyMax x kC3GpuVocab] floats whose first `n_tokens` rows hold the last
+// verify_chunk(..., stage_rows=true, ...) call's staged logits rows.
+const float* c3_gpu_bridge_verify_rows(C3GpuBridge engine);
+
 // The chunked prefill's sampled form (a sampled request's prompt): the whole prompt
 // prefills in chunks and the card's sampled-decode kernels answer from the last chunk
 // token's lm_head row (decode_step_sample_gpu's tail), ONLY 4 bytes coming back - no
