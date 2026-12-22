@@ -101,11 +101,11 @@ inline size_t c3_kvq_scale_bytes(int n_slots, int capacity) {
 // The plane bases: the same formula as c3_attn_kv_plane_base - data planes address BYTES
 // (head_dim = kHeadDim rows of head_dim bytes), scale planes address UINT16 ELEMENTS
 // (head_dim = 1: one scale per token row).  Callers pass the ACTIVE tier as capacity.
-inline size_t c3_kvq_data_plane_base(int slot, int layer, int kv, int head, int capacity) {
+C3_KVQ_HD inline size_t c3_kvq_data_plane_base(int slot, int layer, int kv, int head, int capacity) {
     return c3_attn_kv_plane_base(slot, layer, kv, head, C3AttnDims::kNLayers, C3AttnDims::kNKVHeads,
                                  capacity, C3AttnDims::kHeadDim);
 }
-inline size_t c3_kvq_scale_plane_base(int slot, int layer, int kv, int head, int capacity) {
+C3_KVQ_HD inline size_t c3_kvq_scale_plane_base(int slot, int layer, int kv, int head, int capacity) {
     return c3_attn_kv_plane_base(slot, layer, kv, head, C3AttnDims::kNLayers, C3AttnDims::kNKVHeads,
                                  capacity, 1);
 }

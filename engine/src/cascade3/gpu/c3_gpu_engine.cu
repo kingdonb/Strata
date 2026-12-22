@@ -318,7 +318,6 @@ __global__ void c3_gpu_kv_append_chunk_q_kernel(uint8_t* __restrict__ data,
                                                 const float* __restrict__ v, int n_tokens) {
     using A = C3AttnDims;
     constexpr int kRow = A::kHeadDim;
-    constexpr int kRows = 2 * A::kNKVHeads;
     constexpr float kQmax = kKvQ == 2 ? 448.0f : 127.0f;
     __shared__ float warp_max[4];  // 128 threads = 4 warps
     __shared__ float s_shared;
