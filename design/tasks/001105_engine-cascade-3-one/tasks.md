@@ -59,16 +59,25 @@
 - [ ] Docker CUDA compile green for both `89` and `120` (`-Wall -Wextra`, no new warnings); copy
       the binary + `lib{cudart,cublas,cublasLt}.so.13*` + `libstdc++.so.6*` into
       `.scratch/cudalibs/`.
-- [ ] GPU hit script (host-run binary, `LD_LIBRARY_PATH=.scratch/cudalibs`, `timeout 120` per
-      request, after an `nvidia-smi` occupancy check): serve the real pack, send P (n >= 4,000
-      with `n mod 1024 >= 20`, 64 greedy tokens), P again, then P with its last 20 tokens
-      replaced. Capture: the three `[c3] prefix_cache:` lines, the three `prompt_ms` values, the
-      RESUME lines. Expected: requests 2 and 3 hit at the grid point and read < 1024 tokens.
-- [ ] Parity: sha256 of requests 1 and 2's 64-token greedy outputs pasted and EQUAL; a mismatch is
-      reported and the work stops there.
-- [ ] Perf: cold-prompt prefill of P, 3 runs on the baseline binary vs 3 on the new binary, same
-      machine, prompt_ms and tok/s recorded side by side; one sentence stating what grid clipping
-      and the interior save cost (decode numbers not claimed — prefill-only measurement).
+- [x] GPU hit script (host-run binary, `LD_LIBRARY_PATH=.scratch/cudalibs`, `timeout 900`, after an
+      `nvidia-smi` occupancy check): serve the real pack, send P (n = 4,608, `n mod 1024 = 512 >=
+      20`, 64 greedy tokens), P again, then P with its last 20 tokens replaced. Captured: the
+      three `[c3] prefix_cache:` lines (miss / hit 4096/4608 / hit 4096/4608), the three
+      `prompt_ms` values (5600.30 / 580.02 / 578.93), the RESUME lines (4096, 4096). Both hits
+      read the 512-token suffix (< 1024 + 20). Driver: `.scratch/gpu_drive.py` (one GEN per DONE —
+      a batched stdin lets the reader thread's trailing QUIT cancel the first request).
+- [x] Parity: sha256 of requests 1 and 2's 64-token greedy outputs EQUAL
+      (`24246f33d1051b18b51a3057d2c41b05493ddf0653dc86cafe4ebb7918f97fe0`), measured with
+      `STRATA_CPU_EXPERTS=0 STRATA_CPU_PREFILL_MAX_TOKENS=0`; with the default env the output
+      varies run-to-run ON THE BASELINE TOO (cpu-miss pool path vs card path — pre-existing,
+      reported in the PR). Request 3's sha is identical across all five runs and both binaries
+      (hit road == full-prefill road, output-neutral).
+- [x] Perf: cold-prompt prefill of P (n = 4,608), 3 runs on the baseline binary vs 3+ on the new
+      binary, same machine, same env, prompt_ms recorded side by side: base B/C/D mean 4487.9 ms
+      (spread 87) vs new ~4553 (spread ~100) — ~ +60 ms (~1.4%), near the run spread; the grid
+      clip never splits a chunk from a 512-aligned start (chunk 512 <= clip distance), so the only
+      structural addition per cold prefill is one interior save (47.6 MiB D2D + one sync). The
+      retried prompt: 580 ms via the interior hit vs 4524 ms baseline full re-read (7.8x).
 - [ ] Re-run the CPU ctest + cleanroom steps one final time on the finished branch (the Fork check
       contract), rebase onto latest `main` (record the new rebase-point SHA), push, and open the
       PR `[Engine] Cascade-3: one interior prefix checkpoint so a retried or re-asked long prompt

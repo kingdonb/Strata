@@ -122,17 +122,44 @@
 
 ## Learnings for future agents
 
-- The bridge's save/restore contract ("stream synchronized before the call returns") lives in
-  `c3_gpu_bridge.hpp`'s comments; the sync is inside `C3GpuEngine::save_slot_states` — search the
-  .cu, not just the bridge forwarder.
-- `kv_pos_` is host-tracked and advanced at enqueue time by `prefill_chunk`; host-visible positions
-  are always consistent with stream-synced state after any bridge call that syncs.
-- Chunk-boundary math: `kC3ServePrefillChunk = 512`, grid 1024 — grid multiples are chunk
-  boundaries from any 512-aligned start; the `to_grid` clip re-aligns any other start in one chunk.
-- Metal's `step()` (L1095-1124) is the reference for every grid/checkpoint question; `metal/` is
-  read-only for fork work — shared-header changes must keep Metal's call sites compiling
-  (defaulted/unchanged signatures, additive members only).
-- The ring header's block comments carry the soundness rules (strict extension, KV-plane
-  provenance); quote them in new code instead of restating.
-- Fork check's pytest line is an explicit allow-list in `.github/workflows/fork-check.yml` — a new
-  serve test does not run in CI until a line is added there.
+- **The venv's cmake is a Python shim** with an absolute shebang — dead inside docker. Use the
+  real ELF: `.venv/lib/python3.13/site-packages/cmake/data/bin/cmake` (symlink it RELATIVE,
+  two levels up: `ln -sf ../../.venv/... .scratch/bin/cmake`, or host-absolute links do not
+  resolve in-container). `.venv/bin` must be on PATH for ninja on the host too.
+- **The engine's vocab is 131,072** (`INFO ... vocab=131072`), NOT the GPU kernel's kC3GpuVocab
+  (262,144): synthetic GEN ids must stay under cfg_.vocab_size or every request errors
+  `token_out_of_range` after the miss log prints.
+- **Batched stdin races the stop reader**: run_session_with_stop_reader's reader thread drains a
+  pre-written stdin instantly, and the trailing QUIT cancels the FIRST request mid-prefill
+  (`DONE 0 ... stopped`). Drive the serve one GEN per DONE (see .scratch/gpu_drive.py).
+- **The cpu-miss pool is not bit-equal to the card path** (pre-existing): with the default env a
+  repeated identical prompt's greedy output varies run-to-run (measured on the baseline too).
+  `STRATA_CPU_EXPERTS=0 STRATA_CPU_PREFILL_MAX_TOKENS=0` makes the engine fully deterministic —
+  set both for any parity measurement, and say so in the PR.
+- The interior save/restore is exact where it matters: the SAME prompt through the hit road (new
+  binary) and the full-prefill road (base binary) produced identical 64-token outputs in every
+  run (sha256 over the id list).
+- Baseline CUDA binaries: build the base commit in a throwaway worktree
+  (`git worktree add .scratch/base-<sha> <sha>`) with the same docker recipe — ccache makes the
+  second build nearly free (only the changed TUs recompile).
+- Ada prefill at 4.6k tokens, pool off: ~1100 tok/s warm (~4.5 s), ~830 tok/s first-touch cold
+  (~5.5 s); the retried prompt reads in ~580 ms (hit at the grid point) vs ~4520 ms full re-read.
+
+## Implementation Notes (final shape)
+
+- Ring: `bool interior` on C3PrefixRingEntry; `c3_ring_save_interior` (replace-in-place / insert /
+  skip-when-full, never evicts a non-interior entry) and `c3_ring_drop_interior` (failed-save
+  salvage) added; `c3_ring_save`/`hit`/`prune` byte-identical to before — Metal and the CPU serve
+  compile and behave unchanged.
+- GpuEngine: `kC3CheckpointGrid = 1024`; the chunked road clips `take` to the next grid point and
+  calls `save_interior_checkpoint_` once at `i == last_grid` (the largest 1024-multiple strictly
+  below n_prompt). The helper is best-effort per review: full ring, failed pair alloc, or failed
+  save logs ONE stderr line and the prefill goes on; a failed save that reused the interior pair
+  drops the entry (no stale checkpoint survives).
+- The resume hook needed no change: an interior hit rides the existing c3_ring_hit branch, which
+  already calls resume_report_(reuse) -> RESUME line -> DONE's appended `0 0 <n>` -> server.py's
+  cached_tokens. Verified live: `RESUME 4096` + `DONE 64 4608 580.02 1610.03 length 0 0 4096`.
+- Mid-prefill save facts for the PR (verified in code): c3_gpu_bridge_save_slot_states returns
+  with the stream synchronized (gpu/c3_gpu_engine.cu L2736-2752), so the captured conv/SSM is
+  exactly prompt[0, g)'s state; kv_pos is the host scalar prefill_chunk advances per call
+  (L4307) - no extra sync, no readback.
