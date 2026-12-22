@@ -1,6 +1,6 @@
 # Implementation Tasks: Diagnose Cascade-3 conv-state parity drift on sm_89
 
-- [ ] Add `--parity-detail` flag to `strata-cascade3` arg parsing and thread it into `C3Engine::prefill_parity` (`engine/src/cascade3/c3_main.cpp`)
+- [~] Add `--parity-detail` flag to `strata-cascade3` arg parsing and thread it into `C3Engine::prefill_parity` (`engine/src/cascade3/c3_main.cpp`)
 - [ ] In `prefill_parity`, slice the already-read conv (and ssm) snapshot per layer and print per-layer rows (layer, cos, max_abs, worst channel) when the flag is on; default output unchanged
 - [ ] Print top-8 diverging conv elements as (layer, channel, token, seq value, chunk value) when the flag is on
 - [ ] Write `engine/src/cascade3/gpu/c3_gpu_cublas_drift_test.cu`: gemm_bf16(n=16) vs gemv_bf16(n=1) on in_proj-shaped BF16 tensors, per-6144-row-slice cos/max_abs, report-only, SKIP without a device; register it in `engine/src/cascade3/gpu/CMakeLists.txt`
