@@ -12,17 +12,17 @@
 
 ## GPU verify pass
 
-- [~] Add `verify_chunk` to `gpu/c3_gpu_engine.cu` + declaration in `gpu/c3_gpu_engine.hpp`:
+- [x] Add `verify_chunk` to `gpu/c3_gpu_engine.cu` + declaration in `gpu/c3_gpu_engine.hpp`:
       chunked trunk pass over [last_token, d1..dL] reusing the `prefill_chunk` body; per-position
       decode-shaped lm_head GEMV; per-row argmax (greedy) and/or full-row D2H staging into a
       preallocated pinned (K+1) x 131,072-float buffer (sampled); verify cap = min(K+1,
       prefill_chunk_max())
-- [ ] Add `c3_gpu_bridge_verify_chunk` to `c3_gpu_bridge.cu`/`.hpp` mirroring
+- [x] Add `c3_gpu_bridge_verify_chunk` to `c3_gpu_bridge.cu`/`.hpp` mirroring
       `c3_gpu_bridge_prefill_chunk`
 
 ## Speculative round + wiring
 
-- [ ] `GpuEngine::step()`: per-request drafter (reset at prompt, commit per round); spec round
+- [~] `GpuEngine::step()`: per-request drafter (reset at prompt, commit per round); spec round
       per design (S0 snapshot via save_slot_states into per-slot scratch pairs allocated when
       enabled, verify chunk, lazy-pick walk with EOS stop, rollback restore + set_kv_pos +
       accepted-prefix re-feed on mismatch, full-accept tail pick); append emitted to
@@ -30,7 +30,7 @@
 - [ ] Guards: KV headroom < L+1 -> plain decode; accept-rate auto-disable (3 consecutive
       zero-accept rounds -> drafter off for the request); stderr per-request stats line
       (proposals/rounds/full-accepts/drafted/accepted/restores)
-- [ ] Change `C3StepFn` (serve/c3_serve_proto.hpp) to `std::vector<int>& next_ids`; `run_gen`
+- [~] Change `C3StepFn` (serve/c3_serve_proto.hpp) to `std::vector<int>& next_ids`; `run_gen`
       emits returned tokens in order with per-token EOS / max_new / stop checks; update the CPU
       engine's step and `c3_serve_proto_test.cpp` to the new contract (1-token vectors)
 
