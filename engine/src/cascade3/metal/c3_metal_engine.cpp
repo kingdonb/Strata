@@ -10,7 +10,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <atomic>
 #include <limits>
+#include <thread>
 
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -23,6 +25,14 @@ namespace {
 
 using MD = C3Mamba2Dims;
 using AD = C3AttnDims;
+
+// How many MoE blocks the chunked prefill's reader may run ahead of the GPU (688 MiB each
+// in the real pack): far enough to hide the SSD, near enough that the pages are still
+// resident when their block comes.
+constexpr int kReadAheadBlocks = 3;
+// One reader: measured on the real pack (Apple M2, 1024-token chunks), 1 reader gave 58.7
+// tok/s, 4 gave 49.8 and 8 gave 47.1 - the extra threads take CPU from the encoder.
+constexpr int kReadAheadThreads = 1;
 
 double now_seconds() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -453,6 +463,38 @@ bool C3MetalEngine::init(C3MetalContext& ctx, const C3MetalKernels& kernels, con
             return false;
         }
     }
+    if (opts.prefill_chunk > 0) {
+        const size_t C = static_cast<size_t>(opts.prefill_chunk);
+        const Want chunk_wants[] = {
+            {&c_h_, C * d * f},
+            {&c_xn_, C * d * f},
+            {&c_delta_, C * d * f},
+            {&c_ip_, C * static_cast<size_t>(MD::kInProjRows) * f},
+            {&c_y_, C * static_cast<size_t>(MD::kDInner) * f},
+            {&c_q_, C * static_cast<size_t>(AD::kQDim) * f},
+            {&c_kq_, C * static_cast<size_t>(AD::kKVDim) * f},
+            {&c_vq_, C * static_cast<size_t>(AD::kKVDim) * f},
+            {&c_heads_, C * static_cast<size_t>(AD::kQDim) * f},
+            {&c_scores_, C * static_cast<size_t>(cfg.n_experts) * f},
+            {&c_smid_, C * static_cast<size_t>(cfg.shared_expert_intermediate) * f},
+            {&c_sout_, C * d * f},
+            {&c_mid_, C * K * static_cast<size_t>(cfg.moe_intermediate) * f},
+            {&c_routed_, C * K * d * f},
+            {&c_w_, C * K * f},
+            {&c_ident_, C * 2 * sizeof(uint32_t)},
+            {&c_pairs_, C * K * 4 * sizeof(uint32_t)},
+        };
+        for (const Want& w : chunk_wants) {
+            *w.b = ctx.alloc(w.bytes);
+            if (!*w.b) {
+                err = "no Metal buffer for " + std::to_string(w.bytes) + " bytes (the chunked prefill's rows)";
+                return false;
+            }
+        }
+        for (size_t t = 0; t < C; ++t) c_ident_.as<uint32_t>()[2 * t] = c_ident_.as<uint32_t>()[2 * t + 1] = static_cast<uint32_t>(t);
+        c_ids_.assign(C * K, 0);
+        c_by_expert_.assign(static_cast<size_t>(cfg.n_experts), {});
+    }
     state_bytes_ = conv_state_.bytes + ssm_state_.bytes;
     kv_bytes_ = kv_.bytes;
     ids_.assign(K, 0);
@@ -495,6 +537,16 @@ C3MetalDispatch C3MetalEngine::gemv(const C3MetalMatrix& m, const C3MetalArg& x,
                                m.dtype == quant::kC3Q4DtypeBF16 ? kC3MetalDenseBF16 : kC3MetalDenseF32, squ_relu);
 }
 
+C3MetalDispatch C3MetalEngine::gemm(const C3MetalMatrix& m, const C3MetalArg& x, const C3MetalArg& y,
+                                    const C3MetalArg& idx, int n, int x_stride, int y_stride, bool squ_relu) const {
+    const C3MetalArg w(m.buf, m.off);
+    if (m.dtype == quant::kC3Q4DtypeQ4G32)
+        return c3_metal_q4g32_gemm(*k_, w, x, y, idx, n, m.rows, m.cols, x_stride, y_stride, squ_relu);
+    return c3_metal_dense_gemm(*k_, w, x, y, idx, n, m.rows, m.cols,
+                               m.dtype == quant::kC3Q4DtypeBF16 ? kC3MetalDenseBF16 : kC3MetalDenseF32, x_stride,
+                               y_stride, squ_relu);
+}
+
 bool C3MetalEngine::flush(std::vector<C3MetalDispatch>& seg, std::string& err) {
     if (seg.empty()) return true;
     double gpu = 0.0;
@@ -505,9 +557,10 @@ bool C3MetalEngine::flush(std::vector<C3MetalDispatch>& seg, std::string& err) {
     return ok;
 }
 
-void C3MetalEngine::embed_row(int token) {
+void C3MetalEngine::embed_row(int token) { embed_row(token, h_.as<float>()); }
+
+void C3MetalEngine::embed_row(int token, float* h) const {
     const int d = m_->cfg.hidden_size;
-    float* h = h_.as<float>();
     if (m_->embed_dtype == quant::kC3Q4DtypeBF16) {
         const uint8_t* p = m_->embed + static_cast<size_t>(token) * static_cast<size_t>(d) * 2;
         for (int i = 0; i < d; ++i) h[i] = le_bf16(p + static_cast<size_t>(i) * 2);
@@ -656,6 +709,236 @@ bool C3MetalEngine::decode_step(int slot, int token, bool need_logits, int* argm
     return true;
 }
 
+bool C3MetalEngine::prefill_chunk(int slot, const int* tokens, int n, std::string& err) {
+    err.clear();
+    const C3Config& cfg = m_->cfg;
+    if (slot < 0 || slot >= opts_.n_slots) {
+        err = "slot_out_of_range";
+        return false;
+    }
+    if (n < 1 || n > opts_.prefill_chunk) {
+        err = "chunk_out_of_range";
+        return false;
+    }
+    for (int t = 0; t < n; ++t)
+        if (tokens[t] < 0 || tokens[t] >= cfg.vocab_size) {
+            err = "token_out_of_range";
+            return false;
+        }
+    const int pos = kv_pos_[static_cast<size_t>(slot)];
+    if (pos + n > opts_.kv_capacity) {
+        err = "context_full";
+        return false;
+    }
+    const double t0 = now_seconds();
+    const int d = cfg.hidden_size;
+    const size_t f = sizeof(float);
+    const size_t dz = static_cast<size_t>(d);
+    const int K = cfg.n_expert_used;
+    const int I = cfg.moe_intermediate;
+    const int S = cfg.shared_expert_intermediate;
+    const int E = cfg.n_experts;
+    const size_t s = static_cast<size_t>(slot);
+    const size_t n_mamba = static_cast<size_t>(cfg.num_mamba);
+    const size_t page = C3MetalContext::page_size();
+    const float eps = cfg.norm_eps;
+    const size_t nz = static_cast<size_t>(n);
+
+    for (int t = 0; t < n; ++t) embed_row(tokens[t], c_h_.as<float>() + static_cast<size_t>(t) * dz);
+
+    // The read-ahead.  A large chunk routes to nearly every expert of every MoE block, and a
+    // pack's experts lie in block order: the chunk is one sequential pass over them.  A
+    // reader thread walks that pass a few blocks ahead of the GPU, so the SSD's time hides
+    // behind the compute (measured on the real pack, 1024-token chunks: about 13 s of a
+    // chunk's 39-44 s was the GPU waiting for cold pages).  It only touches pages - a byte
+    // per page after the hint - so it cannot change a result.
+    std::atomic<int> moe_reached{-1};
+    std::atomic<bool> reader_stop{false};
+    std::vector<std::thread> readers;
+    if (opts_.prefetch && n * K >= 2 * E) {
+        // kReadAheadThreads readers share the pass, expert e going to reader e % threads.
+        for (int r = 0; r < kReadAheadThreads; ++r) {
+            readers.emplace_back([&, r, this] {
+                for (size_t mi = 0; mi < m_->moe.size() && !reader_stop.load(); ++mi) {
+                    while (static_cast<int>(mi) > moe_reached.load() + kReadAheadBlocks && !reader_stop.load())
+                        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                    const std::vector<C3MetalExpert>& exs = m_->moe[mi].experts;
+                    for (size_t e = static_cast<size_t>(r); e < exs.size(); e += kReadAheadThreads) {
+                        const C3MetalExpert& ex = exs[e];
+                        if (reader_stop.load()) break;
+                        if (ex.host == nullptr) continue;
+                        madvise(ex.host, ex.host_bytes, MADV_WILLNEED);
+                        const volatile uint8_t* pg = static_cast<const uint8_t*>(ex.host);
+                        uint8_t sink = 0;
+                        for (size_t o = 0; o < ex.host_bytes; o += page) sink = static_cast<uint8_t>(sink ^ pg[o]);
+                        (void)sink;
+                    }
+                }
+            });
+        }
+    }
+    struct Join {
+        std::vector<std::thread>& ts;
+        std::atomic<bool>& stop;
+        ~Join() {
+            stop.store(true);
+            for (std::thread& t : ts)
+                if (t.joinable()) t.join();
+        }
+    } join{readers, reader_stop};
+
+    std::vector<C3MetalDispatch> seg;
+    seg.reserve(nz * 8 + 16);
+    bool pending = false;  // c_delta_ holds the previous block's output, not yet added to c_h_
+    bool prof_ok = true;
+    // Profiling: end the command buffer here and book its GPU time to `phase`.
+    auto mark = [&](C3MetalPerf::Phase phase) {
+        if (!opts_.profile || !prof_ok) return;
+        const double before = perf_.gpu_seconds;
+        prof_ok = flush(seg, err);
+        perf_.phase_seconds[phase] += perf_.gpu_seconds - before;
+    };
+    for (const BlockSpec& b : cfg.blocks) {
+        if (!prof_ok) return false;
+        const C3MetalArg norm_w(m_->block_norms, static_cast<size_t>(b.block_idx) * dz * f);
+        for (size_t t = 0; t < nz; ++t) {
+            const C3MetalArg h_t(c_h_, t * dz * f), xn_t(c_xn_, t * dz * f);
+            if (pending)
+                seg.push_back(c3_metal_rmsnorm_add(*k_, h_t, C3MetalArg(c_delta_, t * dz * f), norm_w, xn_t, d, eps));
+            else
+                seg.push_back(c3_metal_rmsnorm(*k_, h_t, norm_w, xn_t, d, eps));
+        }
+        mark(C3MetalPerf::kNorm);
+        if (b.kind == BlockKind::MAMBA2) {
+            const C3MetalMambaBlock& mb = m_->mamba[static_cast<size_t>(b.mamba_idx)];
+            const size_t layer = s * n_mamba + static_cast<size_t>(b.mamba_idx);
+            const C3MetalArg conv_st(conv_state_, layer * MD::kConvStatePerSlot * f);
+            const C3MetalArg ssm_st(ssm_state_, layer * MD::kSsmStatePerSlot * f);
+            seg.push_back(gemm(mb.in_proj, c_xn_, c_ip_, c_ident_, n, d, MD::kInProjRows, false));
+            mark(C3MetalPerf::kMambaProj);
+            // The recurrence, in token order (the encoder is serial): the one-token scratch
+            // (conv_out_, dt_, decay_) is reused, the states carry from token to token.
+            for (size_t t = 0; t < nz; ++t) {
+                const size_t ip_t = t * static_cast<size_t>(MD::kInProjRows) * f;
+                const C3MetalArg y_t(c_y_, t * static_cast<size_t>(MD::kDInner) * f);
+                seg.push_back(c3_metal_mamba2_conv1d_decode(
+                    *k_, mb.conv_w, mb.conv_b, conv_st, C3MetalArg(c_ip_, ip_t + static_cast<size_t>(MD::kDInner) * f),
+                    conv_out_, MD::kXBC));
+                seg.push_back(c3_metal_mamba2_dt_decay(
+                    *k_, C3MetalArg(c_ip_, ip_t + static_cast<size_t>(MD::kDInner + MD::kXBC) * f), mb.dt_bias, mb.a_log,
+                    dt_, decay_, MD::kDt));
+                seg.push_back(c3_metal_mamba2_ssm_decode(*k_, conv_out_, dt_, decay_, mb.d_skip, ssm_st, y_t, MD::kNHeads,
+                                                         MD::kHeadDim, MD::kNGroups));
+                seg.push_back(c3_metal_mamba2_gated_norm(*k_, C3MetalArg(c_ip_, ip_t), y_t, mb.norm_w, y_t, MD::kDInner,
+                                                         MD::kNormGroup, MD::kRmsEps));
+            }
+            mark(C3MetalPerf::kMambaToken);
+            seg.push_back(gemm(mb.out_proj, c_y_, c_delta_, c_ident_, n, MD::kDInner, d, false));
+            mark(C3MetalPerf::kMambaProj);
+        } else if (b.kind == BlockKind::ATTENTION) {
+            const C3MetalAttnBlock& ab = m_->attn[static_cast<size_t>(b.attn_idx)];
+            C3MetalKvPlanes pl;
+            pl.k_base = static_cast<uint32_t>(c3_attn_kv_plane_base(slot, b.attn_idx, 0, 0, cfg.num_attention, AD::kNKVHeads,
+                                                                    opts_.kv_capacity, AD::kHeadDim));
+            pl.v_base = static_cast<uint32_t>(c3_attn_kv_plane_base(slot, b.attn_idx, 1, 0, cfg.num_attention, AD::kNKVHeads,
+                                                                    opts_.kv_capacity, AD::kHeadDim));
+            pl.kv_stride = static_cast<uint32_t>(opts_.kv_capacity) * AD::kHeadDim;
+            pl.dtype = opts_.kv_dtype;
+            seg.push_back(gemm(ab.wq, c_xn_, c_q_, c_ident_, n, d, AD::kQDim, false));
+            seg.push_back(gemm(ab.wk, c_xn_, c_kq_, c_ident_, n, d, AD::kKVDim, false));
+            seg.push_back(gemm(ab.wv, c_xn_, c_vq_, c_ident_, n, d, AD::kKVDim, false));
+            mark(C3MetalPerf::kAttnProj);
+            // Every token's K/V lands at pos + t first; then all tokens attend at once, token t
+            // over its own causal prefix of pos + t + 1 tokens - the cache its decode step sees.
+            for (size_t t = 0; t < nz; ++t)
+                seg.push_back(c3_metal_attn_kv_append(*k_, C3MetalArg(c_kq_, t * static_cast<size_t>(AD::kKVDim) * f),
+                                                      C3MetalArg(c_vq_, t * static_cast<size_t>(AD::kKVDim) * f), kv_, pl,
+                                                      pos + static_cast<int>(t), AD::kNKVHeads));
+            seg.push_back(c3_metal_attn_decode_chunk(*k_, c_q_, kv_, c_heads_, pl, pos + 1, n, AD::kNHeads, AD::kQPerKV,
+                                                     c3_attn_softmax_scale()));
+            mark(C3MetalPerf::kAttnToken);
+            seg.push_back(gemm(ab.wo, c_heads_, c_delta_, c_ident_, n, AD::kQDim, d, false));
+            mark(C3MetalPerf::kAttnProj);
+        } else {
+            const C3MetalMoeBlock& eb = m_->moe[static_cast<size_t>(b.moe_idx)];
+            seg.push_back(gemm(eb.gate, c_xn_, c_scores_, c_ident_, n, d, E, false));
+            {
+                const double before = perf_.gpu_seconds;
+                if (!flush(seg, err)) return false;
+                perf_.phase_seconds[C3MetalPerf::kMoeGate] += perf_.gpu_seconds - before;
+            }
+            moe_reached.store(b.moe_idx);
+            // The host's turn for the whole chunk: every token's experts, then the tokens
+            // grouped by expert.  Row m = t * K + k of c_mid_ / c_routed_ is token t's k-th.
+            for (auto& v : c_by_expert_) v.clear();
+            for (size_t t = 0; t < nz; ++t) {
+                int* ids = c_ids_.data() + t * static_cast<size_t>(K);
+                if (c3_metal_route_from_dots(c_scores_.as<float>() + t * static_cast<size_t>(E), eb.bias.data(), E, K,
+                                             cfg.routed_scale, ids, c_w_.as<float>() + t * static_cast<size_t>(K)) != K) {
+                    err = "non_finite_router_scores";
+                    return false;
+                }
+                if (route_trace_) route_trace_(b.moe_idx, ids, K);
+                for (int k = 0; k < K; ++k)
+                    c_by_expert_[static_cast<size_t>(ids[k])].push_back(static_cast<uint32_t>(t * static_cast<size_t>(K)) +
+                                                                        static_cast<uint32_t>(k));
+            }
+            perf_.expert_uses += static_cast<uint64_t>(n) * static_cast<uint64_t>(K);
+            for (int e = 0; e < E; ++e) {
+                if (c_by_expert_[static_cast<size_t>(e)].empty()) continue;
+                const C3MetalExpert& ex = eb.experts[static_cast<size_t>(e)];
+                if (opts_.count_cold && ex.host != nullptr) {
+                    mincore_.assign(ex.host_bytes / page + 1, 0);
+                    if (mincore(ex.host, ex.host_bytes, mincore_.data()) == 0) {
+                        bool all = true;
+                        for (size_t i = 0; i < ex.host_bytes / page; ++i) all = all && (mincore_[i] & 1) != 0;
+                        if (!all) perf_.expert_cold += c_by_expert_[static_cast<size_t>(e)].size();
+                    }
+                }
+                if (opts_.prefetch && ex.host != nullptr) madvise(ex.host, ex.host_bytes, MADV_WILLNEED);
+            }
+            seg.push_back(gemm(eb.shared_up, c_xn_, c_smid_, c_ident_, n, d, S, true));
+            seg.push_back(gemm(eb.shared_down, c_smid_, c_sout_, c_ident_, n, S, d, false));
+            mark(C3MetalPerf::kMoeShared);
+            // Per expert: the up pairs (token row of xn, row m of mid), then the down pairs
+            // (m, m).  Both lists live in c_pairs_ until this segment has run.
+            uint32_t* pairs = c_pairs_.as<uint32_t>();
+            size_t at = 0;  // in pairs
+            for (int e = 0; e < E; ++e) {
+                const std::vector<uint32_t>& rows = c_by_expert_[static_cast<size_t>(e)];
+                if (rows.empty()) continue;
+                const C3MetalExpert& ex = eb.experts[static_cast<size_t>(e)];
+                const int cnt = static_cast<int>(rows.size());
+                const size_t up_at = at, down_at = at + rows.size();
+                for (size_t i = 0; i < rows.size(); ++i) {
+                    pairs[2 * (up_at + i)] = rows[i] / static_cast<uint32_t>(K);
+                    pairs[2 * (up_at + i) + 1] = rows[i];
+                    pairs[2 * (down_at + i)] = rows[i];
+                    pairs[2 * (down_at + i) + 1] = rows[i];
+                }
+                at += 2 * rows.size();
+                seg.push_back(gemm(ex.up, c_xn_, c_mid_, C3MetalArg(c_pairs_, up_at * 2 * sizeof(uint32_t)), cnt, d, I, true));
+                seg.push_back(gemm(ex.down, c_mid_, c_routed_, C3MetalArg(c_pairs_, down_at * 2 * sizeof(uint32_t)), cnt, I, d,
+                                   false));
+            }
+            mark(C3MetalPerf::kMoeExperts);
+            for (size_t t = 0; t < nz; ++t)
+                seg.push_back(c3_metal_moe_combine(*k_, C3MetalArg(c_routed_, t * static_cast<size_t>(K) * dz * f),
+                                                   C3MetalArg(c_w_, t * static_cast<size_t>(K) * f),
+                                                   C3MetalArg(c_sout_, t * dz * f), C3MetalArg(c_delta_, t * dz * f), d, K));
+            mark(C3MetalPerf::kMoeCombine);
+        }
+        pending = true;
+    }
+    // The last block's output is never added: no token of a prefill chunk needs its final
+    // residual (no logits), and the states and the KV planes are already advanced.
+    if (!flush(seg, err)) return false;
+    kv_pos_[s] = pos + n;
+    perf_.tokens += static_cast<uint64_t>(n);
+    perf_.wall_seconds += now_seconds() - t0;
+    return true;
+}
+
 // ---- the serve step ----
 
 C3MetalServe::C3MetalServe(C3MetalEngine& engine, const C3Config& cfg)
@@ -766,17 +1049,37 @@ bool C3MetalServe::step(const serve::C3GenRequest& req, const std::vector<int>& 
         prefill_progress_(done, n_prompt, ms, ms > 0.0 ? static_cast<double>(computed) * 1000.0 / ms : 0.0);
     };
     size_t fired = start;
-    for (size_t i = start; i < n_prompt; ++i) {
+    // All but the prompt's last token go through the chunked prefill (no logits); the last
+    // one is a decode step, which runs the final norm, the lm_head and the argmax.  A chunk
+    // ends on the checkpoint grid, so a later prompt that shares only this one's beginning
+    // (the same system preamble, another question) still finds a checkpoint to start from.
+    const size_t cap = static_cast<size_t>(engine_.prefill_chunk_capacity());
+    size_t i = start;
+    std::vector<int> upto;
+    while (i + 1 < n_prompt && cap > 0) {
         if (prefill_stop_ && prefill_stop_()) {
             err = serve::kC3StoppedErr;
             return false;
         }
-        // Only the prompt's last token needs the final norm, the lm_head and the argmax.
-        if (!run_token_(req.prompt[i], i + 1 == n_prompt, err)) return false;
-        if ((i + 1) % serve::kC3PrefillChunk == 0) {
-            fire(i + 1);
-            fired = i + 1;
+        size_t n = std::min(cap, n_prompt - 1 - i);
+        const size_t to_grid = kC3MetalCheckpointGrid - i % kC3MetalCheckpointGrid;
+        n = std::min(n, to_grid);
+        if (!engine_.prefill_chunk(cur_slot_, req.prompt.data() + i, static_cast<int>(n), err)) return false;
+        i += n;
+        if (i % kC3MetalCheckpointGrid == 0 && i + kC3MetalCheckpointGrid * (kC3PrefixRingCapacity - 1) >= n_prompt) {
+            // Only the grid points the ring can still hold when the prompt ends are saved.
+            upto.assign(req.prompt.begin(), req.prompt.begin() + static_cast<std::ptrdiff_t>(i));
+            save_checkpoint_(upto);
         }
+        fire(i);
+        fired = i;
+    }
+    for (; i < n_prompt; ++i) {
+        if (prefill_stop_ && prefill_stop_()) {
+            err = serve::kC3StoppedErr;
+            return false;
+        }
+        if (!run_token_(req.prompt[i], i + 1 == n_prompt, err)) return false;
     }
     if (fired != n_prompt) fire(n_prompt);
     save_checkpoint_(req.prompt);
