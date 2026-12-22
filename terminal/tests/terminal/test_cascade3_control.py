@@ -227,6 +227,54 @@ class TestCascade3LaunchWiring(unittest.TestCase):
         self.assertFalse(any("rope" in n.line() for n in notices))       # NoPE + the Mamba-2 recurrence: no rope scaling involved
         self.assertEqual(S.check_context(S.LaunchSettings(family="cascade-3", context=131072)), [])
 
+    def test_install_cascade3_writes_dtype_and_env(self):
+        import setup as st
+        import types as _types
+        with tempfile.TemporaryDirectory() as td:
+            data, install = Path(td) / "data", Path(td) / "install"
+            folder = data / "models" / "cascade-3"
+            folder.mkdir(parents=True)
+            (folder / F.PACK_FILE).write_bytes(b"pack")                        # the person already has the pack: nothing downloads
+            (folder / "serve_tokenizer").mkdir()
+            (folder / "serve_tokenizer" / "vocab.json").write_text("{}")      # the tokenizer is converted: nothing imports it
+            st.SHAPE_ENGINE.clear()
+            base = {"download": lambda *x, **k: None, "engine_step": lambda *x, **k: None,
+                    "data_folder_for": lambda a_: (data, None), "home": lambda: install,
+                    "free_gb": lambda p: 500.0}
+            args = _types.SimpleNamespace(context=524288, kv_dtype=None, kv=None, host=None, api_key=None,
+                                          browser=None, model_path=None)
+            def run(context, kv_dtype=None, kv=None, ram=64.0, **env):
+                with mock.patch.dict(os.environ, {k: v for k, v in env.items()}), \
+                     mock.patch.object(st, "home", return_value=install), \
+                     mock.patch.object(st, "download", lambda *x, **k: None), \
+                     mock.patch.object(st, "engine_step", lambda *x, **k: None), \
+                     mock.patch.object(st, "data_folder_for", lambda a_: (data, None)):
+                    args = _types.SimpleNamespace(context=context, kv_dtype=kv_dtype, kv=kv, host=None,
+                                                  api_key=None, browser=None, model_path=None)
+                    self.assertEqual(st.install_cascade3(args, F.FAMILY, None, False, False, None, [], None, ram, None), 0)
+                    return json.loads((install / f"strata-{F.TAG}{F.DEFAULT_BUILD.lower()}.json").read_text(encoding="utf-8"))
+            cfg = run(524288)                                                  # 512K, no format said: the auto q8 + the ladder switch
+            self.assertEqual(cfg["args"][cfg["args"].index("--ctx") + 1], "524288")   # not clamped to 128K
+            self.assertEqual(cfg["args"][cfg["args"].index("--kv-dtype") + 1], "q8")
+            self.assertEqual(cfg["args"][cfg["args"].index("--elastic-kv") + 1], "on")
+            self.assertEqual(cfg["kv_dtype"], "q8")
+            self.assertEqual(cfg["env"], {"STRATA_C3_HOST_SNAP_MB": "4096"})   # 64 GB of RAM: the 512K snapshots fit
+            cfg = run(131072, kv_dtype="q8")                                   # an explicit q8 at the trained context
+            self.assertEqual(cfg["args"][cfg["args"].index("--kv-dtype") + 1], "q8")
+            self.assertNotIn("--elastic-kv", cfg["args"])                      # the engine's auto ladder is on from 65536 anyway
+            cfg = run(262144, kv_dtype="bf16")                                 # an explicit bf16 wins over the auto rule
+            self.assertEqual(cfg["kv_dtype"], "bf16")
+            self.assertEqual(cfg["args"][cfg["args"].index("--kv-dtype") + 1], "bf16")   # said: written, so the engine does not guess
+            self.assertNotIn("--elastic-kv", cfg["args"])
+            cfg = run(131072)                                                  # 128K, nothing said: byte-for-byte the shipped flag set
+            self.assertNotIn("--kv-dtype", cfg["args"])
+            self.assertNotIn("--elastic-kv", cfg["args"])
+            self.assertEqual(cfg["kv_dtype"], "bf16")
+            cfg = run(524288, ram=16.0)                                        # a small host: no env line, the engine default stands
+            self.assertNotIn("env", cfg)
+            cfg = run(524288, **{"STRATA_C3_HOST_SNAP_MB": "8192"})            # the person's own budget wins (the lanecell rule): setup backs off, the environment flows through
+            self.assertNotIn("env", cfg)
+
 
 if __name__ == "__main__":
     unittest.main()
