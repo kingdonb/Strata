@@ -46,14 +46,14 @@
 
 ## Validation
 
-- [ ] Standalone build + ctest green:
+- [x] Standalone build + ctest green:
       `.venv/bin/cmake -S engine/src/cascade3 -B .scratch/build-c3 -G Ninja &&
       .venv/bin/cmake --build .scratch/build-c3 -j && .venv/bin/ctest --test-dir
       .scratch/build-c3 --output-on-failure` (wraps in `timeout 120`)
-- [ ] `python3 tools/check_no_ggml.py --sources` -> 0 problems
-- [ ] Docker CUDA compile clean with `-Wall -Wextra` for sm_89 and sm_120
+- [x] `python3 tools/check_no_ggml.py --sources` -> 0 problems
+- [x] Docker CUDA compile clean with `-Wall -Wextra` for sm_89 and sm_120
       (`nvidia/cuda:13.0.2-devel-ubuntu24.04`, `-DCMAKE_CUDA_ARCHITECTURES=89|120`)
-- [ ] Live RTX 4000 SFF Ada check (one shot, no docker --gpus; binary + libs via
+- [~] Live RTX 4000 SFF Ada check (one shot, no docker --gpus; binary + libs via
       `.scratch/cudalibs/` LD_LIBRARY_PATH): obtain the 19.51 GiB pack
       (kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata) under `.scratch/` if absent;
       `--suffix-parity 256` PASS with 0 mismatches; record accept rate + tok/s (spec vs eager,
