@@ -2,7 +2,7 @@
 
 ## Engine: scalars, env, kernels
 
-- [ ] `gpu/c3_gpu_engine.hpp`: add `C3StepScalars { int tok_id; int pos; int cache_pos; }`,
+- [~] `gpu/c3_gpu_engine.hpp`: add `C3StepScalars { int tok_id; int pos; int cache_pos; }`,
       `c3_graphs_env_parse()` (contract: unset/''/garbage → on, `0/off/false/no` → off,
       `1/on` → on), `uint64_t graph_launches` in `C3GpuPerfStats`, and the private graph
       members (`C3GraphSet graphs_[]`, `tail_exec_[4]`, `d_step_scalars_`/`h_step_stage_`,
