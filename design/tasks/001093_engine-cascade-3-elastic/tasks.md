@@ -2,15 +2,15 @@
 
 ## Core quant + plan (CPU-only, no GPU needed)
 
-- [ ] Add `quant/c3_kv_quant.hpp`: `C3KvDtype` enum (BF16/Q8/FP8), `c3_kv_bytes_per_token()`
+- [x] Add `quant/c3_kv_quant.hpp`: `C3KvDtype` enum (BF16/Q8/FP8), `c3_kv_bytes_per_token()`
       (6144 / 3120 / 3120), quantized plane base helpers (data + scale, reusing the
       `c3_attn_kv_plane_base` formula shape), Q8 row encode/decode (symmetric int8, per-row
       fp16 scale, RNE, ±127), FP8 E4M3FN encode/decode bit math (per-row scale, saturating,
       host+device inline).
-- [ ] Add `quant/c3_kv_quant_test.cpp` + CMake registration: round-trip error bounds (q8 ≤
+- [x] Add `quant/c3_kv_quant_test.cpp` + CMake registration: round-trip error bounds (q8 ≤
       1/127 of row max; fp8 envelope), exact E4M3 bit patterns on a value sweep (zero, subnormals,
       ±448, NaN bits), byte geometry pinned (3,120 B/token, 130 B/plane-token).
-- [ ] Extend `plan/c3_memory_plan.hpp`: `C3PlanInput.kv_bytes_per_token` (default 6144) and
+- [~] Extend `plan/c3_memory_plan.hpp`: `C3PlanInput.kv_bytes_per_token` (default 6144) and
       `kv_initial_tier` (0 = static); tier ladder helpers (`initial tier 16384`, next tier =
       `min(2×tier, ceiling)`); extend `c3_memory_plan_test.cpp` with tier math, elastic plan
       numbers and the new PLAN-line shapes.
