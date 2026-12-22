@@ -248,6 +248,7 @@ struct Args {
     bool cpu_fallback = false;  // a failed cuda start serves on the CPU references instead of exiting
     long long prefill_parity = 0;       // > 0: the --prefill-parity mode's prompt token count
     std::string parity_tokens_file;     // the parity prompt's ids (default: a deterministic LCG)
+    bool parity_detail = false;         // --parity-detail: the parity rows' per-layer breakdown
 };
 
 void usage() {
@@ -303,6 +304,9 @@ void usage() {
         "                       exit 0 on PASS, 1 on FAIL\n"
         "  --parity-tokens-file FILE  the parity prompt's token ids, whitespace-separated\n"
         "                       (default: a deterministic pseudo-random spread over the vocab)\n"
+        "  --parity-detail      the parity run's per-layer detail: every Mamba-2 layer's conv\n"
+        "                       and ssm cos/max_abs, and the top diverging conv elements\n"
+        "                       (default off; a --prefill-parity knob)\n"
         "\n"
         "exit: 0 ran as asked, 2 an operational error.\n");
 }
@@ -382,6 +386,8 @@ Args parse_args(int argc, char** argv) {
             if (a.prefill_parity < 2) die("--prefill-parity needs at least 2 prompt tokens");
         } else if (name == "--parity-tokens-file") {
             a.parity_tokens_file = value(name);
+        } else if (name == "--parity-detail") {
+            a.parity_detail = true;
         } else {
             die("unknown argument '" + arg + "' (try --help)");
         }
@@ -393,6 +399,8 @@ Args parse_args(int argc, char** argv) {
         die("--prefill-parity is its own mode; drop --serve/--plan-only");
     if (a.prefill_parity > 0 && a.model_dir.empty() && a.pack_path.empty())
         die("--prefill-parity needs a weight source: --model-dir or --pack");
+    if (a.parity_detail && a.prefill_parity <= 0)
+        die("--parity-detail belongs to --prefill-parity");
     if (!a.pack_path.empty() && !a.model_dir.empty())
         die("--pack and --model-dir are two weight sources; pass exactly one");
     return a;
@@ -2580,9 +2588,12 @@ public:
     // the post-prefill first argmax token, the last token's pre-final-norm hidden state,
     // the slot's whole Mamba-2 conv and SSM state, and an 8-token greedy continuation off
     // each path's end state.  Prints one row per comparison (max_abs / mean_abs / cos) and
-    // a PASS/FAIL verdict; `pass` carries the verdict.  Returns false only on an engine
-    // error (err says which) - a parity miss is the tool's output, not an error.
-    bool prefill_parity(int n_tokens, const std::string& tokens_file, bool& pass, std::string& err) {
+    // a PASS/FAIL verdict; `pass` carries the verdict.  With detail the conv and ssm pools
+    // also print per-layer rows and the conv row's top diverging elements (the --parity-detail
+    // knob).  Returns false only on an engine error (err says which) - a parity miss is the
+    // tool's output, not an error.
+    bool prefill_parity(int n_tokens, const std::string& tokens_file, bool& pass, std::string& err,
+                        bool detail = false) {
         using D = C3Mamba2Dims;
         pass = false;
         if (!loaded_) {
@@ -2621,24 +2632,38 @@ public:
         const int n_chunks = static_cast<int>((prompt.size() + static_cast<size_t>(chunk) - 1) /
                                               static_cast<size_t>(chunk));
 
-        // One comparison row's math over two same-length host buffers.
-        auto row = [](const char* label, const std::vector<float>& a, const std::vector<float>& b,
-                      double* cos_out) {
-            double max_abs = 0.0, sum_abs = 0.0, dot = 0.0, na = 0.0, nb = 0.0;
-            for (size_t i = 0; i < a.size(); ++i) {
+        // One comparison's numbers over two same-length float ranges: the pool row and the
+        // detail mode's per-layer rows both build on this.
+        struct RowStat {
+            double max_abs = 0.0, mean_abs = 0.0, cos = 1.0;
+            size_t argmax = 0;
+        };
+        auto measure = [](const float* a, const float* b, size_t n) {
+            RowStat s;
+            double sum_abs = 0.0, dot = 0.0, na = 0.0, nb = 0.0;
+            for (size_t i = 0; i < n; ++i) {
                 const double d = static_cast<double>(a[i]) - static_cast<double>(b[i]);
                 const double ad = d < 0 ? -d : d;
-                if (ad > max_abs) max_abs = ad;
+                if (ad > s.max_abs) {
+                    s.max_abs = ad;
+                    s.argmax = i;
+                }
                 sum_abs += ad;
                 dot += static_cast<double>(a[i]) * static_cast<double>(b[i]);
                 na += static_cast<double>(a[i]) * static_cast<double>(a[i]);
                 nb += static_cast<double>(b[i]) * static_cast<double>(b[i]);
             }
-            const double cs =
-                (na > 0.0 && nb > 0.0) ? dot / (std::sqrt(na) * std::sqrt(nb)) : 1.0;
+            s.mean_abs = sum_abs / static_cast<double>(n);
+            s.cos = (na > 0.0 && nb > 0.0) ? dot / (std::sqrt(na) * std::sqrt(nb)) : 1.0;
+            return s;
+        };
+        // One comparison row's math over two same-length host buffers.
+        auto row = [&](const char* label, const std::vector<float>& a, const std::vector<float>& b,
+                       double* cos_out) {
+            const RowStat s = measure(a.data(), b.data(), a.size());
             std::printf("[c3] parity: %-14s max_abs %.4g  mean_abs %.4g  cos %.9f\n", label,
-                        max_abs, sum_abs / static_cast<double>(a.size()), cs);
-            if (cos_out) *cos_out = cs;
+                        s.max_abs, s.mean_abs, s.cos);
+            if (cos_out) *cos_out = s.cos;
         };
 
         // The snapshot buffers (the conv pool is ~1.7 MiB a slot, the SSM pool ~48 MiB).
@@ -2724,6 +2749,68 @@ public:
         row("hidden", hid_a, hid_b, &cos_h);
         row("mamba conv", conv_a, conv_b, &cos_conv);
         row("mamba ssm", ssm_a, ssm_b, &cos_s);
+
+        // The detail mode's per-layer rows (--parity-detail): the pool cos mixes every
+        // layer's scale, so a failing gate is diagnosed here - one layer's drift standing
+        // out is a bug-shaped signature, a flat spread of small deltas across the layers is
+        // the GEMM-vs-GEMV accumulation tolerance.  The conv state element (channel, w)
+        // holds the x_new value the state keeps for the prompt's token n - 3 + w (the
+        // leading words come from the reset zeros when the prompt is shorter than 3).
+        if (detail) {
+            const size_t conv_layer = static_cast<size_t>(D::kConvStatePerSlot);
+            const size_t ssm_layer = static_cast<size_t>(D::kSsmStatePerSlot);
+            struct Offender {
+                double d;
+                int layer, channel, w;
+            };
+            Offender top[8]{};
+            int n_top = 0;
+            auto note_offender = [&](double d, int layer, int channel, int w) {
+                if (n_top == 8 && d <= top[7].d) return;
+                int pos = n_top < 8 ? n_top : 7;
+                while (pos > 0 && top[pos - 1].d < d) {
+                    top[pos] = top[pos - 1];
+                    --pos;
+                }
+                top[pos] = {d, layer, channel, w};
+                if (n_top < 8) ++n_top;
+            };
+            for (int m = 0; m < cfg_.num_mamba; ++m) {
+                const float* ca = conv_a.data() + static_cast<size_t>(m) * conv_layer;
+                const float* cb = conv_b.data() + static_cast<size_t>(m) * conv_layer;
+                const RowStat cs = measure(ca, cb, conv_layer);
+                std::printf("[c3] parity:   conv l%2d  cos %.9f  max_abs %.4g\n", m, cs.cos,
+                            cs.max_abs);
+                const float* sa = ssm_a.data() + static_cast<size_t>(m) * ssm_layer;
+                const float* sb = ssm_b.data() + static_cast<size_t>(m) * ssm_layer;
+                const RowStat ss = measure(sa, sb, ssm_layer);
+                std::printf("[c3] parity:   ssm  l%2d  cos %.9f  max_abs %.4g\n", m, ss.cos,
+                            ss.max_abs);
+                for (size_t i = 0; i < conv_layer; ++i) {
+                    const double d = static_cast<double>(ca[i]) - static_cast<double>(cb[i]);
+                    note_offender(d < 0 ? -d : d, m, static_cast<int>(i / (D::kDConv - 1)),
+                                  static_cast<int>(i % (D::kDConv - 1)));
+                }
+            }
+            std::printf("[c3] parity:   conv top-8 (ch's region: x, B or C; tok 'reset' = the\n"
+                        "[c3] parity:   window's zero words from the slot reset):\n");
+            for (int k = 0; k < n_top; ++k) {
+                const int tok = n_tokens - 3 + top[k].w;
+                char tok_buf[16];
+                if (tok >= 0) std::snprintf(tok_buf, sizeof tok_buf, "%d", tok);
+                else std::snprintf(tok_buf, sizeof tok_buf, "reset");
+                const size_t off = static_cast<size_t>(top[k].layer) * conv_layer +
+                                   static_cast<size_t>(top[k].channel) * (D::kDConv - 1) +
+                                   static_cast<size_t>(top[k].w);
+                const char* region = top[k].channel < D::kDInner
+                                         ? "x"
+                                         : (top[k].channel < D::kDInner + D::kBC ? "B" : "C");
+                std::printf("[c3] parity:     l%2d ch%5d(%s) w%d tok%-5s seq %.9g  chunk %.9g\n",
+                            top[k].layer, top[k].channel, region, top[k].w, tok_buf,
+                            conv_a.data()[off], conv_b.data()[off]);
+            }
+        }
+
         const bool cont_match = cont_a == cont_b;
         std::printf("[c3] parity: continuation  8 tokens %s\n", cont_match ? "MATCH" : "DIFFER");
         if (!cont_match) {
@@ -4012,7 +4099,8 @@ int run_parity_gpu(const Args& a, const C3Config& cfg) {
         log_line(buf);
     }
     bool pass = false;
-    if (!engine.prefill_parity(static_cast<int>(a.prefill_parity), a.parity_tokens_file, pass, err))
+    if (!engine.prefill_parity(static_cast<int>(a.prefill_parity), a.parity_tokens_file, pass, err,
+                               a.parity_detail))
         die("the parity run: " + err);
     return pass ? 0 : 1;
 }
