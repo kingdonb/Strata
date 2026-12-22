@@ -316,6 +316,80 @@ void test_ring_logic() {
           "the equal-length prompt still cannot hit its own checkpoint");
 }
 
+// --- 1c. the interior grid checkpoint's ring entry (the serve prefill's grid save) ---
+
+void test_ring_interior_entries() {
+    std::printf("c3_prefix_cache_test: the interior grid checkpoint's ring entry\n");
+    size_t reuse = 999;
+    size_t entry = kC3PrefixRingNoTag;
+    size_t evicted = kC3PrefixRingNoTag;
+
+    // A first prompt's prefill: the grid checkpoint (interior), then the turn's end save.
+    C3PrefixRing ring;
+    const std::vector<int> grid_tokens = {1, 2, 3, 4};        // prompt[0, g), g the grid point
+    const std::vector<int> full_tokens = {1, 2, 3, 4, 5, 6};  // the same prompt's end
+    evicted = 99;
+    check(c3_ring_save_interior(ring, grid_tokens, 4, 7, &evicted) == 0 &&
+              evicted == kC3PrefixRingNoTag,
+          "the first interior save inserts and evicts nothing");
+    check(ring.entries.size() == 1 && ring.entries[0].interior &&
+              ring.entries[0].ck.tokens == grid_tokens && ring.entries[0].ck.kv_pos == 4 &&
+              ring.entries[0].tag == 7,
+          "the interior entry carries the grid boundary");
+    (void)c3_ring_save(ring, full_tokens, 6, 8, nullptr);
+    check(ring.entries.size() == 2 && !ring.entries[1].interior && ring.entries[1].tag == 8,
+          "the turn's end save lands beside the interior entry as a plain entry");
+
+    // The next prefill's interior save replaces the interior entry in place - same pair - and
+    // the turn checkpoint keeps its entry and its pair.
+    evicted = 99;
+    check(c3_ring_save_interior(ring, {1, 2, 3}, 3, 7, &evicted) == 0 &&
+              evicted == kC3PrefixRingNoTag,
+          "the next interior save replaces the interior entry and evicts nothing");
+    check(ring.entries.size() == 2 && ring.entries[0].interior &&
+              ring.entries[0].ck.tokens == std::vector<int>({1, 2, 3}) &&
+              ring.entries[0].tag == 7 && ring.entries[1].ck.tokens == full_tokens &&
+              ring.entries[1].tag == 8,
+          "the interior entry is replaced in place; the turn entry is untouched");
+
+    // The hit test: the interior entry is a first-class citizen.
+    check(c3_ring_hit(ring, {1, 2, 3, 4}, reuse, &entry) && reuse == 3 && entry == 0,
+          "a prompt the turn entry equals in length still hits the interior boundary");
+    check(c3_ring_hit(ring, full_tokens, reuse, &entry) && reuse == 3 && entry == 0,
+          "the identical prompt (a retry) hits the interior boundary - the equal-length turn "
+          "entry is skipped by the strict-extension rule");
+    check(c3_ring_hit(ring, {1, 2, 3, 9, 9}, reuse, &entry) && reuse == 3 && entry == 0,
+          "a prompt diverging after the grid point hits the interior entry");
+    check(!c3_ring_hit(ring, {1, 2, 9, 4, 5}, reuse, &entry),
+          "a prompt diverging before the grid point is a miss");
+
+    // The prune keeps or drops the interior entry by the same rule it applies to any entry.
+    std::vector<size_t> pruned;
+    check(c3_ring_prune(ring, {1, 2, 3, 9, 9}, &pruned) == 1 && pruned[0] == 8 &&
+              ring.entries.size() == 1 && ring.entries[0].interior,
+          "the prune keeps the interior entry and drops the turn entry it no longer prefixes");
+
+    // A full ring with no interior entry: the interior save is skipped, never evicts a turn
+    // checkpoint (the engines log the skip and go on).
+    C3PrefixRing full;
+    for (size_t t = 0; t < kC3PrefixRingCapacity; ++t) {
+        std::vector<int> tokens(static_cast<size_t>(t) + 1, static_cast<int>(t) + 10);
+        (void)c3_ring_save(full, tokens, static_cast<int>(t) + 1, t, nullptr);
+    }
+    check(full.entries.size() == kC3PrefixRingCapacity, "the ring is at capacity");
+    evicted = 99;
+    check(c3_ring_save_interior(full, {42, 42}, 2, 9, &evicted) == kC3PrefixRingNoTag &&
+              evicted == kC3PrefixRingNoTag && full.entries.size() == kC3PrefixRingCapacity,
+          "an interior save into a full ring is skipped without evicting anything");
+
+    // The failed interior save's salvage: the interior entry drops with its pair reported.
+    (void)c3_ring_save_interior(ring, {5, 5}, 2, 3, nullptr);
+    evicted = kC3PrefixRingNoTag;
+    check(c3_ring_drop_interior(ring, &evicted) && ring.entries.empty() && evicted == 3,
+          "the interior entry drops with its pair reported");
+    check(!c3_ring_drop_interior(ring, nullptr), "no interior entry, nothing drops");
+}
+
 // --- 2. the Mamba-2 snapshot/restore equivalence ---
 
 void test_mamba2_restore_equivalence() {
@@ -464,6 +538,7 @@ void test_attention_boundary_equivalence() {
 int main() {
     test_decision_logic();
     test_ring_logic();
+    test_ring_interior_entries();
     test_mamba2_restore_equivalence();
     test_attention_boundary_equivalence();
     std::printf("c3_prefix_cache_test: %d checks, %d failures\n", checks, failures);
