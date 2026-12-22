@@ -86,6 +86,12 @@ results noted to `.scratch/path-parity-notes.md` as each step lands.
       `[Engine] Cascade-3: --path-parity, measure prefill-vs-decode top-1 divergence`; body:
       the table, the run list (command + machine + count per check: ctest, cleanroom, Docker
       compiles, the 8 GPU runs) and the Not-run list (RTX 5060 Ti, sm_120 hardware, Metal
-      build, full `tools/check`). Slice 1 proposed (awaiting approval; branch merged with
-      `main` at `810d8cb23`); slice 2 (chat prompts, 111 lines) proposed on
-      `feature/001112-cascade-3-chat-prompts`, push pending branch approval.
+      build, full `tools/check`). **Slice 1 MERGED as PR #169** (Mac build + ctest 20/20 on
+      the reviewer's side). Slice 2 (chat prompts, 115+/18-) rebased onto current `main`
+      (`160e88f52`, the #169 merge) as one commit `13525ade6`, mergeable; its branch push is
+      hook-gated on the proposal's approval record — proposal
+      prp_01mafx96254te4gj0mhgapzk54 re-submitted, push on approval, reviewer opens the PR.
+- [ ] After slice 2's PR merges: confirm nothing else pends on this ticket. NO fix work — the
+      reviewer assigned the prefill non-repeatability cause hunt to ticket
+      spt_01mafze2kbnwhf5fkd4skdp75s; the epsilon guard is that ticket's to consider, not
+      this one's.
