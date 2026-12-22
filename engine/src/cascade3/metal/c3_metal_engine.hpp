@@ -7,7 +7,7 @@
 // A Cascade-3 pack is about 19.5 GiB (15.4 GiB of routed experts as Q4G32, about 4.1 GiB of
 // trunk); a 24 GB Mac cannot hold that beside its own work.  It does not have to: a token
 // reads the whole trunk but only 6 of each MoE block's 128 routed experts.  So nothing is
-// copied.  The pack is mmap'd read-only and every tensor the GPU reads is a no-copy
+// copied.  The pack is mmap'd read-only (shared - see open()) and every tensor the GPU reads is a no-copy
 // MTLBuffer over its pages (Apple Silicon's unified memory: the page cache IS the GPU's
 // memory).  macOS's page cache is then the expert cache - a warm expert is resident, a cold
 // one is read from the SSD when first used, and under memory pressure the system drops the
@@ -219,6 +219,10 @@ public:
     // makes every step compute the final norm.
     void set_capture(std::function<void(int, const float*)> capture) { capture_ = std::move(capture); }
 
+    // Debug: called at every routing turn with (MoE block index, the routed expert ids, their
+    // count) - a routing trace for cache studies.  Costs nothing when unset.
+    void set_route_trace(std::function<void(int, const int*, int)> trace) { route_trace_ = std::move(trace); }
+
     const C3MetalPerf& perf() const { return perf_; }
     void reset_perf() { perf_ = C3MetalPerf(); }
     uint64_t state_bytes() const { return state_bytes_; }
@@ -235,6 +239,7 @@ private:
     C3MetalEngineOptions opts_;
     std::vector<int> kv_pos_;
     std::function<void(int, const float*)> capture_;
+    std::function<void(int, const int*, int)> route_trace_;
     C3MetalPerf perf_;
     uint64_t state_bytes_ = 0;
     uint64_t kv_bytes_ = 0;
