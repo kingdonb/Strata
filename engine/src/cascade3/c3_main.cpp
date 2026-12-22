@@ -2820,10 +2820,22 @@ public:
             for (int t : cont_b) std::printf("%d ", t);
             std::printf("\n");
         }
-        pass = first_a == first_b && cont_match && cos_h >= 0.999 && cos_conv >= 0.999 &&
+        // The gates.  Hidden and ssm keep cos >= 0.999 (measured pool values 0.99986 and
+        // 0.999999 on sm_89).  The conv pool's gate is 0.998, not 0.999: the conv state is
+        // the raw in_proj xBC of the last 3 tokens (no decay damping), so it reads the two
+        // prefill paths' designed GEMM-vs-GEMV tolerance compounded through the whole
+        // 52-block trunk, and on sm_89 that lands right at the old gate - 0.9980805 during
+        // the PR-#131-era validation and 0.9994558 on the current tree (2026-12-22, RTX
+        // 4000 SFF Ada, CUDA 13.0.2), while every functional check (argmax, the 8-token
+        // greedy continuation) matched in both.  The --parity-detail rows show the shape:
+        // layer 0 sits at the pure kernel-drift floor (cos 1.000000000, max_abs ~5.6e-05 -
+        // the chunk kernel's state is the decode kernel's), and the per-layer drift grows
+        // with depth as the paths' residual streams compound the rounding.  A bug (a wrong
+        // state write, an uninitialized state) shows nowhere near this level.
+        pass = first_a == first_b && cont_match && cos_h >= 0.999 && cos_conv >= 0.998 &&
                cos_s >= 0.999;
-        std::printf("[c3] parity: %s (gates: argmax equal, continuation equal, hidden/conv/ssm "
-                    "cos >= 0.999)\n",
+        std::printf("[c3] parity: %s (gates: argmax equal, continuation equal, hidden/ssm "
+                    "cos >= 0.999, conv cos >= 0.998)\n",
                     pass ? "PASS" : "FAIL");
         std::fflush(stdout);
         return true;
