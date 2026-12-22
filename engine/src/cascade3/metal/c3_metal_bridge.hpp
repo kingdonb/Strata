@@ -144,6 +144,7 @@ struct C3MetalKernels {
     C3MetalKernel rmsnorm;
     C3MetalKernel rmsnorm_add;
     C3MetalKernel q4g32_gemv;
+    C3MetalKernel dense_gemv;
     C3MetalKernel mamba2_conv1d_decode;
     C3MetalKernel mamba2_dt_decay;
     C3MetalKernel mamba2_ssm_decode;
@@ -173,6 +174,12 @@ struct C3MetalGemvParams {
     uint32_t groups;
     uint32_t flags;
     uint32_t pad;
+};
+struct C3MetalDenseParams {
+    uint32_t rows;
+    uint32_t cols;
+    uint32_t dtype;
+    uint32_t flags;
 };
 struct C3MetalCountParams {
     uint32_t n;
@@ -226,6 +233,8 @@ static_assert(sizeof(C3MetalKvAppendParams) == 32 && sizeof(C3MetalCombineParams
 static_assert(sizeof(C3MetalArgmaxParams) == 16);
 
 inline constexpr uint32_t kC3MetalGemvSquRelu = 1u;  // C3MetalGemvParams::flags bit 0
+inline constexpr uint32_t kC3MetalDenseF32 = 0u;     // C3MetalDenseParams::dtype
+inline constexpr uint32_t kC3MetalDenseBF16 = 1u;
 inline constexpr uint32_t kC3MetalKvF32 = 0u;        // C3KVDType::F32
 inline constexpr uint32_t kC3MetalKvBF16 = 1u;       // C3KVDType::BF16
 inline constexpr int kC3MetalArgmaxChunk = 1024;     // logits per stage-1 threadgroup
@@ -270,6 +279,19 @@ inline C3MetalDispatch c3_metal_q4g32_gemv(const C3MetalKernels& k, C3MetalArg p
     const C3MetalGemvParams p{static_cast<uint32_t>(rows), static_cast<uint32_t>(cols / 32),
                               squ_relu ? kC3MetalGemvSquRelu : 0u, 0};
     d.arg(packed).arg(x).arg(y).arg(C3MetalArg::V(p));
+    d.grid[0] = static_cast<uint32_t>(rows);
+    return d;
+}
+
+// y[rows] = W x, W a dense row-major FP32 or BF16 matrix (cols a multiple of 4; the matrix's
+// first byte 4-byte aligned in its buffer), x[cols].  rows * cols must fit in 32 bits.
+inline C3MetalDispatch c3_metal_dense_gemv(const C3MetalKernels& k, C3MetalArg w, C3MetalArg x, C3MetalArg y,
+                                           int rows, int cols, uint32_t dtype, bool squ_relu) {
+    C3MetalDispatch d;
+    d.kernel = &k.dense_gemv;
+    const C3MetalDenseParams p{static_cast<uint32_t>(rows), static_cast<uint32_t>(cols), dtype,
+                               squ_relu ? kC3MetalGemvSquRelu : 0u};
+    d.arg(w).arg(x).arg(y).arg(C3MetalArg::V(p));
     d.grid[0] = static_cast<uint32_t>(rows);
     return d;
 }

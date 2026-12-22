@@ -150,6 +150,47 @@ kernel void c3_q4g32_gemv(device const uchar* w [[buffer(0)]],
     if (lane == 0) y[row] = v;
 }
 
+// ---- dense GEMV (the trunk's projections as they are stored) ----
+
+// One row-major element of a dense matrix bound as raw 32-bit words: dtype 0 is FP32 (one
+// word per element), dtype 1 is BF16 (two elements per word, the lower one in the low half).
+// e is a multiple of 4.
+static inline float4 c3_dense_load4(device const uint* w, uint e, uint dtype) {
+    if (dtype == 0u) return as_type<float4>(uint4(w[e], w[e + 1u], w[e + 2u], w[e + 3u]));
+    const uint w0 = w[e >> 1];
+    const uint w1 = w[(e >> 1) + 1u];
+    return as_type<float4>(uint4(w0 << 16, w0 & 0xFFFF0000u, w1 << 16, w1 & 0xFFFF0000u));
+}
+
+struct C3DenseParams {
+    uint rows;
+    uint cols;   // a multiple of 4
+    uint dtype;  // 0 FP32, 1 BF16
+    uint flags;  // bit 0: the fused squared ReLU
+};
+
+// y = W x for a dense row-major FP32 or BF16 matrix (BF16 widens exactly; the accumulation
+// is FP32).  One simdgroup per row: lane l owns the float4 at columns 4l, 4l + 128, ..., so
+// the 32 lanes read 128 contiguous columns per step and their sums meet in one simd_sum.
+kernel void c3_dense_gemv(device const uint* w [[buffer(0)]],
+                          device const float* x [[buffer(1)]],
+                          device float* y [[buffer(2)]],
+                          constant C3DenseParams& p [[buffer(3)]],
+                          uint3 tg [[threadgroup_position_in_grid]],
+                          ushort lane [[thread_index_in_simdgroup]]) {
+    const uint row = tg.x;
+    const uint base = row * p.cols;
+    float acc = 0.0f;
+    for (uint c = uint(lane) * 4u; c < p.cols; c += 128u) {
+        const float4 w4 = c3_dense_load4(w, base + c, p.dtype);
+        const float4 x4 = float4(x[c], x[c + 1u], x[c + 2u], x[c + 3u]);
+        acc += dot(w4, x4);
+    }
+    float v = simd_sum(acc);
+    if ((p.flags & 1u) != 0u) v = v > 0.0f ? v * v : 0.0f;
+    if (lane == 0) y[row] = v;
+}
+
 // ---- Mamba-2 ----
 
 struct C3CountParams {
