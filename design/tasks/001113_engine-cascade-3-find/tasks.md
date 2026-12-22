@@ -32,9 +32,14 @@
 
 ## Part A — run-to-run (in this order)
 
-- [ ] A.1: five fresh-process `--path-parity` runs on `prose-02-short.ids` with row dumps;
+- [~] A.1: five fresh-process `--path-parity` runs on `prose-02-short.ids` with row dumps;
       compare; record the first-differing position (or escalate to full `prose-02.ids` per R1
       if all five reproduce).
+      SHORT-FILE RESULT: all five runs bitwise-identical, pool ON (rows_prefill sha256
+      6b7facca… ×5) and pool OFF (b3d880b2… ×5); in-process pass 2 bitwise == pass 1 in
+      every run. The drift does not show on 64 ids — escalated to the full prose-02.ids
+      (263 ids) × 5 pool ON + × 5 pool OFF (running). Pool ON vs OFF DO differ
+      (CPU-vs-card arithmetic for spilled experts is visible) — but no run-to-run drift.
 - [ ] A.2: in-process double prefill from one `reset_slot` (`--parity-prefill-twice`);
       compare; record whether pass 2 reproduces pass 1.
 - [ ] A.3: block bisect between two prefill runs (`blocks_prefill.bin` vs
