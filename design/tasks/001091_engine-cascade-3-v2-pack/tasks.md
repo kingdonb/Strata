@@ -1,7 +1,7 @@
 # Implementation Tasks: Cascade-3 Q8G32 Trunk Quantization, Pack Side Only
 
-- [ ] Rebase the work branch onto today's `main`; fetch the spike (`origin/spike/cascade3-q8g32-quant`, commit `21f52ba63`) for reference
-- [ ] Bring over `quant/c3_q8g32.hpp`: drop the duplicate dtype constant, rewrite the header comment to format spec + byte arithmetic only (no unmeasured tok/s / residency claims), keep the scalar canon and the tested AVX2 GEMV, `static_assert` the group-bytes agreement with the container
+- [x] Rebase the work branch onto today's `main` (`feature/001091-cascade-3-q8g32-trunk` is at `27721b6ee`, mergeable); spike fetched for reference
+- [~] Bring over `quant/c3_q8g32.hpp`
 - [ ] Extend `quant/c3_q4g32.hpp`: add `kC3Q4DtypeQ8G32 = 3` to the enum, the Q8G32 footprint case in `c3_q4g32_entry_data_bytes`, the container's Q8 group-bytes constant; extend `c3_q4g32_pack_entry_append` to accept dtype 3; split the entry parser into a shared body with the strict v1 parse unchanged and a new Q8G32-aware parse beside it (both refuse dtype ≥ 4; `c3_q4g32_test.cpp` stays untouched and green)
 - [ ] Extend `quant/c3_q8g32_test.cpp`: the spike's four cases + mixed-pack container cases (write FP32/BF16/Q4G32/Q8G32 pack, Q8G32-aware parse round-trips, Q8G32 bytes dequantize back to source; strict parse refuses dtype 3 with the clear message; a 0/1/2-only pack parses identically through both; dtype 4 refused by both)
 - [ ] Register `c3_q8g32_test` in `quant/CMakeLists.txt`; run the standalone `quant/` CMake + CTest green
