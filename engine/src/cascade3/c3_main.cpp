@@ -16,7 +16,7 @@
 //
 // CLI:
 //   strata-cascade3 --plan-only [--ctx N] [--slots N]
-//   strata-cascade3 --serve [--model-dir DIR | --pack FILE.c3q] [--backend cpu|cuda] [--ctx N]
+//   strata-cascade3 --serve [--model-dir DIR | --pack FILE.c3q] [--backend cpu|cuda|metal] [--ctx N]
 //                   [--slots N] [--expert-cache-mb N] [--vram-experts-mb N] [--cpu-fallback]
 //   strata-cascade3 --help
 //
@@ -65,6 +65,11 @@
 //                        back to the exact host sampler with the same draw.  No card
 //                        or driver, or a failed engine start: exit 2 with the reason, or
 //                        serve on the CPU references when --cpu-fallback asked for that.
+//                        metal (a STRATA_CASCADE3_METAL build, Apple Silicon): never the
+//                        default.  The Metal kernels (metal/c3_metal.metal) are compiled and
+//                        probed at startup and the result is logged; the serve itself stays
+//                        on the CPU references until the Metal decode engine exists, the
+//                        way the probe-only CUDA backend did before gpu/ landed.
 //   --expert-cache-mb N  the routed-expert LRU budget in MB (default 4096; a top-6 selection
 //                        is 240 MB FP32, so 4096 holds about 16 layers' worth).  A cpu-backend
 //                        knob: the cuda backend pins the whole expert set in host RAM and
@@ -153,6 +158,10 @@
 #include "c3_gpu_bridge.hpp"  // the C++-linkable facade over the nvcc-only engine class
 #endif
 
+#if C3_MAIN_WITH_METAL
+#include "metal/c3_metal_bridge.hpp"  // the plain-C++ face of the Metal kernels (--backend metal)
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -233,7 +242,7 @@ struct Args {
     int slots = 1;
     bool plan_only = false;
     bool serve = false;
-    std::string backend;  // "", "cpu" or "cuda"; "" is the compiled default
+    std::string backend;  // "", "cpu", "cuda" or "metal"; "" is the compiled default (never metal)
     double expert_cache_mb = kDefaultExpertCacheMb;
     double vram_experts_mb = kDefaultVramExpertsMb;  // -1: derive the VRAM pool from free VRAM
     bool cpu_fallback = false;  // a failed cuda start serves on the CPU references instead of exiting
@@ -247,7 +256,7 @@ void usage() {
         "\n"
         "usage:\n"
         "  strata-cascade3 --plan-only [--ctx N] [--slots N]\n"
-        "  strata-cascade3 --serve [--model-dir DIR | --pack FILE.c3q] [--backend cpu|cuda] [--ctx N]"
+        "  strata-cascade3 --serve [--model-dir DIR | --pack FILE.c3q] [--backend cpu|cuda|metal] [--ctx N]"
         "\n"
         "                  [--slots N] [--expert-cache-mb N] [--vram-experts-mb N] [--cpu-fallback]\n"
         "  strata-cascade3 --prefill-parity N [--model-dir DIR | --pack FILE.c3q] [--ctx N]"
@@ -276,7 +285,10 @@ void usage() {
         "                       stays the on-card argmax, and temperature > 0 samples on the\n"
         "                       card too (top-k/top-p/seed included; an exact host sampler\n"
         "                       answers the rare rows the card cannot); no card or\n"
-        "                       driver exits 2 unless --cpu-fallback waived it\n"
+        "                       driver exits 2 unless --cpu-fallback waived it.  metal (a\n"
+        "                       STRATA_CASCADE3_METAL build): compiles and probes the Metal\n"
+        "                       kernels at startup, then serves on the CPU references (the\n"
+        "                       Metal decode engine is not built yet); never the default\n"
         "  --expert-cache-mb N  the routed-expert LRU budget in MB (default 4096); a cpu-backend\n"
         "                       knob, the cuda backend pins the whole expert set instead\n"
         "  --vram-experts-mb N  the cuda backend's VRAM expert-pool budget in MB (default: fit\n"
@@ -347,7 +359,8 @@ Args parse_args(int argc, char** argv) {
             a.serve = true;
         } else if (name == "--backend") {
             a.backend = value(name);
-            if (a.backend != "cpu" && a.backend != "cuda") die("--backend is cpu or cuda, not '" + a.backend + "'");
+            if (a.backend != "cpu" && a.backend != "cuda" && a.backend != "metal")
+                die("--backend is cpu, cuda or metal, not '" + a.backend + "'");
         } else if (name == "--expert-cache-mb") {
             errno = 0;
             char* end = nullptr;
@@ -1402,6 +1415,62 @@ std::string backend_diagnostics() {
 }
 
 #endif  // C3_MAIN_WITH_CUDA && !STRATA_CASCADE3_HAS_GPU_ENGINE (the probe-only CUDA backend)
+
+#if C3_MAIN_WITH_METAL
+// ---- the Metal kernel probe (--backend metal) ---------------------------------
+//
+// The gpu= INFO field and the startup lines the metal backend prints.  The compute backend
+// stays cpu: metal/ holds the kernels and their parity test, not yet a decode engine.  The
+// probe takes the device, compiles the kernel library, builds every pipeline and runs one
+// kernel (the RMSNorm, at the model's width) against its CPU reference - enough to say the
+// kernels are alive on this machine; c3_metal_parity_test is the real check.
+std::string metal_backend_diagnostics() {
+    namespace mt = strata::cascade3::metal;
+    mt::C3MetalContext ctx;
+    mt::C3MetalKernels kernels;
+    std::string err;
+    if (!ctx.init(err) || !ctx.compile_default(err) || !mt::c3_metal_load_kernels(ctx, kernels, err)) {
+        log_line("gpu: metal kernels unavailable (" + err + "); serving on the CPU references");
+        return "none";
+    }
+    const int n = C3MoeDims::kHidden;
+    const float eps = 1e-5f;
+    mt::C3MetalBuffer x = ctx.alloc(static_cast<size_t>(n) * sizeof(float));
+    mt::C3MetalBuffer w = ctx.alloc(static_cast<size_t>(n) * sizeof(float));
+    mt::C3MetalBuffer out = ctx.alloc(static_cast<size_t>(n) * sizeof(float));
+    if (!x || !w || !out) {
+        log_line("gpu: metal kernels linked, but the probe's buffers could not be allocated; "
+                 "serving on the CPU references");
+        return "none";
+    }
+    for (int i = 0; i < n; ++i) {
+        x.as<float>()[i] = std::sin(0.37f * static_cast<float>(i));
+        w.as<float>()[i] = 1.0f + 0.25f * std::cos(0.11f * static_cast<float>(i));
+    }
+    std::vector<float> ref(static_cast<size_t>(n));
+    strata::cascade3::runtime::c3_rmsnorm(x.as<float>(), w.as<float>(), n, eps, ref.data());
+    if (!ctx.run(mt::c3_metal_rmsnorm(kernels, x, w, out, n, eps), err)) {
+        log_line("gpu: metal kernels linked on " + ctx.device_name() + ", probe FAILED (" + err +
+                 "); serving on the CPU references");
+        return "none";
+    }
+    bool agrees = true;
+    for (int i = 0; i < n; ++i) {
+        const float d = std::fabs(out.as<float>()[i] - ref[static_cast<size_t>(i)]);
+        if (!(d < 1e-4f)) agrees = false;  // a NaN fails here too
+    }
+    if (!agrees) {
+        log_line("gpu: metal kernels linked on " + ctx.device_name() +
+                 ", probe FAILED (rmsnorm disagrees with the CPU reference); serving on the CPU references");
+        return "none";
+    }
+    log_line("gpu: metal kernels compiled on " + ctx.device_name() +
+             " (12 pipelines); probe: rmsnorm OK");
+    log_line("gpu: the Metal decode engine is not built yet (the dense trunk GEMVs, the embedding "
+             "and lm_head, the expert cache); serving on the CPU references");
+    return "metal-kernels-only";
+}
+#endif  // C3_MAIN_WITH_METAL
 
 // The serve loop with a STOP reader ------------------------------------------------
 //
@@ -3982,6 +4051,14 @@ int run_serve_cpu(const Args& a, const C3Config& cfg, const std::string& gpu_fie
 #else
         log_line("gpu: --backend cuda asked, but this binary was compiled without the CUDA "
                  "kernels (cmake -DSTRATA_CASCADE3_CUDA=ON); serving on the CPU references");
+#endif
+    }
+    if (want == "metal") {
+#if C3_MAIN_WITH_METAL
+        gpu_field = metal_backend_diagnostics();
+#else
+        log_line("gpu: --backend metal asked, but this binary was compiled without the Metal "
+                 "kernels (cmake -DSTRATA_CASCADE3_METAL=ON, macOS only); serving on the CPU references");
 #endif
     }
 

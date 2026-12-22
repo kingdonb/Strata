@@ -33,6 +33,7 @@ endif()
 # own values stand, the way STRATA_BUILD_TESTS's do).
 option(STRATA_CASCADE3_MAIN "build the strata-cascade3 engine binary (c3_main.cpp)" ON)
 option(STRATA_CASCADE3_CUDA "link the GPU side into strata-cascade3: the gpu/ engine library (c3_gpu_engine) and, in its absence, the mamba2/attn/moe CUDA kernels; needs a CUDAToolkit (configure fails without one)" OFF)
+option(STRATA_CASCADE3_METAL "build the Apple Silicon Metal kernels (metal/): the c3_metal_bridge library, the c3_metal_parity_test ctest entry, and strata-cascade3's --backend metal kernel probe; macOS only (configure fails elsewhere)" OFF)
 
 # The CPU MoE pool's test below parks real threads; Threads::Threads is the portable way
 # to get -pthread / the thread library (the same find_package the SYCL engine's pool uses).
@@ -52,6 +53,16 @@ if(STRATA_CASCADE3_MAIN AND STRATA_CASCADE3_CUDA)
   set(CMAKE_CUDA_STANDARD 17)
   set(CMAKE_CUDA_STANDARD_REQUIRED ON)
   enable_language(CUDA)
+endif()
+
+# The Metal side, decided before the subdirs fold in like the CUDA side above: Objective-C++ is enabled here,
+# in the directory that links strata-cascade3, so the binary can link the bridge library metal/ builds.  Off
+# by default on every system; nothing below changes without the flag.
+if(STRATA_CASCADE3_METAL)
+  if(NOT APPLE)
+    message(FATAL_ERROR "STRATA_CASCADE3_METAL=ON needs macOS (the Metal kernels are Apple Silicon only)")
+  endif()
+  enable_language(OBJCXX)
 endif()
 
 add_executable(c3_config_test c3_config_test.cpp)
@@ -124,6 +135,12 @@ if(STRATA_CASCADE3_CUDA)
   add_subdirectory(gpu)
 endif()
 
+# The Apple Silicon Metal kernels (metal/), opt-in: the MSL kernel file, the bridge library and the kernel
+# parity test (synthetic weights, no model).  See metal/CMakeLists.txt.
+if(STRATA_CASCADE3_METAL)
+  add_subdirectory(metal)
+endif()
+
 # The end-to-end test: the real config, the real 16 GB plan (the [c3] PLAN line), the full 52-block trunk,
 # greedy generation over four steps, slot-indexed state isolation.  CPU only, like everything in this tree.
 add_executable(c3_e2e_test c3_e2e_test.cpp)
@@ -185,6 +202,12 @@ if(STRATA_CASCADE3_MAIN)
     endif()
   endif()
   unset(_c3_main_languages)
+  # --backend metal: the kernel probe over the bridge library (the serve itself stays on the CPU references
+  # until the Metal decode engine exists).
+  if(TARGET c3_metal_bridge)
+    target_link_libraries(strata-cascade3 PRIVATE c3_metal_bridge)
+    target_compile_definitions(strata-cascade3 PRIVATE C3_MAIN_WITH_METAL=1)
+  endif()
 endif()
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR OR STRATA_BUILD_TESTS)
