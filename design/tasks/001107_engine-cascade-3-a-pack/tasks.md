@@ -54,11 +54,13 @@
 
 ## Ship
 
-- [ ] Run the fork-check steps locally: cleanroom (`tools/check_no_ggml.py --sources`), the fork's pytest line
-      (unchanged in this slice), the CPU build + ctest including the new dump test.
-- [ ] Rebase onto `main` (record which commit), push to kingdonb/Strata, open the `[Engine]` PR with the fork's
-      template filled in order: what was run (exact commands, machine, counts) and the Not run list (Metal
-      build, sm_120 on hardware, GPU dumps, the compare tool and prompt set — slice 2, the real HF reference).
+- [x] Run the fork-check steps locally: cleanroom (`tools/check_no_ggml.py --sources` → 0 problems), the fork's
+      pytest line (292 passed, 1 skipped, 369 subtests in 2:38 — the line's files are untouched by this slice),
+      the CPU build + ctest (15/15 including the new dump test).
+- [x] Rebase onto `main` at 86e486657 (the branch is one commit on top of it; `git merge-base --is-ancestor
+      origin/main HEAD` → mergeable), pushed `feature/001107-engine-cascade-3-quality`, PR proposed:
+      "[Engine] Cascade-3: --logits-dump, the pack-quality harness's writer (slice 1)", template filled in order
+      with the Passed / Failed / Not run lists.
 
 ## Not in this ticket (slice 2, spt_01maff0dpvpcjwyp7v85bdvk48)
 
