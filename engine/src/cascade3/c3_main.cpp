@@ -2792,8 +2792,6 @@ public:
         const float* rows =
             sampled ? gpu::bridge::c3_gpu_bridge_verify_rows(eng_) : nullptr;
         int walked = 0;  // the drafts accepted so far
-        int stop_pick = 0;
-        bool eos_stop = false;
         bool full = true;
         for (int j = 1; j <= n_drafts; ++j) {
             int pick = argmax[static_cast<size_t>(j) - 1];
@@ -2811,8 +2809,6 @@ public:
                 continue;
             }
             emitted.push_back(pick);
-            stop_pick = pick;
-            eos_stop = is_eos(pick);
             full = false;
             break;
         }

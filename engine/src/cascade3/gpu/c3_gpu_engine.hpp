@@ -85,6 +85,11 @@ namespace strata::cascade3::gpu {
 // structs carry every other width this engine needs).
 inline constexpr int kC3GpuVocab = 131072;
 
+// verify_chunk's position ceiling (the suffix drafter's speculative round): the draft cap's
+// K plus the fed context token, with headroom.  The pinned staging sized for it (8 MiB)
+// allocates lazily on the first verify call.  C++-visible: c3_main.cpp's round guard reads it.
+inline constexpr int kC3SuffixVerifyMax = 16;
+
 // The routed expert set's storage dtype.  BF16 keeps the checkpoint's bits and the cuBLAS
 // expert GEMVs (the --model-dir serve).  Q4G32 keeps a .c3q pack's packed bytes verbatim in
 // the pinned store and the VRAM pool and runs the warp-per-row quant GEMV instead of cuBLAS
@@ -539,11 +544,6 @@ enum class C3DecodeTail { Argmax, LogitsHost, SampleGpu };
 // to this - the scratch is allocated once in init for exactly this many tokens, so a
 // larger ask has nowhere to land.
 inline constexpr int kC3GpuPrefillMaxTokens = 512;
-
-// verify_chunk's position ceiling (the suffix drafter's speculative round): the draft cap's
-// K plus the fed context token, with headroom.  The pinned staging sized for it (8 MiB)
-// allocates lazily on the first verify call.
-inline constexpr int kC3SuffixVerifyMax = 16;
 
 // One chunk token's share of the device scratch, the exact sum of the per-token buffer
 // sizes in init's chunk allocation:
