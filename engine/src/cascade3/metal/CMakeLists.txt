@@ -56,6 +56,19 @@ target_include_directories(c3_metal_bridge PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
 target_compile_options(c3_metal_bridge PRIVATE -fobjc-arc -Wall -Wextra)
 target_link_libraries(c3_metal_bridge PUBLIC "-framework Metal" "-framework Foundation")
 
+# The decode engine over the bridge: the mmap'd pack, the per-token forward, the serve step.
+# Plain C++; it includes the CPU references and the pack format by their path from cascade3/.
+add_library(c3_metal_engine STATIC c3_metal_engine.cpp)
+target_include_directories(c3_metal_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(c3_metal_engine PRIVATE -Wall -Wextra)
+target_link_libraries(c3_metal_engine PUBLIC c3_metal_bridge)
+
+# The engine test: a synthetic pack on disk, the engine against the CPU reference trunk.
+# -O2 whatever the build type: the reference trunk runs about fifty tokens at the real width.
+add_executable(c3_metal_engine_test c3_metal_engine_test.cpp)
+target_compile_options(c3_metal_engine_test PRIVATE -Wall -Wextra -O2)
+target_link_libraries(c3_metal_engine_test PRIVATE c3_metal_engine)
+
 # The parity test includes the CPU references by their path from cascade3/ (the parent of
 # this directory), the way c3_main.cpp does.
 add_executable(c3_metal_parity_test c3_metal_parity_test.mm)
@@ -66,6 +79,9 @@ target_link_libraries(c3_metal_parity_test PRIVATE c3_metal_bridge)
 enable_testing()
 add_test(NAME c3_metal_parity_test COMMAND c3_metal_parity_test)
 set_tests_properties(c3_metal_parity_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+
+add_test(NAME c3_metal_engine_test COMMAND c3_metal_engine_test)
+set_tests_properties(c3_metal_engine_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
 
 # The offline compile, when the toolchain is there.  The flags are the run-time compile's:
 # safe math (no reassociation) and the precise FP32 math functions.

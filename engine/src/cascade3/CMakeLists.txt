@@ -33,7 +33,7 @@ endif()
 # own values stand, the way STRATA_BUILD_TESTS's do).
 option(STRATA_CASCADE3_MAIN "build the strata-cascade3 engine binary (c3_main.cpp)" ON)
 option(STRATA_CASCADE3_CUDA "link the GPU side into strata-cascade3: the gpu/ engine library (c3_gpu_engine) and, in its absence, the mamba2/attn/moe CUDA kernels; needs a CUDAToolkit (configure fails without one)" OFF)
-option(STRATA_CASCADE3_METAL "build the Apple Silicon Metal kernels (metal/): the c3_metal_bridge library, the c3_metal_parity_test ctest entry, and strata-cascade3's --backend metal kernel probe; macOS only (configure fails elsewhere)" OFF)
+option(STRATA_CASCADE3_METAL "build the Apple Silicon Metal backend (metal/): the kernels and their bridge, the decode engine over a mapped .c3q pack, the c3_metal_parity_test and c3_metal_engine_test ctest entries, and strata-cascade3's --backend metal; macOS only (configure fails elsewhere)" OFF)
 
 # The CPU MoE pool's test below parks real threads; Threads::Threads is the portable way
 # to get -pthread / the thread library (the same find_package the SYCL engine's pool uses).
@@ -202,10 +202,10 @@ if(STRATA_CASCADE3_MAIN)
     endif()
   endif()
   unset(_c3_main_languages)
-  # --backend metal: the kernel probe over the bridge library (the serve itself stays on the CPU references
-  # until the Metal decode engine exists).
-  if(TARGET c3_metal_bridge)
-    target_link_libraries(strata-cascade3 PRIVATE c3_metal_bridge)
+  # --backend metal: the decode engine over a mapped .c3q pack (--pack), and without a pack the kernel
+  # probe (the serve then stays on the CPU references).
+  if(TARGET c3_metal_engine)
+    target_link_libraries(strata-cascade3 PRIVATE c3_metal_engine)
     target_compile_definitions(strata-cascade3 PRIVATE C3_MAIN_WITH_METAL=1)
   endif()
 endif()

@@ -319,6 +319,7 @@ bool c3_metal_load_kernels(C3MetalContext& ctx, C3MetalKernels& k, std::string& 
         {"c3_rmsnorm", &k.rmsnorm, 256},
         {"c3_rmsnorm_add", &k.rmsnorm_add, 256},
         {"c3_q4g32_gemv", &k.q4g32_gemv, 32},
+        {"c3_dense_gemv", &k.dense_gemv, 32},
         {"c3_mamba2_conv1d_decode", &k.mamba2_conv1d_decode, 32},
         {"c3_mamba2_dt_decay", &k.mamba2_dt_decay, 32},
         {"c3_mamba2_ssm_decode", &k.mamba2_ssm_decode, 32},

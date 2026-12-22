@@ -7,6 +7,8 @@
 //   c3_q4g32_gemv                  quant/c3_q4g32.hpp      c3_q4g32_dot_row_fp32 (rows packed by
 //                                  c3_q4g32_pack_row), and moe/c3_moe_ref.hpp c3_moe_squ_relu_mlp
 //                                  over the dequantized matrices for the fused expert MLP
+//   c3_dense_gemv                  a plain FP32 row dot over the stored values (FP32, or BF16
+//                                  widened exactly), the squared ReLU when asked
 //   c3_mamba2_*                    mamba2/c3_mamba2_ref.hpp  c3_conv1d_step, c3_dt_decay,
 //                                  c3_ssm_row_step, c3_gated_rmsnorm
 //   c3_attn_decode, _kv_append     attn/c3_attn_ref.hpp    c3_attn_attend_one, c3_attn_cache_append
@@ -16,7 +18,7 @@
 //
 // Every check prints max_abs_diff and the cosine similarity.  The gates:
 //   abs    max_abs_diff < 1e-4                      the norms, conv1d, dt/decay, moe_combine
-//   cos    cosine >= 0.9999                         q4g32_gemv, ssm_decode, attn_decode
+//   cos    cosine >= 0.9999                         q4g32_gemv, dense_gemv, ssm_decode, attn_decode
 //          (GEMV rows are also held to |diff| <= 1e-4 * sum|w x|, the reordering bound - the
 //          cosine alone would let a single wrong row of a 2688-row output through)
 //   exact  bitwise / the same index                 argmax, the conv window, the residual add,
@@ -219,6 +221,73 @@ void test_rmsnorm(Fx& fx) {
         fx.ctx.release(bd);
         fx.ctx.release(bw);
         fx.ctx.release(bo);
+    }
+}
+
+// ---- dense_gemv ----
+
+// The dense trunk GEMV over a matrix stored as FP32 or BF16, against a plain FP32 row dot of
+// the same stored values (a BF16 weight widens exactly) with the q4g32 check's per-row bound.
+void test_dense_gemv(Fx& fx) {
+    Rng rng(0xD3A5E001u);
+    struct Shape { int rows, cols; };
+    // in_proj's and the shared expert's widths, and small shapes around the 128-column step.
+    const Shape shapes[] = {{10304, 2688}, {2688, 3712}, {37, 4}, {5, 124}, {3, 128}, {7, 132}};
+    for (const Shape& sh : shapes) {
+        const size_t n = static_cast<size_t>(sh.rows) * static_cast<size_t>(sh.cols);
+        std::vector<float> w(n), x(static_cast<size_t>(sh.cols));
+        rng.fill(w.data(), n, 0.05f);
+        rng.fill(x.data(), x.size(), 1.0f);
+        for (int dtype = 0; dtype < 2; ++dtype) {
+            const bool bf16 = dtype == 1;
+            mt::C3MetalBuffer bw = fx.buf(bf16 ? (n * 2 + 3) / 4 * 4 : n * 4);
+            std::vector<float> stored(n);
+            if (bf16) {
+                for (size_t i = 0; i < n; ++i) {
+                    uint32_t bits;
+                    std::memcpy(&bits, &w[i], 4);
+                    const uint16_t h = static_cast<uint16_t>(bits >> 16);
+                    bw.as<uint16_t>()[i] = h;
+                    bits = static_cast<uint32_t>(h) << 16;
+                    std::memcpy(&stored[i], &bits, 4);
+                }
+            } else {
+                std::memcpy(bw.ptr, w.data(), n * 4);
+                stored = w;
+            }
+            for (int squ = 0; squ < 2; ++squ) {
+                std::vector<float> ref(static_cast<size_t>(sh.rows));
+                std::vector<double> bound(static_cast<size_t>(sh.rows));
+                for (int r = 0; r < sh.rows; ++r) {
+                    const float* wr = stored.data() + static_cast<size_t>(r) * static_cast<size_t>(sh.cols);
+                    float v = 0.0f;
+                    double a = 0.0;
+                    for (int c = 0; c < sh.cols; ++c) {
+                        v += wr[c] * x[static_cast<size_t>(c)];
+                        a += std::fabs(static_cast<double>(wr[c]) * static_cast<double>(x[static_cast<size_t>(c)]));
+                    }
+                    bound[static_cast<size_t>(r)] = squ ? 1e-4 * a * 2.0001 * a : 1e-4 * a;
+                    ref[static_cast<size_t>(r)] = squ ? c3_moe_squ_relu(v) : v;
+                }
+                mt::C3MetalBuffer bx = fx.floats(x), by = fx.floats(static_cast<size_t>(sh.rows));
+                for (int r = 0; r < sh.rows; ++r) by.as<float>()[r] = NAN;
+                fx.run(mt::c3_metal_dense_gemv(fx.k, bw, bx, by, sh.rows, sh.cols,
+                                               bf16 ? mt::kC3MetalDenseBF16 : mt::kC3MetalDenseF32, squ != 0));
+                int bad_rows = 0;
+                for (int r = 0; r < sh.rows; ++r) {
+                    const double d = std::fabs(static_cast<double>(by.as<float>()[r]) -
+                                               static_cast<double>(ref[static_cast<size_t>(r)]));
+                    if (!(d <= bound[static_cast<size_t>(r)])) ++bad_rows;
+                }
+                gate_cos(std::string("dense_gemv ") + (bf16 ? "BF16 " : "FP32 ") + std::to_string(sh.rows) + "x" +
+                             std::to_string(sh.cols) + (squ ? " + squared ReLU" : ""),
+                         by.as<float>(), ref.data(), static_cast<size_t>(sh.rows), bad_rows == 0,
+                         "rows over the 1e-4*sum|wx| bound: " + std::to_string(bad_rows));
+                fx.ctx.release(bx);
+                fx.ctx.release(by);
+            }
+            fx.ctx.release(bw);
+        }
     }
 }
 
@@ -809,12 +878,13 @@ int main() {
         std::printf("[c3-metal] FAIL  pipelines: %s\n", err.c_str());
         return 1;
     }
-    std::printf("[c3-metal] kernels: %s; safe math; 12 pipelines built; simdgroup %d threads, up to %d threads "
+    std::printf("[c3-metal] kernels: %s; safe math; 13 pipelines built; simdgroup %d threads, up to %d threads "
                 "per threadgroup\n",
                 fx.ctx.library_origin().c_str(), fx.k.rmsnorm.simd_width, fx.k.rmsnorm.max_threads);
 
     test_rmsnorm(fx);
     test_q4g32_gemv(fx);
+    test_dense_gemv(fx);
     test_mamba2(fx);
     test_attn(fx);
     test_moe(fx);
