@@ -2,27 +2,33 @@
 
 ## Set up
 
-- [~] Create the feature branch from a fresh `main`; confirm the knobs exist
+- [x] Create the feature branch from a fresh `main`; confirm the knobs exist
       (`--vram-experts-mb`, `STRATA_CPU_EXPERTS`, `STRATA_C3_CUDA_GRAPHS`,
       `STRATA_CPU_PREFILL_MAX_TOKENS`) and the pack + `.scratch/cudalibs/` recipe from the
       001112 notes is usable; start `.scratch/find-notes.md`.
       Reviewer lead folded in: test the CPU-miss pool ON vs OFF first (the 001105 switch,
       `STRATA_CPU_EXPERTS=0`), and measure Part B with the pool off as well as on.
-- [ ] Docker build (sm_89) of the unmodified tree; run `--path-parity` on
-      `prose-02-short.ids` once to confirm the baseline shape prints and the run completes.
+      DONE: branch mergeable on origin/main; pack fetched (20,948,321,024 bytes, sha256
+      verifying in the background); GPU free at start.
 
 ## Capture plumbing (parity-only)
 
-- [ ] Add `C3BlockCapture` + the null-gated capture hooks in `prefill_chunk` and
-      `decode_step_impl_` (rows per block; routing ids at each MoE block's readback), armed
-      only by the parity paths; `metal/` untouched.
-- [ ] Add `--parity-dump-dir`, `--parity-prefill-twice`, `--parity-blocks` to `--path-parity`
-      (validation: parity-mode-only, GPU-only, bf16-only); keep the existing report output
-      unchanged; print each dump's sha256.
-- [ ] Add `tools/cascade3_block_compare.py` (rows compare, per-block table, routes compare)
-      and `tools/test_cascade3_block_compare.py`; run the pytest green.
-- [ ] CPU build + ctest green (count reported); `python3 tools/check_no_ggml.py --sources`
-      → 0 problems; Docker compile sm_89 + sm_120 compile-only.
+- [x] Add `C3BlockCapture` + the null-gated capture hooks in `prefill_chunk` and
+      `decode_step_impl_`'s roads (rows per block; routing ids at each MoE block's
+      readback), armed only by the parity paths; `metal/` untouched. DONE: struct sits in
+      the CPU-visible zone of `c3_gpu_engine.hpp` (the class itself is nvcc-only); decode
+      hooks live in `enqueue_segment_` (fused pre-norm: after block b+1's dual, d_x_ holds
+      s_out(b)) and `enqueue_tail_` (point 52); prefill hooks after the embed gather and
+      each block's residual add; all gated on `blk_cap_ != nullptr` (and `scal == nullptr`
+      on the decode road).
+- [x] Add `--parity-dump-dir`, `--parity-prefill-twice` to `--path-parity`
+      (`--parity-blocks` dropped per the reviewer's keep-it-minimal note: a dump dir
+      implies the block capture; twice requires a dump dir); the report output unchanged.
+- [x] Add `tools/cascade3_block_compare.py` (rows compare, per-block table, routes
+      compare) and `tools/test_cascade3_block_compare.py`; run the pytest green
+      (10 passed).
+- [x] CPU build + ctest green (17/17); `python3 tools/check_no_ggml.py --sources` →
+      0 problems; Docker compile sm_89 green (59 targets). sm_120 compile-only still to do.
 
 ## Part A — run-to-run (in this order)
 
