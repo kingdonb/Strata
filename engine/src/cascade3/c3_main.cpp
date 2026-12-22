@@ -66,10 +66,15 @@
 //                        or driver, or a failed engine start: exit 2 with the reason, or
 //                        serve on the CPU references when --cpu-fallback asked for that.
 //                        metal (a STRATA_CASCADE3_METAL build, Apple Silicon): never the
-//                        default.  The Metal kernels (metal/c3_metal.metal) are compiled and
-//                        probed at startup and the result is logged; the serve itself stays
-//                        on the CPU references until the Metal decode engine exists, the
-//                        way the probe-only CUDA backend did before gpu/ landed.
+//                        default.  With --pack the Metal decode engine serves
+//                        (metal/c3_metal_engine.hpp): the pack is mapped where it lies on the
+//                        SSD and nothing is copied - the trunk and the routed experts a token
+//                        uses are read through the page cache, so a pack larger than the
+//                        Mac's RAM can serve.  The prefill runs in large chunks, the
+//                        decode one token at a time.  A
+//                        failed start exits 2 with the reason.  Without --pack the kernels
+//                        are compiled and probed, the result is logged, and the serve stays
+//                        on the CPU references (a --model-dir checkpoint).
 //   --expert-cache-mb N  the routed-expert LRU budget in MB (default 4096; a top-6 selection
 //                        is 240 MB FP32, so 4096 holds about 16 layers' worth).  A cpu-backend
 //                        knob: the cuda backend pins the whole expert set in host RAM and
@@ -160,6 +165,7 @@
 
 #if C3_MAIN_WITH_METAL
 #include "metal/c3_metal_bridge.hpp"  // the plain-C++ face of the Metal kernels (--backend metal)
+#include "metal/c3_metal_engine.hpp"  // the decode engine over a mapped .c3q pack (--backend metal --pack)
 #endif
 
 #include <algorithm>
@@ -1502,9 +1508,9 @@ std::string backend_diagnostics() {
 #if C3_MAIN_WITH_METAL
 // ---- the Metal kernel probe (--backend metal) ---------------------------------
 //
-// The gpu= INFO field and the startup lines the metal backend prints.  The compute backend
-// stays cpu: metal/ holds the kernels and their parity test, not yet a decode engine.  The
-// probe takes the device, compiles the kernel library, builds every pipeline and runs one
+// The gpu= INFO field and the startup lines the metal backend prints when it has no pack to
+// serve: the compute backend stays cpu (the Metal engine reads a .c3q pack, the CPU references
+// a --model-dir checkpoint).  The probe takes the device, compiles the kernel library, builds every pipeline and runs one
 // kernel (the RMSNorm, at the model's width) against its CPU reference - enough to say the
 // kernels are alive on this machine; c3_metal_parity_test is the real check.
 std::string metal_backend_diagnostics() {
@@ -1548,9 +1554,8 @@ std::string metal_backend_diagnostics() {
         return "none";
     }
     log_line("gpu: metal kernels compiled on " + ctx.device_name() +
-             " (12 pipelines); probe: rmsnorm OK");
-    log_line("gpu: the Metal decode engine is not built yet (the dense trunk GEMVs, the embedding "
-             "and lm_head, the expert cache); serving on the CPU references");
+             "; probe: rmsnorm OK");
+    log_line("gpu: no --pack: the Metal decode engine serves a .c3q pack; serving on the CPU references");
     return "metal-kernels-only";
 }
 #endif  // C3_MAIN_WITH_METAL
@@ -4440,6 +4445,115 @@ int run_plan_only(const Args& a) {
     return 0;
 }
 
+#if C3_MAIN_WITH_METAL
+// ---- the metal serve path (--backend metal --pack) ----------------------------
+
+// The Metal decode engine over a mapped pack.  Nothing falls back: the CPU references cannot
+// read a .c3q pack, so a failed start exits 2 with the reason.
+int run_serve_metal(const Args& a, const C3Config& cfg) {
+    namespace mt = strata::cascade3::metal;
+    const double mib = 1024.0 * 1024.0;
+    char buf[320];
+    std::string err;
+    mt::C3MetalContext ctx;
+    mt::C3MetalKernels kernels;
+    if (!ctx.init(err) || !ctx.compile_default(err) || !mt::c3_metal_load_kernels(ctx, kernels, err))
+        die("the Metal kernels: " + err);
+    log_line("gpu: metal kernels compiled on " + ctx.device_name() + " (" + ctx.library_origin() + ")");
+
+    if (a.ctx > static_cast<long long>(cfg.context_length))
+        die("--ctx " + std::to_string(a.ctx) + " is past the arch's context_length " +
+            std::to_string(cfg.context_length));
+
+    const auto t0 = std::chrono::steady_clock::now();
+    mt::C3MetalPack pack;
+    mt::C3MetalModel model;
+    if (!pack.open(a.pack_path, err)) die("the pack " + a.pack_path + ": " + err);
+    if (!pack.build_model(ctx, cfg, model, err)) die("the pack " + a.pack_path + ": " + err);
+    mt::C3MetalEngineOptions eopts;
+    eopts.n_slots = a.slots;
+    eopts.kv_capacity = static_cast<int>(a.ctx);
+    eopts.count_cold = true;  // the [c3] perf line's cold-expert count: one mincore per routed expert
+    mt::C3MetalEngine engine;
+    if (!engine.init(ctx, kernels, model, eopts, err)) die("the Metal engine: " + err);
+    const double secs =
+        std::chrono::duration_cast<std::chrono::duration<double>>(std::chrono::steady_clock::now() - t0).count();
+    std::snprintf(buf, sizeof buf,
+                  "gpu: pack mapped in %.2fs, nothing copied: %zu tensors, %.0f MiB file = trunk %.0f MiB + "
+                  "routed experts %.0f MiB (%.0f MiB of them in RAM now)",
+                  secs, pack.n_tensors(), static_cast<double>(pack.file_bytes()) / mib,
+                  static_cast<double>(pack.trunk_bytes()) / mib, static_cast<double>(pack.expert_bytes()) / mib,
+                  static_cast<double>(pack.expert_bytes_resident(model)) / mib);
+    log_line(buf);
+    std::snprintf(buf, sizeof buf,
+                  "gpu: allocated: Mamba-2 states %.0f MiB, BF16 KV %.0f MiB (%d slots x %lld tokens); the "
+                  "weights live in the page cache and are read from the SSD when cold",
+                  static_cast<double>(engine.state_bytes()) / mib, static_cast<double>(engine.kv_bytes()) / mib,
+                  a.slots, a.ctx);
+    log_line(buf);
+    log_line("gpu: prefill in chunks of up to " + std::to_string(engine.prefill_chunk_capacity()) +
+             " tokens (one pass over each matrix, the experts read ahead from the SSD); decode one token "
+             "per step; greedy = the kernels' argmax, temperature > 0 samples on the host");
+    if (a.expert_cache_mb != kDefaultExpertCacheMb || a.vram_experts_mb != kDefaultVramExpertsMb)
+        log_line("gpu: --expert-cache-mb and --vram-experts-mb do nothing on metal (the page cache is the "
+                 "expert cache)");
+
+    mt::C3MetalServe serve(engine, cfg);
+
+    c3serve::C3SessionOptions opts;
+    opts.engine_name = "0.1.89.1";
+    opts.arch = "nemotron_h_moe";
+    opts.backend = "metal";  // what computes
+    opts.max_ctx = engine.kv_capacity();
+    opts.eos_token_ids = cfg.eos_token_ids;
+    opts.extra_info.push_back("blocks=" + std::to_string(cfg.num_blocks()));
+    opts.extra_info.push_back("vocab=" + std::to_string(cfg.vocab_size));
+    opts.extra_info.push_back("slots=" + std::to_string(a.slots));
+    opts.extra_info.push_back("weights=loaded");
+    opts.extra_info.push_back("gpu=metal-mmap-pack");
+
+    // One [c3] perf line per completed GEN, on stderr: the request's steps (prefill and decode
+    // together) from the engine's counters, and the decode phase's own rate from the DONE.
+    mt::C3MetalPerf seen;
+    opts.on_gen_done = [&engine, &serve, &seen](int made, size_t prompt_tokens, double decode_ms) {
+        const mt::C3MetalPerf now = engine.perf();
+        const uint64_t steps = now.tokens - seen.tokens;
+        const uint64_t uses = now.expert_uses - seen.expert_uses;
+        const uint64_t cold = now.expert_cold - seen.expert_cold;
+        const double wall = now.wall_seconds - seen.wall_seconds;
+        const double gpu_s = now.gpu_seconds - seen.gpu_seconds;
+        const uint64_t cbs = now.command_buffers - seen.command_buffers;
+        seen = now;
+        const double decode_toks = made > 1 ? static_cast<double>(made - 1) : 0.0;
+        const double tok_s = decode_ms > 0.0 ? decode_toks / (decode_ms / 1000.0) : 0.0;
+        std::fprintf(stderr,
+                     "[c3] perf: decode_tok_s=%.2f steps=%llu prompt=%zu reused=%zu step_ms=%.1f gpu_ms=%.1f "
+                     "cmd_buffers_per_step=%.1f expert_uses=%llu cold=%llu (%.1f%%)\n",
+                     tok_s, (unsigned long long)steps, prompt_tokens, serve.last_reuse(),
+                     steps > 0 ? 1000.0 * wall / static_cast<double>(steps) : 0.0,
+                     steps > 0 ? 1000.0 * gpu_s / static_cast<double>(steps) : 0.0,
+                     steps > 0 ? static_cast<double>(cbs) / static_cast<double>(steps) : 0.0,
+                     (unsigned long long)uses, (unsigned long long)cold,
+                     uses > 0 ? 100.0 * static_cast<double>(cold) / static_cast<double>(uses) : 0.0);
+        std::fflush(stderr);
+    };
+
+    c3serve::C3ServeSession session(
+        std::cin, std::cout, opts,
+        [&serve](const c3serve::C3GenRequest& req, const std::vector<int>& generated, int& next_id,
+                 std::string& err2) { return serve.step(req, generated, next_id, err2); });
+    serve.set_prefill_hooks(
+        [&session] { return session.stop_requested(); },
+        [](size_t done, size_t total, double ms, double tok_s) {
+            std::printf("%s\n", c3serve::c3_pp_line(done, total, ms, tok_s).c_str());
+            std::fflush(stdout);
+            std::fprintf(stderr, "%s\n", c3serve::c3_pp_log_line(done, total, ms, tok_s).c_str());
+            std::fflush(stderr);
+        });
+    return run_session_with_stop_reader(session);
+}
+#endif  // C3_MAIN_WITH_METAL
+
 // ---- the cpu serve path -------------------------------------------------------
 
 // The CPU references' serve path, unchanged from the pre-engine binary: the FP32 trunk, the
@@ -4539,7 +4653,18 @@ int main(int argc, char** argv) {
 
     // The pack serves on the card: the CPU references read a --model-dir checkpoint, not a
     // .c3q pack, and a fallback there would strand the serve without a weight source.
-    if (!a.pack_path.empty()) {
+    // (A Metal build's --backend metal is the other pack reader: it maps the pack.)
+#if C3_MAIN_WITH_METAL
+    const bool metal_pack = a.backend == "metal" && !a.pack_path.empty();
+    if (metal_pack && a.cpu_fallback)
+        die("--pack and --cpu-fallback do not combine: the CPU references cannot read a .c3q pack");
+    if (metal_pack && a.prefill_parity > 0)
+        die("--prefill-parity checks the cuda engine's chunked prefill; the metal engine prefills "
+            "token by token");
+#else
+    const bool metal_pack = false;
+#endif
+    if (!a.pack_path.empty() && !metal_pack) {
 #if defined(STRATA_CASCADE3_HAS_GPU_ENGINE)
         const std::string want_pack =
             a.backend.empty() ? (kCompiledWithCuda ? "cuda" : "cpu") : a.backend;
@@ -4550,8 +4675,8 @@ int main(int argc, char** argv) {
             die("--pack and --cpu-fallback do not combine: a failed start would hand the serve "
                 "to the CPU references, which cannot read a .c3q pack");
 #else
-        die("--pack needs the GPU engine (cmake -DSTRATA_CASCADE3_CUDA=ON); this binary was "
-            "compiled without it");
+        die("--pack needs the GPU engine (cmake -DSTRATA_CASCADE3_CUDA=ON) or, on Apple Silicon, "
+            "--backend metal in a -DSTRATA_CASCADE3_METAL=ON build; this binary cannot serve it as asked");
 #endif
     }
 
@@ -4575,6 +4700,10 @@ int main(int argc, char** argv) {
 
     std::printf("%s\n", plan_line(a).c_str());
     std::fflush(stdout);
+
+#if C3_MAIN_WITH_METAL
+    if (metal_pack) return run_serve_metal(a, cfg);
+#endif
 
     // The backend: what the binary reaches for.  With the GPU engine linked (the gpu/
     // directory, STRATA_CASCADE3_HAS_GPU_ENGINE), --backend cuda runs it - a real BF16/

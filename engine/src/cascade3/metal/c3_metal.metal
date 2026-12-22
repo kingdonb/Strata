@@ -150,6 +150,163 @@ kernel void c3_q4g32_gemv(device const uchar* w [[buffer(0)]],
     if (lane == 0) y[row] = v;
 }
 
+// ---- dense GEMV (the trunk's projections as they are stored) ----
+
+// One row-major element of a dense matrix bound as raw 32-bit words: dtype 0 is FP32 (one
+// word per element), dtype 1 is BF16 (two elements per word, the lower one in the low half).
+// e is a multiple of 4.
+static inline float4 c3_dense_load4(device const uint* w, uint e, uint dtype) {
+    if (dtype == 0u) return as_type<float4>(uint4(w[e], w[e + 1u], w[e + 2u], w[e + 3u]));
+    const uint w0 = w[e >> 1];
+    const uint w1 = w[(e >> 1) + 1u];
+    return as_type<float4>(uint4(w0 << 16, w0 & 0xFFFF0000u, w1 << 16, w1 & 0xFFFF0000u));
+}
+
+struct C3DenseParams {
+    uint rows;
+    uint cols;   // a multiple of 4
+    uint dtype;  // 0 FP32, 1 BF16
+    uint flags;  // bit 0: the fused squared ReLU
+};
+
+// y = W x for a dense row-major FP32 or BF16 matrix (BF16 widens exactly; the accumulation
+// is FP32).  One simdgroup per row: lane l owns the float4 at columns 4l, 4l + 128, ..., so
+// the 32 lanes read 128 contiguous columns per step and their sums meet in one simd_sum.
+kernel void c3_dense_gemv(device const uint* w [[buffer(0)]],
+                          device const float* x [[buffer(1)]],
+                          device float* y [[buffer(2)]],
+                          constant C3DenseParams& p [[buffer(3)]],
+                          uint3 tg [[threadgroup_position_in_grid]],
+                          ushort lane [[thread_index_in_simdgroup]]) {
+    const uint row = tg.x;
+    const uint base = row * p.cols;
+    float acc = 0.0f;
+    for (uint c = uint(lane) * 4u; c < p.cols; c += 128u) {
+        const float4 w4 = c3_dense_load4(w, base + c, p.dtype);
+        const float4 x4 = float4(x[c], x[c + 1u], x[c + 2u], x[c + 3u]);
+        acc += dot(w4, x4);
+    }
+    float v = simd_sum(acc);
+    if ((p.flags & 1u) != 0u) v = v > 0.0f ? v * v : 0.0f;
+    if (lane == 0) y[row] = v;
+}
+
+// ---- the chunked GEMMs (the prefill: one pass over a matrix for a chunk of tokens) ----
+
+struct C3GemmParams {
+    uint rows;
+    uint cols;      // a multiple of 4 (dense) or of 32 (Q4G32)
+    uint dtype;     // dense only: 0 FP32, 1 BF16
+    uint flags;     // bit 0: the fused squared ReLU
+    uint n;         // the (x row, y row) pairs in idx
+    uint x_stride;  // floats between two tokens' rows of x
+    uint y_stride;  // floats between two tokens' rows of y
+    uint pad;
+};
+
+// One simdgroup takes a tile: C3_GEMM_R rows x C3_GEMM_B (x row, y row) pairs.  The sizes are
+// measured, not derived (Apple M2, 256 tokens): the dense kernel ran 10304x2688 BF16 at
+// 0.080 ms/token with 4 x 4 against 0.099 (2 x 8), 0.25 (4 x 6) and 0.57 (8 x 4) - past 16
+// scalar accumulators a thread the time jumps; the Q4G32 kernel ran 1856x2688 at 0.019
+// ms/token with 8 pairs against 0.058 (10) and 0.075 (16).  One GEMV per token: 0.66 and 0.097.
+#define C3_GEMM_R 4u
+#define C3_GEMM_B 4u
+#define C3_QGEMM_B 8u
+
+// Y[iy_j] = W X[ix_j] for j < n, idx holding the n pairs (ix_j, iy_j): c3_dense_gemv for a
+// list of tokens.  The grid is (ceil(rows / C3_GEMM_R), ceil(n / C3_GEMM_B)); a simdgroup
+// loads R weight vectors and B input vectors per step and forms all R x B products from
+// them, so the weights are read once per B tokens and a token's inputs once per R rows.
+// Per (row, token) the sum is c3_dense_gemv's, term for term and in its order (lane l owns
+// the float4 at columns 4l + 128k), so a result is the same bits whichever kernel ran it.
+// A short last tile repeats its last row / pair and writes it once.
+kernel void c3_dense_gemm(device const uint* w [[buffer(0)]],
+                          device const packed_float4* x [[buffer(1)]],
+                          device float* y [[buffer(2)]],
+                          device const uint* idx [[buffer(3)]],
+                          constant C3GemmParams& p [[buffer(4)]],
+                          uint3 tg [[threadgroup_position_in_grid]],
+                          ushort lane [[thread_index_in_simdgroup]]) {
+    const uint r0 = tg.x * C3_GEMM_R;
+    const uint nr = min(C3_GEMM_R, p.rows - r0);
+    const uint j0 = tg.y * C3_GEMM_B;
+    const uint nb = min(C3_GEMM_B, p.n - j0);
+    uint xo[C3_GEMM_B];
+    uint wo[C3_GEMM_R];
+    float acc[C3_GEMM_R * C3_GEMM_B];
+    for (uint j = 0; j < C3_GEMM_B; ++j) xo[j] = (idx[2u * (j0 + min(j, nb - 1u))] * p.x_stride) >> 2;
+    for (uint r = 0; r < C3_GEMM_R; ++r) wo[r] = (r0 + min(r, nr - 1u)) * p.cols;
+    for (uint i = 0; i < C3_GEMM_R * C3_GEMM_B; ++i) acc[i] = 0.0f;
+    for (uint c = uint(lane) * 4u; c < p.cols; c += 128u) {
+        float4 w4[C3_GEMM_R];
+        for (uint r = 0; r < C3_GEMM_R; ++r) w4[r] = c3_dense_load4(w, wo[r] + c, p.dtype);
+        for (uint j = 0; j < C3_GEMM_B; ++j) {
+            const float4 x4 = float4(x[xo[j] + (c >> 2)]);
+            for (uint r = 0; r < C3_GEMM_R; ++r) acc[r * C3_GEMM_B + j] += dot(w4[r], x4);
+        }
+    }
+    for (uint r = 0; r < nr; ++r) {
+        for (uint j = 0; j < nb; ++j) {
+            float v = simd_sum(acc[r * C3_GEMM_B + j]);
+            if ((p.flags & 1u) != 0u) v = v > 0.0f ? v * v : 0.0f;
+            if (lane == 0) y[idx[2u * (j0 + j) + 1u] * p.y_stride + r0 + r] = v;
+        }
+    }
+}
+
+// The same for packed Q4G32 rows: c3_q4g32_gemv's sum per (row, token), term for term (lane c
+// owns column c of every group).  The grid is (ceil(rows / 4), ceil(n / C3_QGEMM_B)); the
+// four rows of a tile ride one float4, so a step is 4 decoded weights, B inputs and B
+// vector fmas.
+kernel void c3_q4g32_gemm(device const uchar* w [[buffer(0)]],
+                          device const float* x [[buffer(1)]],
+                          device float* y [[buffer(2)]],
+                          device const uint* idx [[buffer(3)]],
+                          constant C3GemmParams& p [[buffer(4)]],
+                          uint3 tg [[threadgroup_position_in_grid]],
+                          ushort lane [[thread_index_in_simdgroup]]) {
+    const uint r0 = tg.x * 4u;
+    const uint nr = min(4u, p.rows - r0);
+    const uint j0 = tg.y * C3_QGEMM_B;
+    const uint nb = min(C3_QGEMM_B, p.n - j0);
+    uint xo[C3_QGEMM_B];
+    float4 acc[C3_QGEMM_B];
+    for (uint j = 0; j < C3_QGEMM_B; ++j) {
+        xo[j] = idx[2u * (j0 + min(j, nb - 1u))] * p.x_stride + uint(lane);
+        acc[j] = float4(0.0f);
+    }
+    const uint groups = p.cols / C3_LANES;
+    const ulong row_bytes = ulong(groups) * 18ul;
+    device const uchar* g0 = w + ulong(r0) * row_bytes;
+    device const uchar* g1 = w + ulong(r0 + min(1u, nr - 1u)) * row_bytes;
+    device const uchar* g2 = w + ulong(r0 + min(2u, nr - 1u)) * row_bytes;
+    device const uchar* g3 = w + ulong(r0 + min(3u, nr - 1u)) * row_bytes;
+    const uint nib_at = 2u + (uint(lane) >> 1);
+    const uint shift = (uint(lane) & 1u) * 4u;
+    for (uint gi = 0; gi < groups; ++gi) {
+        const float4 s = float4(float(as_type<half>(ushort(uint(g0[0]) | (uint(g0[1]) << 8)))),
+                                float(as_type<half>(ushort(uint(g1[0]) | (uint(g1[1]) << 8)))),
+                                float(as_type<half>(ushort(uint(g2[0]) | (uint(g2[1]) << 8)))),
+                                float(as_type<half>(ushort(uint(g3[0]) | (uint(g3[1]) << 8)))));
+        const uint4 nib = (uint4(g0[nib_at], g1[nib_at], g2[nib_at], g3[nib_at]) >> shift) & 0xFu;
+        const float4 ws = float4(int4(nib ^ 8u) - 8) * s;
+        const uint c = gi * C3_LANES;
+        for (uint j = 0; j < C3_QGEMM_B; ++j) acc[j] = fma(ws, float4(x[xo[j] + c]), acc[j]);
+        g0 += 18;
+        g1 += 18;
+        g2 += 18;
+        g3 += 18;
+    }
+    for (uint j = 0; j < nb; ++j) {
+        float4 v = float4(simd_sum(acc[j].x), simd_sum(acc[j].y), simd_sum(acc[j].z), simd_sum(acc[j].w));
+        if ((p.flags & 1u) != 0u) v = select(float4(0.0f), v * v, v > 0.0f);
+        if (lane == 0) {
+            device float* out = y + idx[2u * (j0 + j) + 1u] * p.y_stride + r0;
+            for (uint r = 0; r < nr; ++r) out[r] = v[r];
+        }
+    }
+}
+
 // ---- Mamba-2 ----
 
 struct C3CountParams {
@@ -310,22 +467,17 @@ struct C3AttnParams {
 // One simdgroup per Q head; lane l holds elements [4l, 4l + 4) of the head's 128.  The
 // online softmax of the reference: per cached token the score (q . K_t) * scale, the running
 // max m, the running sum l, the rescaled V accumulator; then acc / l.  No position term.
-kernel void c3_attn_decode(device const float* q [[buffer(0)]],
-                           device const uint* kv [[buffer(1)]],
-                           device float* out [[buffer(2)]],
-                           constant C3AttnParams& p [[buffer(3)]],
-                           uint3 tg [[threadgroup_position_in_grid]],
-                           ushort lane [[thread_index_in_simdgroup]]) {
-    const uint head = tg.x;
+static inline void c3_attn_one(device const float* q, device const uint* kv, device float* out,
+                               constant C3AttnParams& p, uint head, uint n_cached, uint lane) {
     const uint kvh = head / p.q_per_kv;
-    const uint kb = p.k_base + kvh * p.kv_stride + uint(lane) * 4u;
-    const uint vb = p.v_base + kvh * p.kv_stride + uint(lane) * 4u;
-    device const float* qp = q + head * 128u + uint(lane) * 4u;
+    const uint kb = p.k_base + kvh * p.kv_stride + lane * 4u;
+    const uint vb = p.v_base + kvh * p.kv_stride + lane * 4u;
+    device const float* qp = q + head * 128u + lane * 4u;
     const float4 q4 = float4(qp[0], qp[1], qp[2], qp[3]);
     float m = 0.0f;
     float l = 0.0f;
     float4 acc = float4(0.0f);
-    for (uint t = 0; t < p.n_cached; ++t) {
+    for (uint t = 0; t < n_cached; ++t) {
         const float s = simd_sum(dot(q4, c3_kv_load4(kv, kb + t * 128u, p.dtype))) * p.scale;
         // The reference starts m at -inf, which makes the first token's correction
         // exp(-inf) = 0; the first step is written out so no infinity enters the math.
@@ -334,6 +486,122 @@ kernel void c3_attn_decode(device const float* q [[buffer(0)]],
         const float pr = exp(s - m_new);
         l = l * corr + pr;
         acc = acc * corr + pr * c3_kv_load4(kv, vb + t * 128u, p.dtype);
+        m = m_new;
+    }
+    const float4 o = acc * (1.0f / l);
+    device float* op = out + head * 128u + lane * 4u;
+    op[0] = o.x;
+    op[1] = o.y;
+    op[2] = o.z;
+    op[3] = o.w;
+}
+
+kernel void c3_attn_decode(device const float* q [[buffer(0)]],
+                           device const uint* kv [[buffer(1)]],
+                           device float* out [[buffer(2)]],
+                           constant C3AttnParams& p [[buffer(3)]],
+                           uint3 tg [[threadgroup_position_in_grid]],
+                           ushort lane [[thread_index_in_simdgroup]]) {
+    c3_attn_one(q, kv, out, p, tg.x, p.n_cached, uint(lane));
+}
+
+struct C3AttnChunkParams {
+    uint row_floats;  // floats between two tokens' rows of q and of out (n_heads * 128)
+    uint pad0;
+    uint pad1;
+    uint pad2;
+};
+
+// The chunked prefill's attention: the grid is (Q heads, tokens).  Token j of the chunk
+// (its K and V already appended, like every chunk token's) attends over p.n_cached + j
+// cached tokens - its own causal prefix, nothing past it - with c3_attn_decode's math, so
+// its row is the same bits its own decode step gives.  Every token runs at once: a single
+// token's attention keeps only 32 simdgroups busy.
+kernel void c3_attn_decode_chunk(device const float* q [[buffer(0)]],
+                                 device const uint* kv [[buffer(1)]],
+                                 device float* out [[buffer(2)]],
+                                 constant C3AttnParams& p [[buffer(3)]],
+                                 constant C3AttnChunkParams& c [[buffer(4)]],
+                                 uint3 tg [[threadgroup_position_in_grid]],
+                                 ushort lane [[thread_index_in_simdgroup]]) {
+    c3_attn_one(q + tg.y * c.row_floats, kv, out + tg.y * c.row_floats, p, tg.x, p.n_cached + tg.y, uint(lane));
+}
+
+struct C3AttnSegParams {
+    uint seg;     // cached tokens per segment
+    uint n_segs;  // ceil(n_cached / seg)
+    uint pad0;
+    uint pad1;
+};
+
+// The decode attention over a long context, in two steps.  c3_attn_decode walks the whole
+// cache on one simdgroup per Q head - 32 simdgroups busy, the time growing with the context.
+// Here the grid is (Q heads, segments): a simdgroup runs the same online softmax over its
+// own `seg` cached tokens and leaves the segment's running maximum m, sum l and V
+// accumulator (both relative to m); c3_attn_decode_merge then folds the segments in order
+// with the online softmax's own rescaling step.  The same mathematics in another summation
+// order: equal to c3_attn_decode within rounding, not bit for bit.
+kernel void c3_attn_decode_seg(device const float* q [[buffer(0)]],
+                               device const uint* kv [[buffer(1)]],
+                               device float* pacc [[buffer(2)]],
+                               device float* pml [[buffer(3)]],
+                               constant C3AttnParams& p [[buffer(4)]],
+                               constant C3AttnSegParams& c [[buffer(5)]],
+                               uint3 tg [[threadgroup_position_in_grid]],
+                               ushort lane [[thread_index_in_simdgroup]]) {
+    const uint head = tg.x;
+    const uint t0 = tg.y * c.seg;
+    const uint t1 = min(t0 + c.seg, p.n_cached);
+    const uint kvh = head / p.q_per_kv;
+    const uint kb = p.k_base + kvh * p.kv_stride + uint(lane) * 4u;
+    const uint vb = p.v_base + kvh * p.kv_stride + uint(lane) * 4u;
+    device const float* qp = q + head * 128u + uint(lane) * 4u;
+    const float4 q4 = float4(qp[0], qp[1], qp[2], qp[3]);
+    float m = 0.0f;
+    float l = 0.0f;
+    float4 acc = float4(0.0f);
+    for (uint t = t0; t < t1; ++t) {
+        const float s = simd_sum(dot(q4, c3_kv_load4(kv, kb + t * 128u, p.dtype))) * p.scale;
+        const float m_new = (t == t0 || s > m) ? s : m;
+        const float corr = t == t0 ? 0.0f : exp(m - m_new);
+        const float pr = exp(s - m_new);
+        l = l * corr + pr;
+        acc = acc * corr + pr * c3_kv_load4(kv, vb + t * 128u, p.dtype);
+        m = m_new;
+    }
+    const uint part = head * c.n_segs + tg.y;
+    device float* ap = pacc + part * 128u + uint(lane) * 4u;
+    ap[0] = acc.x;
+    ap[1] = acc.y;
+    ap[2] = acc.z;
+    ap[3] = acc.w;
+    if (lane == 0) {
+        pml[part * 2u] = m;
+        pml[part * 2u + 1u] = l;
+    }
+}
+
+kernel void c3_attn_decode_merge(device const float* pacc [[buffer(0)]],
+                                 device const float* pml [[buffer(1)]],
+                                 device float* out [[buffer(2)]],
+                                 constant C3AttnSegParams& c [[buffer(3)]],
+                                 uint3 tg [[threadgroup_position_in_grid]],
+                                 ushort lane [[thread_index_in_simdgroup]]) {
+    const uint head = tg.x;
+    const uint base = head * c.n_segs;
+    device const float* ap = pacc + base * 128u + uint(lane) * 4u;
+    float m = pml[base * 2u];
+    float l = pml[base * 2u + 1u];
+    float4 acc = float4(ap[0], ap[1], ap[2], ap[3]);
+    for (uint sg = 1; sg < c.n_segs; ++sg) {
+        ap += 128;
+        const float ms = pml[(base + sg) * 2u];
+        const float ls = pml[(base + sg) * 2u + 1u];
+        const float m_new = max(m, ms);
+        const float c0 = exp(m - m_new);
+        const float c1 = exp(ms - m_new);
+        l = l * c0 + ls * c1;
+        acc = acc * c0 + float4(ap[0], ap[1], ap[2], ap[3]) * c1;
         m = m_new;
     }
     const float4 o = acc * (1.0f / l);
