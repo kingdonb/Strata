@@ -3378,6 +3378,15 @@ public:
         std::fflush(stdout);
         if (dump) {
             const int n = static_cast<int>(tokens.size());
+            // The decode capture's rows land [step][point][d_model] (the step bumps
+            // point_base); the canonical dump layout is [point][row][d_model] - transpose
+            // the decode blocks once here so both sides of the compare read the same shape.
+            std::vector<float> blocks_a_t(kPoints * tokens.size() * d_model, 0.0f);
+            for (size_t i = 0; i < tokens.size(); ++i)
+                for (size_t p = 0; p < kPoints; ++p)
+                    std::memcpy(blocks_a_t.data() + (p * tokens.size() + i) * d_model,
+                                blocks_a.data() + (i * kPoints + p) * d_model,
+                                d_model * sizeof(float));
             const auto wr = [&](const char* name, const char* kind, int d0, int d1, int d2,
                                 const void* p, size_t bytes) -> bool {
                 if (!c3_parity_dump_write(dump_dir, name, kind, d0, d1, d2, p, bytes, err))
@@ -3388,7 +3397,8 @@ public:
             if (!wr("rows_decode.bin", "rows", n, static_cast<int>(vocab), 0, rows_a.data(),
                     rows_a.size() * sizeof(float)) ||
                 !wr("blocks_decode.bin", "blocks", static_cast<int>(kPoints), n,
-                    static_cast<int>(d_model), blocks_a.data(), blocks_a.size() * sizeof(float)) ||
+                    static_cast<int>(d_model), blocks_a_t.data(),
+                    blocks_a_t.size() * sizeof(float)) ||
                 !wr("rows_prefill.bin", "rows", n, static_cast<int>(vocab), 0, rows_b.data(),
                     rows_b.size() * sizeof(float)) ||
                 !wr("blocks_prefill.bin", "blocks", static_cast<int>(kPoints), n,
