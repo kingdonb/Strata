@@ -279,6 +279,14 @@ STOP arrive mid-request at all; `QUIT`/`EXIT` cancel the running request first, 
 `--serve` is put on the command line by the launcher (server.py's spawn), so the kind's `engine_args` returns
 the config's arguments without it - a config that stores the flag does not get it doubled.
 
+When a request resumes from the prefix cache (a ring or host-snapshot hit), the engine also prints the family's
+`RESUME <n>` line on stdout before its first `PP`/`T` line (`n`: the prompt tokens the cache already held; a
+miss prints nothing), and the request's `DONE` line carries the family's appended fields: `DONE ... <finish> 0 0
+<n>`. The server reads `n` out of the DONE line into `usage.prompt_tokens_details.cached_tokens` and
+`timings.cache_n` (with `timings.prompt_n` the prompt minus the reused prefix), and reads the `RESUME` line
+into the live Context gauge while the request runs. A miss, and the Metal serve until its wiring follows, keep
+the old short `DONE` line.
+
 ## Serving it: the host snapshot cache (a side request no longer costs the main chat its prefill)
 
 Cascade-3 serves one slot by default, so every request lands on slot 0. A short side request (a title, a
