@@ -8,29 +8,32 @@
 
 ## Engine: the dump writer (slice 1)
 
-- [~] Add `engine/src/cascade3/c3_logits_dump.hpp`: format constants, the 256-byte header write/parse, a
+- [x] Add `engine/src/cascade3/c3_logits_dump.hpp`: format constants, the 256-byte header write/parse, a
       self-contained SHA-256, FP32->FP16 round-to-nearest-even encode, a buffered row writer, and a minimal
-      reader with the magic/version/dtype/size checks and one-line refusal reasons.
-- [ ] Extend `WeightSource` in `c3_main.cpp` with the pack branch: `open_pack` (wrapping `PackSource`),
+      reader with the magic/version/dtype/size checks and one-line refusal reasons. (602 lines; the header's
+      field 80 became a reserved 0 - no timestamp - so two runs of the same weights + token file produce
+      byte-identical files, which is what the ticket's cmp/sha256 pass wants.)
+- [x] Extend `WeightSource` in `c3_main.cpp` with the pack branch: `open_pack` (wrapping `PackSource`),
       `info()`/`f32()`/`bytes()` dispatch, the trunk FP32/BF16 gate, Q4G32 routed experts allowed through
-      `ExpertCache::ensure`'s existing `f32()` reads. Serve paths unchanged.
-- [ ] Add `--logits-dump FILE` to args/usage/validation: its own mode, exclusive with `--serve`/`--plan-only`/
+      `ExpertCache::ensure`'s existing `f32()` reads. Serve paths unchanged. LEARNING: `PackSource` lived inside
+      `#if defined(STRATA_CASCADE3_HAS_GPU_ENGINE)` - a CPU-only build had no pack reader at all. Hoisted it
+      (with the quant include) out of the guard so every build compiles the pack road; that relocation is ~400
+      lines of pure motion, net c3_main change is ~+245.
+- [x] Add `--logits-dump FILE` to args/usage/validation: its own mode, exclusive with `--serve`/`--plan-only`/
       `--prefill-parity`/`--graphs-parity`, requires a weight source and `--parity-tokens-file`; add
-      `CpuEngine::run_dump_tokens` (fresh slot-0 state, teacher forcing, per-row sink) and `run_dump_cpu`
-      (load -> run -> close, the `[c3] dump: N tokens in S s (T tok/s)` line, exit 2 on errors).
-- [ ] Add `engine/src/cascade3/c3_logits_dump_test.cpp` on the e2e's synthetic model (real config, width 2688,
+      `CpuEngine::run_dump_tokens` (fresh slot-0 state, teacher forcing, per-row sink) and `run_dump`
+      (load -> run -> close, the `[c3] dump: ... (T tok/s, token sha256 ...)` line, exit 2 on errors).
+- [x] Add `engine/src/cascade3/c3_logits_dump_test.cpp` on the e2e's synthetic model (real config, width 2688,
       vocab 256, seeded weights): SHA-256 known vectors, FP16 RNE cases, header fields, row round-trip vs the
-      live FP32 logits, byte-identical rerun, truncated-file refusal; register it in
-      `engine/src/cascade3/CMakeLists.txt` with a timeout.
-- [ ] Green locally: `.venv/bin/cmake -S engine/src/cascade3 -B .scratch/build-c3 -G Ninja
-      -DSTRATA_CASCADE3_MAIN=ON` + build + `.venv/bin/ctest --test-dir .scratch/build-c3 --output-on-failure`;
-      `python3 tools/check_no_ggml.py --sources` reports 0 problems.
+      live FP32 logits, byte-identical rerun, truncated-file refusal; registered in CMakeLists with TIMEOUT 300.
+- [x] Green locally: build + full ctest 15/15 (including the new test); `python3 tools/check_no_ggml.py
+      --sources` reports 0 problems.
 
 ## Validation on the sandbox (slice 1's Done-when, per review)
 
-- [ ] Fetch the real pack to `.scratch/` (Helix filestore, or HF
-      `kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata` / `cascade3-q4g32-bf16trunk.c3q`) and verify its
-      sha256 `7078e81d36ad1aa97a2ae45118bafc42b06de1417c5dbf21fd0acae4960d6b09`.
+- [x] Fetch the real pack to `.scratch/` (HF `kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata` /
+      `cascade3-q4g32-bf16trunk.c3q`, 20,948,321,024 bytes) - sha256 verified
+      `7078e81d36ad1aa97a2ae45118bafc42b06de1417c5dbf21fd0acae4960d6b09`.
 - [ ] Measure the dump run with `--expert-cache-mb 4096` and `--expert-cache-mb 32768` over a 20-id token file
       (one expert pair is ~38 MiB FP32, a token wants up to 138, so 4096 thrashes); report tok/s for both,
       put the faster command in the PR. Do not change the default.
