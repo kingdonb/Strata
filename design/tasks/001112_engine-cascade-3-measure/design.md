@@ -209,16 +209,21 @@ measures the 6 files; the chat rows land in the docs section afterwards). Report
   the six `.ids` results (551 lines, PR from `feature/001112-cascade-3-path-parity`); slice 2
   = the two chat prompts + README subsection + the docs table's 8-row extension (PR from
   `feature/001112-cascade-3-chat-prompts`, stacked on slice 1).
-- **Run-to-run finding (measured, reported in the docs):** the decode path's staged rows
-  reproduced exactly across reruns (prose-02 and chat-02, each run twice); the chunked
-  prefill's rows did not — prose-02's second run flipped 8 positions instead of 9, four
-  prefill top-2 gaps moved 0.002-0.03, max_abs 3.213 -> 3.532 with mean_abs unchanged to the
-  four printed decimals. Both runs' flips sat in the same near-tie band. Plausible carrier:
-  the batched cuBLAS GEMM path's run-to-run algorithm choice; not chased further
-  (measurement-only ticket).
+- **Run-to-run finding (measured, carrier unidentified):** the decode path's staged rows
+  reproduced exactly across all 7 reruns (prose-02 twice, chat-02 five times). The chunked
+  prefill's rows repeated within stretches and differed across others: prose-02's two runs
+  (one build) differed (flips 9->8, top-2 gaps moved 0.002-0.03, max_abs 3.213 -> 3.532,
+  mean_abs unchanged); chat-02's first two runs (same build) were identical end to end;
+  after the tree picked up PRs #167/#168 and a rebuild, chat-02's three further runs were
+  identical to each other and different from the first two (5 flips, max_abs 3.841,
+  mean_abs 0.135). Pool (15.39 GiB) and plan lines identical in every run, so the carrier is
+  not the pool size. The earlier "cuBLAS algorithm choice" theory was RETRACTED — three
+  identical post-merge runs disproved it. Both runs' flips always sat in the near-tie band.
 - Gotcha: `git reset --hard` during branch surgery wiped the uncommitted README + docs edits
   (the chat `.ids` files were safe — they were committed). Commit before restructuring
   branches.
+- Gotcha: pushing a NEW branch before proposing it gets the pre-receive hook rejection
+  (`pre-receive hook declined`) — propose first; the approval grants the push.
 - `tools/test_cascade3_pack_compare.py`'s `PROMPT_NAMES` is a fixed six-item list, so the
   chat files (75/180 ids, outside the 250-350 band) need no test change — the README notes
   why they sit outside it.
