@@ -61,9 +61,9 @@ RowStat measure(const float* a, const float* b, size_t n) {
     return s;
 }
 
-// The last-3-token xBC in the conv state's own layout: element (c, w) = channel c's x_new
-// for token n - 3 + w.
-void tail_from_row(const float* y, int t0, std::vector<float>& tail) {
+// The gemm buffer's last-3-token xBC in the conv state's own layout: element (c, w) =
+// channel c's x_new for token n - 3 + w (y has all kTokens rows, row t at t * kInProjRows).
+void tail_from_rows(const float* y, int t0, std::vector<float>& tail) {
     for (int c = 0; c < D::kXBC; ++c)
         for (int w = 0; w < kTail; ++w)
             tail[static_cast<size_t>(c) * kTail + w] =
@@ -88,8 +88,9 @@ int main() {
 
     std::vector<BlockSpec> blocks;
     int num_mamba = 0, num_attn = 0, num_moe = 0;
-    if (!parse_c3_pattern(DEFAULT_PATTERN, blocks, num_mamba, num_attn, num_moe)) {
-        std::fprintf(stderr, "FAIL: the config pattern did not parse\n");
+    std::string perr;
+    if (!parse_c3_pattern(DEFAULT_PATTERN, blocks, num_mamba, num_attn, num_moe, perr)) {
+        std::fprintf(stderr, "FAIL: the config pattern did not parse: %s\n", perr.c_str());
         return 1;
     }
 
@@ -136,8 +137,8 @@ int main() {
                 kTokens, D::kInProjRows, kCols, kTail, num_mamba);
     cudaDeviceProp prop{};
     if (cudaGetDeviceProperties(&prop, 0) == cudaSuccess)
-        std::printf("c3_gpu_cublas_drift_test: device %s (sm_%d%d), CUDA %d.%d\n", prop.name,
-                    prop.major, prop.minor, CUDA_VERSION / 1000, (CUDA_VERSION % 1000) / 10);
+        std::printf("c3_gpu_cublas_drift_test: device %s (sm_%d%d), CUDART %d.%d\n", prop.name,
+                    prop.major, prop.minor, CUDART_VERSION / 1000, (CUDART_VERSION % 1000) / 10);
 
     Offender top[kTop];
     int n_top = 0;
@@ -180,8 +181,12 @@ int main() {
             std::fprintf(stderr, "FAIL: the gemm_bf16 call (layer %d)\n", l);
             return 1;
         }
-        // The decode path's call shape: one GemmEx per token, n = 1.
-        for (int t = 0; t < kTokens; ++t)
+        // The decode path's call shape: one GemmEx per token, n = 1.  The conv state only
+        // holds the last 3 tokens' xBC, so only those three tokens run; each gemv's single
+        // row lands in y1 and its xBC slice fills tail_seq's (c, w) slot before the next
+        // call overwrites the buffer.
+        for (int w = 0; w < kTail; ++w) {
+            const int t = kTokens - kTail + w;
             if (blas.gemv_bf16(d_w, d_x + static_cast<size_t>(t) * kCols, d_y1, D::kInProjRows,
                                kCols, stream) != CUBLAS_STATUS_SUCCESS ||
                 cudaStreamSynchronize(stream) != cudaSuccess ||
@@ -191,9 +196,11 @@ int main() {
                 std::fprintf(stderr, "FAIL: the gemv_bf16 call (layer %d token %d)\n", l, t);
                 return 1;
             }
+            for (int c = 0; c < D::kXBC; ++c)
+                tail_seq[static_cast<size_t>(c) * kTail + w] = y1[D::kDInner + c];
+        }
 
-        tail_from_row(y1.data(), kTokens - kTail, tail_seq);
-        tail_from_row(y16.data(), kTokens - kTail, tail_gemm);
+        tail_from_rows(y16.data(), kTokens - kTail, tail_gemm);
         const RowStat s = measure(tail_seq.data(), tail_gemm.data(), tail_seq.size());
         std::printf("c3_gpu_cublas_drift_test: l%2d  cos %.9f  max_abs %.4g  mean_abs %.4g\n", l,
                     s.cos, s.max_abs, s.mean_abs);
@@ -216,7 +223,8 @@ int main() {
     std::printf("c3_gpu_cublas_drift_test: pool (%d layers x %d)  cos %.9f  max_abs %.4g  "
                 "mean_abs %.4g\n",
                 num_mamba, static_cast<int>(tail_seq.size()), pool.cos, pool.max_abs, pool.mean_abs);
-    std::printf("c3_gpu_cublas_drift_test: worst layer l%d  cos %.9f\n", worst_layer, worst_cos);
+    if (worst_layer >= 0)
+        std::printf("c3_gpu_cublas_drift_test: worst layer l%d  cos %.9f\n", worst_layer, worst_cos);
     std::printf("c3_gpu_cublas_drift_test: top-%d (ch, w) offenders:\n", kTop);
     for (int k = 0; k < n_top; ++k) {
         const size_t off = static_cast<size_t>(top[k].channel) * kTail + top[k].w;
