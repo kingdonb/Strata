@@ -78,9 +78,12 @@ bool C3MetalPack::open(const std::string& path, std::string& err) {
         close();
         return false;
     }
-    // Read-only and private: the file's pages are shared with the page cache, nothing is
-    // ever written, and the system may drop any of them under pressure.
-    void* m = mmap(nullptr, static_cast<size_t>(size_), PROT_READ, MAP_PRIVATE, fd_, 0);
+    // Read-only and SHARED.  The mapping must not be private.  Measured back to back on the
+    // real 19.5 GiB pack (Apple M2, 24 GB): private, the process grew by gigabytes of dirty
+    // "mapped file" pages as the GPU read the weights (7 GB after 30 tokens) - memory the
+    // system can only compress or swap, and it did; shared, the footprint stayed at 0.10 GiB
+    // and the pages stayed the page cache's, clean, the system free to drop any of them.
+    void* m = mmap(nullptr, static_cast<size_t>(size_), PROT_READ, MAP_SHARED, fd_, 0);
     if (m == MAP_FAILED) {
         err = "cannot map the pack";
         map_ = nullptr;
@@ -600,6 +603,7 @@ bool C3MetalEngine::decode_step(int slot, int token, bool need_logits, int* argm
                 return false;
             }
             std::memcpy(wbuf_.ptr, ws_.data(), static_cast<size_t>(K) * f);
+            if (route_trace_) route_trace_(b.moe_idx, ids_.data(), K);
             for (int k = 0; k < K; ++k) {
                 const C3MetalExpert& ex = eb.experts[static_cast<size_t>(ids_[static_cast<size_t>(k)])];
                 if (opts_.count_cold && ex.host != nullptr) {

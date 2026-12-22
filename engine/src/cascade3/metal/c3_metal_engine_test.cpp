@@ -31,6 +31,8 @@
 #include <string>
 #include <vector>
 
+#include <fcntl.h>
+#include <mach/mach.h>
 #include <unistd.h>
 
 namespace {
@@ -110,6 +112,9 @@ public:
     bool open(const std::string& path, size_t n_tensors) {
         f_ = std::fopen(path.c_str(), "wb");
         if (!f_) return false;
+        // Written past the page cache, so the engine's first reads of the pack are cold SSD
+        // reads - the state a real pack is in.
+        fcntl(fileno(f_), F_NOCACHE, 1);
         n_ = n_tensors;
         pos_ = quant::kC3Q4HeaderBytes + n_tensors * quant::kC3Q4EntryBytes;
         std::vector<uint8_t> zero(static_cast<size_t>(pos_), 0);
@@ -625,6 +630,44 @@ void serve_run(Gpu& g, const std::string& path, const Synth& sy) {
     report(!srv.step(r3, none, next, err) && err == serve::kC3StoppedErr, "serve: the stop hook aborts a prefill", err);
 }
 
+// The process's physical footprint: the memory the system cannot simply drop.
+uint64_t phys_footprint() {
+    task_vm_info_data_t info;
+    mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &n) != KERN_SUCCESS) return 0;
+    return info.phys_footprint;
+}
+
+// The memory model's own check: running tokens over the mapped pack must not grow the
+// process's footprint by the weights it read.  This holds the gross case only.  The failure
+// it was written after - a PRIVATE mapping, where Metal's use of the no-copy buffers left
+// 7 GB of dirty private pages after 30 tokens of the real 19.5 GiB pack - does not show on
+// this small pack (measured: 7.9 MiB of growth private, 5.0 MiB shared), so the mapping's
+// kind is not what this check proves; open()'s comment carries that measurement.
+void footprint_check(Gpu& g, const std::string& path, const Synth& sy) {
+    std::string err;
+    const uint64_t before = phys_footprint();
+    mt::C3MetalPack pack;
+    mt::C3MetalModel model;
+    mt::C3MetalEngineOptions o;
+    o.kv_capacity = 16;
+    mt::C3MetalEngine eng;
+    die_if(!pack.open(path, err) || !pack.build_model(g.ctx, sy.cfg, model, err) || !eng.init(g.ctx, g.k, model, o, err),
+           "footprint check: " + err);
+    Rng rng(0xF007u);
+    for (int t = 0; t < 4; ++t) die_if(!eng.decode_step(0, tok(rng, sy.cfg.vocab_size), true, nullptr, err), err);
+    const uint64_t after = phys_footprint();
+    const uint64_t grew = after > before ? after - before : 0;
+    // What the engine allocates for itself (states, KV, scratch) plus slack; the weights it
+    // read (the whole trunk: most of the file) must not be in it.
+    const uint64_t allowed = eng.state_bytes() + eng.kv_bytes() + (48ull << 20);
+    char buf[200];
+    std::snprintf(buf, sizeof buf, "footprint grew %.1f MiB over 4 tokens; allowed %.1f MiB; the pack is %.1f MiB",
+                  static_cast<double>(grew) / 1048576.0, static_cast<double>(allowed) / 1048576.0,
+                  static_cast<double>(pack.file_bytes()) / 1048576.0);
+    report(before != 0 && grew <= allowed, "pack: the weights read stay out of the process footprint", buf);
+}
+
 void loader_errors(Gpu& g, const std::string& path, const Synth& sy) {
     std::string err;
     mt::C3MetalPack pack;
@@ -704,6 +747,7 @@ int main() {
         parity_run(g, path, sy, mt::kC3MetalKvBF16, 8, true, "BF16 trunk:");
         parity_run(g, path, sy, mt::kC3MetalKvF32, 3, false, "BF16 trunk, FP32 KV:");
         serve_run(g, path, sy);
+        footprint_check(g, path, sy);
         loader_errors(g, path, sy);
         std::remove(path.c_str());
     }
