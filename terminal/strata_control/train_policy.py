@@ -1093,7 +1093,8 @@ _SETUP_PLACES = ("menu_families", "mac_setup", "mac_control_setup", "sycl_setup"
 #: install_<family>(a, family, ...).  A name main() calls that is not in this list stops the hook: a new path has to be read first.
 _SETUP_REVIEWED = ("feed_models_setup", "intel_control_setup", "ling32_intel_setup", "nemochonk_intel_setup", "mac_control_setup", "mac_hy4_setup", "mac_inkling_setup",
                    "mac_ling32_setup", "mac_nemochonk_setup", "mac_qwen4_setup", "mac_setup", "sycl_setup", "install_own_path", "install_hy4_flash", "install_inkling2",
-                   "install_ling32_air", "install_nemochonk", "install_qwen4", "install_cascade3")
+                   "install_ling32_air", "install_nemochonk", "install_qwen4", "install_cascade3",
+                   "glimmer_intel_setup", "install_glimmer", "mac_glimmer_setup")          # the Muse-Glimmer 1.5 paths of upstream v0.2.38, read for this train: each ends in install_glimmer(a, family, ...), which the hook wraps; its files come through glimmer_family.urls_for into download() (the guarded opener), with the sha256 pins of data/glimmer-sources.json
 #: the title main() prints on a PC when no family is named: "Strata - " + this + " on a normal PC ..." (the hook puts the train's name there)
 _PC_TITLE = ("Qwen3.8-Flash-Next", " on a normal PC")
 #: main()'s RAM lines on a PC, in the pieces main() holds.  main() judges every PC by the smallest size of its main engine's models (MODELS), before
@@ -1851,6 +1852,7 @@ DIRECT_FETCH_REVIEWED = {
     "tools/serve_load.py": "the chat API of the Strata server it loads",
     "tools/ab_engine.py": "the chat API of a server on 127.0.0.1",
     "tools/agent_turns_bench.py": "the chat API of a server on 127.0.0.1",
+    "setup.py": "the stale-server probe _probe_strata_health (upstream v0.2.38): a /health check of a Strata server already on this computer's 127.0.0.1, before a start writes over its port; nothing is downloaded through it",
 }
 _FETCH_CALLS = ("urlopen", "build_opener", "urlretrieve", "OpenerDirector", "HTTPConnection", "HTTPSConnection", "create_connection", "open_connection")
 _SOCKET = "socket"              # socket.socket: counted as the class of its module (`socket.socket(...)`) and where it is imported by name; the module's own name is not a use

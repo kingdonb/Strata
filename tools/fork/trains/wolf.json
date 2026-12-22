@@ -17,7 +17,7 @@
   {"os": "macos-15", "target": "darwin-arm64", "platform": "macos-arm64", "rehearsal": "on-request"}
  ],
  "feed": {
-  "shapes": ["inkling2", "nemochonk", "cascade3"],
+  "shapes": ["inkling2", "nemochonk", "cascade3", "glimmer"],
   "fork_shapes": ["cascade3"],
   "main_engine": false,
   "drafters": false,
@@ -46,6 +46,7 @@
    "terminal/data/dflash2-tuned/LICENSE",
    "terminal/data/dflash2-tuned/NOTICE.md",
    "terminal/data/gguf_fingerprints.json",
+   "terminal/data/glimmer-sources.json",
    "terminal/data/inkling-sources.json",
    "terminal/data/ling32-ranks.json",
    "terminal/data/nemochonk-chat_template.jinja",
