@@ -5,15 +5,15 @@ results noted to `.scratch/path-parity-notes.md` as each step lands.
 
 ## Build the measurement
 
-- [ ] Create the feature branch off current `main`; note the base commit in `.scratch/path-parity-notes.md`.
-- [ ] Write `engine/src/cascade3/c3_path_parity.hpp`: `c3_path_parity_top2` (top1, top1_val,
+- [x] Create the feature branch off current `main`; note the base commit in `.scratch/path-parity-notes.md`.
+- [x] Write `engine/src/cascade3/c3_path_parity.hpp`: `c3_path_parity_top2` (top1, top1_val,
       gap = top1 - top2; ties -> lower id), `C3PathParityFlip`, `C3PathParityReport`
       (add(), counters: positions / flips / overall max_abs / sum_abs; flip list, capped 32
       for printing) — pure C++, no CUDA, no engine includes.
-- [ ] Write `engine/src/cascade3/c3_path_parity_test.cpp`: synthetic rows — clear winner,
+- [x] Write `engine/src/cascade3/c3_path_parity_test.cpp`: synthetic rows — clear winner,
       exact tie (lower id wins), near-tie gap ordering, hand-checked max/mean abs on a known
       delta pattern, a two-row report's counters and flip record.
-- [ ] Register the test in `engine/src/cascade3/CMakeLists.txt` beside `c3_logits_dump_test`
+- [x] Register the test in `engine/src/cascade3/CMakeLists.txt` beside `c3_logits_dump_test`
       (CPU only, `-Wall -Wextra`, TIMEOUT property, `add_test` in the tests block).
 - [ ] Add `C3GpuEngine::prefill_chunk_rows` (`gpu/c3_gpu_engine.hpp/.cu`): the
       `prefill_chunk(..., nullptr, false, stream)` trunk road, then the per-position
