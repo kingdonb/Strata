@@ -1,8 +1,10 @@
 // engine/src/cascade3/gpu/c3_cpu_moe_pool.hpp - the Cascade-3 concurrent CPU-miss MoE
-// worker pool: a small reusable pool that runs 1..6 missed routed experts in host RAM
-// while the GPU serves the resident hits and the shared expert (Part 2 wires the overlap
-// into C3GpuEngine::decode_step()).  Header-only, std-only, zero CUDA types - it compiles
-// compiles and its test runs on any Mac/Linux/Windows CPU box.  The spin-then-park shape
+// worker pool: a small reusable pool that runs missed routed experts in host RAM while the
+// GPU serves the resident hits and the shared expert.  Decode_step() dispatches a token's
+// 1..6 off-card routed experts (PR #143); the chunked prefill dispatches its low-count cold
+// experts, one job per (token, expert) pair (the prefill-side hybrid).  Header-only,
+// std-only, zero CUDA types - it compiles and its test runs on any Mac/Linux/Windows CPU
+// box.  The spin-then-park shape
 // is the NemoChonk SYCL engine's proven pool (nemochonk/sycl/ncsy/ncsy_cpu_moe.hpp):
 // workers spin a few thousand pause/yield iterations waiting for a dispatch to stage
 // (the pool's phase flips to kPhaseRun), then sleep on a condition variable, so idle CPU
@@ -13,8 +15,9 @@
 // Every C3CpuExpertJob is one Q4G32 expert slot: the up matrix ([moe_inter] rows of
 // c3_q4g32_row_bytes(d_model) bytes) followed by the down matrix ([d_model] rows of
 // c3_q4g32_row_bytes(moe_inter) bytes) - the engine's one-contiguous-expert-per-slot
-// layout.  A dispatch runs the routed expert's two projections with the squared-ReLU
-// between them, over all jobs:
+// layout.  A dispatch runs each job's expert's two projections with the squared-ReLU
+// between them, over all jobs, each against the job's activation row (job.x, falling back
+// to the dispatch's shared x_norm when job.x is null - the decode path's one-token shape):
 //
 //   pass 1: the n_jobs * moe_inter up rows are claimed from an atomic counter in 4-row
 //           chunks (the kernel's tile); each chunk dots against x_norm and stores the
@@ -47,6 +50,9 @@
 //     matrix starts at expert + moe_inter * up_bytes.  Any other dims zero the outputs
 //     rather than read scratch garbage.
 //   - The destructor joins every worker; no in-flight dispatch (wait() first), no hangs.
+//   - Multi-token experts ride as one job per (token, expert) pair: every job names its
+//     own activation row (job.x) and its own output row (job.out) against the same expert
+//     slot, so a 1-3 token cold expert needs no dispatch-shape change and no barrier work.
 #pragma once
 
 #include <atomic>
@@ -73,6 +79,7 @@ namespace gpu {
 struct C3CpuExpertJob {
     const uint8_t* expert = nullptr;  // slot base: moe_inter up rows, then d_model down rows
     float* out = nullptr;             // [d_model] output; the routing-weight multiply stays with the caller
+    const float* x = nullptr;         // this job's [d_model] activation row; null = the dispatch's shared x_norm
 };
 
 class C3CpuMoePool {
@@ -297,7 +304,8 @@ inline void C3CpuMoePool::run_pass1_chunk(int chunk) {
         const int take = (moe_inter_ - row < n) ? (moe_inter_ - row) : n;
         const uint8_t* base = jobs_[job].expert + static_cast<size_t>(row) * up_rb_;
         float* dst = h_.data() + static_cast<size_t>(job) * static_cast<size_t>(moe_inter_) + row;
-        quant::c3_q4g32_gemv_rows_cpu(base, x_, d_model_, take, dst, /*apply_squ_relu=*/true);
+        const float* xj = jobs_[job].x != nullptr ? jobs_[job].x : x_;
+        quant::c3_q4g32_gemv_rows_cpu(base, xj, d_model_, take, dst, /*apply_squ_relu=*/true);
         r += take;
         n -= take;
     }

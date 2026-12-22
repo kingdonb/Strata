@@ -23,6 +23,8 @@ MODEL_IDS = (
     "nemotron-h-moe",
 )
 
+FAMILY = "cascade-3"   # /health's family string (strata_control/cascade3_family.py's FAMILY)
+
 ENABLE_THINKING_DEFAULT = True
 TRUNCATE_HISTORY_THINKING_DEFAULT = True
 HAS_VISION = False

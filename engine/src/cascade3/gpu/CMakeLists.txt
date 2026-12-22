@@ -80,6 +80,13 @@ if("CUDA" IN_LIST _c3_gpu_languages)
     add_executable(c3_gpu_kvq_cuda_test c3_gpu_kvq_cuda_test.cu)
     target_link_libraries(c3_gpu_kvq_cuda_test PRIVATE c3_gpu_engine)
     add_test(NAME c3_gpu_kvq_cuda_test COMMAND c3_gpu_kvq_cuda_test)
+    # The --prefill-parity conv gate's drift probe: the chunked prefill's in_proj GEMM
+    # (n tokens) vs the decode path's GEMV (n = 1) on identical in_proj-shaped BF16 inputs,
+    # layer-round by layer-round - report-only, the measured table grounds the conv gate's
+    # margin.  Same skip-without-a-card shape as the sampler's test.
+    add_executable(c3_gpu_cublas_drift_test c3_gpu_cublas_drift_test.cu)
+    target_link_libraries(c3_gpu_cublas_drift_test PRIVATE c3_gpu_engine)
+    add_test(NAME c3_gpu_cublas_drift_test COMMAND c3_gpu_cublas_drift_test)
     set(_c3_gpu_engine "on")
 endif()
 

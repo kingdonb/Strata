@@ -125,6 +125,10 @@ int c3_gpu_bridge_pool_slots(C3GpuBridge engine);
 int c3_gpu_bridge_cpu_miss_active(C3GpuBridge engine);
 int c3_gpu_bridge_cpu_miss_threads(C3GpuBridge engine);
 
+// The prefill-side hybrid's STRATA_CPU_PREFILL_MAX_TOKENS threshold (0 when the prefill
+// path is dormant); the startup log prints it beside the decode cpu-miss line.
+int c3_gpu_bridge_cpu_prefill_max_tokens(C3GpuBridge engine);
+
 // The step counters (C3GpuPerfStats: the routed-expert acquires' outcome and the bytes
 // the misses streamed host -> device) and their reset - the serving side's per-request
 // perf line reads one window, the request's prefill clears it.
@@ -203,6 +207,22 @@ int c3_gpu_bridge_prefill_chunk(C3GpuBridge engine, int slot, const int* tokens,
 
 // The largest token count the chunked prefill accepts (init's chunk-scratch sizing).
 int c3_gpu_bridge_prefill_chunk_max(C3GpuBridge engine);
+
+// The chunked prefill's sampled form (a sampled request's prompt): the whole prompt
+// prefills in chunks and the card's sampled-decode kernels answer from the last chunk
+// token's lm_head row (decode_step_sample_gpu's tail), ONLY 4 bytes coming back - no
+// trailing single-token decode_step.  `params` carries the request's temperature / top_p /
+// top_k, `u` the host draw (c3_gpu_draw01 off the request's splitmix64 stream: drawn
+// exactly once per sampled step).  *out_last_token is the picked id, or -1: the card's
+// candidate set could not answer exactly (an overflow past its 1024-candidate scratch, or
+// a nucleus reaching past the cutoff) and the full row has been staged into
+// c3_gpu_bridge_host_logits - the caller then samples exactly on the host with the SAME u
+// (c3_gpu_sample_token_u), no second draw, keeping the splitmix64 progression at one draw
+// per step.  A temperature <= 0 is a caller bug (greedy rides the argmax tail).
+// C3GpuEngine::prefill_chunk.
+int c3_gpu_bridge_prefill_chunk_sample(C3GpuBridge engine, int slot, const int* tokens,
+                                       int n_tokens, int* out_last_token,
+                                       const C3SampleParams& params, float u, void* stream);
 
 // Debug readbacks for the chunked-vs-sequential parity check only - not part of the
 // serving path.  Both copy on `stream` and synchronize, so the host bytes are ready when

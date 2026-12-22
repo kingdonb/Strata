@@ -49,3 +49,11 @@ def test_default_serve_flags():
     override = c3k.default_serve_flags({"enable_thinking": False, "truncate_history_thinking": False})
     assert override["enable_thinking"] is False
     assert override["truncate_history_thinking"] is False
+
+
+def test_family_string():
+    # /health reports this verbatim (server.py's set_family chain names it when the engine is
+    # the Cascade-3 one); the catalog's family module spells it the same way, and a client
+    # asking for the family name stays accepted (check_model's MODEL_IDS aliases).
+    assert c3k.FAMILY == "cascade-3"
+    assert c3k.FAMILY in c3k.MODEL_IDS

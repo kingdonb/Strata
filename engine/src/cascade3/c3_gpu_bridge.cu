@@ -96,6 +96,10 @@ int c3_gpu_bridge_cpu_miss_threads(C3GpuBridge engine) {
     return engine == nullptr ? 0 : impl(engine).cpu_miss_threads();
 }
 
+int c3_gpu_bridge_cpu_prefill_max_tokens(C3GpuBridge engine) {
+    return engine == nullptr ? 0 : impl(engine).cpu_prefill_max_tokens();
+}
+
 C3GpuPerfStats c3_gpu_bridge_perf_stats(C3GpuBridge engine) {
     return engine == nullptr ? C3GpuPerfStats{} : impl(engine).perf_stats();
 }
@@ -216,6 +220,15 @@ int c3_gpu_bridge_prefill_chunk(C3GpuBridge engine, int slot, const int* tokens,
 
 int c3_gpu_bridge_prefill_chunk_max(C3GpuBridge engine) {
     return engine == nullptr ? 0 : impl(engine).prefill_chunk_max();
+}
+
+int c3_gpu_bridge_prefill_chunk_sample(C3GpuBridge engine, int slot, const int* tokens,
+                                       int n_tokens, int* out_last_token,
+                                       const C3SampleParams& params, float u, void* stream) {
+    if (engine == nullptr) return cudaErrorInvalidValue;
+    return static_cast<int>(impl(engine).prefill_chunk(slot, tokens, n_tokens, out_last_token,
+                                                       true, static_cast<cudaStream_t>(stream),
+                                                       &params, u));
 }
 
 int c3_gpu_bridge_debug_read_hidden(C3GpuBridge engine, int slot, float* host, void* stream) {
