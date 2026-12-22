@@ -47,7 +47,8 @@ jobs:
             terminal/tests/terminal/test_fork_wolf_release.py \
             terminal/serve/test_cascade3_dialect.py \
             terminal/serve/test_cascade3_kind.py \
-            tools/test_cascade3_reference.py
+            tools/test_cascade3_reference.py \
+            tools/test_cascade3_pack_compare.py
       - name: Cascade-3 engine, CPU build and its tests
         run: |
           cmake -S engine/src/cascade3 -B "$RUNNER_TEMP/c3" -DSTRATA_CASCADE3_MAIN=ON
