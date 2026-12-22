@@ -24,10 +24,9 @@
       (gid order, up then down, byte sizes from the engine's contracts) + parallel pread
 - [x] Add the one-line load log (parallel width + expert read seconds); keep the existing
       `gpu: trunk uploaded` line's meaning
-- [ ] Validate: standalone CMake + CTest (`engine/src/cascade3`) 100% pass;
+- [x] Validate: standalone CMake + CTest (`engine/src/cascade3`) 100% pass;
       `python3 tools/check_no_ggml.py --sources` = 0 problems
-- [ ] Validate: CUDA 13.0.2 Docker compile sm_89 + sm_120 with `-Wall -Wextra`
-      (`nvidia/cuda:13.0.2-devel-ubuntu24.04`, `-DCMAKE_CUDA_ARCHITECTURES=89/120`)
+- [~] Validate: CUDA 13.0.2 Docker compile sm_89 + sm_120 with `-Wall -Wextra`
 - [ ] Validate: ONE quick GPU startup load test on the RTX 4000 SFF Ada (`timeout 120`):
       identical warmup token vs the pre-change build, before/after load seconds recorded
       with machine + pack named
