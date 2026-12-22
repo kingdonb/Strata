@@ -89,17 +89,26 @@
       claim (4 of 6 chat prompts, 2 prose divergences reported), the parity gate, the
       measured RTX 4000 numbers (labelled: a repeated-block prompt the model can copy,
       sandbox Ada); plain-words style, measured claims only
-- [~] Clean up `.scratch/` artifacts (keep nothing in the commit - verified: 0 tracked
+- [x] Clean up `.scratch/` artifacts (keep nothing in the commit - verified: 0 tracked
       .scratch files, working tree clean), then propose the PR on kingdonb/Strata only via
       `propose_pull_request` (repository `Strata`): branch `feature/001104-cascade-3-lossless`,
       title `[Engine] Cascade-3: suffix/n-gram speculative drafting (dual-table drafter)`,
       `.github/pull_request_template.md` filled verbatim and in order, the six-prompt table
       attached, "Not run: Metal build, RTX 5060 Ti, sm_120 real-GPU run (compile-only)",
-      note that the spec task is the linked scope approval - proposal prp_01maf25y2nrb3r2dxwqc6j8tz0
-      submitted 2026-12-22, awaiting the user's approval
-- [x] Proposed follow-up ticket (documented, NOT implemented here): bit-exact batched verify -
-      strided-batched GEMV semantics for the verify trunk's lm_head/tail (or the
-      device-driven MoE-routing road) so the verify trunk's argmax equals `decode_step`'s
-      at every position; required before the drafted road can claim seed-replay
-      losslessness beyond high-margin workloads (recorded in tasks.md, design.md and the
-      PR's Limits section)
+      note that the spec task is the linked scope approval - PR #166 opened, then **parked
+      as Draft by the reviewer's verdict: not for merge as it stands** (output identity is
+      measured, not guaranteed; 0.92x-1.19x on real chat prompts is no user-visible gain;
+      the C3StepFn contract change would tax the in-flight prefix-cache work). Worth keeping,
+      on the branch: c3_suffix_drafter.hpp + tests, verify_chunk, the over-read stash test,
+      and the chunk-vs-decode argmax-disagreement finding. Work on this branch is STOPPED per
+      the reviewer (2026-12-22): no more commits, no tuning, no bit-exact verify here.
+- [x] Proposed follow-up ticket (documented, NOT implemented here; now scheduled by the
+      reviewer as spec task spt_01mafry4txzy1pbvvkwmedez8v): measure how often the chunk
+      path and `decode_step` disagree on argmax over the harness prompt set, and whether a
+      verify pass with decode-identical numerics is affordable; only if that works does
+      PR #166 come back
+
+## Verdict
+
+PR #166 parked as Draft 2026-12-22 - a finished investigation, not a failure. The PR body was
+praised in form (led with 4 of 6, divergences not hidden). Sandbox to be left clean, GPU released.
