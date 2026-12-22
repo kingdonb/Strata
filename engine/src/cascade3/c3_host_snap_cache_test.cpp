@@ -97,6 +97,46 @@ void test_byte_math() {
           "the 24 chunks make the plan's 6,144 B/token");
 }
 
+// --- 1b. the dtype-parameterized byte math ---
+
+void test_dtype_bytes() {
+    std::printf("c3_host_snap_cache_test: the dtype-parameterized byte math\n");
+    check(c3_host_snap_kv_bytes(1, C3KvDtype::Q8) == 3120,
+          "one q8 token: 3,120 B (24 planes x 130)");
+    check(c3_host_snap_kv_bytes(1, C3KvDtype::FP8) == 3120, "one fp8 token: the same 3,120 B");
+    check(c3_host_snap_kv_bytes(16384, C3KvDtype::Q8) == 51118080ull,
+          "16K q8 tokens: 51,118,080 B");
+    check(c3_host_snap_kv_bytes(131072, C3KvDtype::Q8) == 408944640ull,
+          "128K q8 tokens: 408,944,640 B");
+    check(c3_host_snap_plane_chunk_bytes(4, C3KvDtype::Q8) == 520,
+          "one plane's q8 chunk at kv_pos 4: 4 x 130 = 520 B");
+    check(c3_host_snap_plane_chunk_bytes(4, C3KvDtype::BF16) == 1024,
+          "one plane's bf16 chunk at kv_pos 4: 4 x 256 = 1024 B");
+
+    // A q8-tagged snapshot saves when its bytes match the q8 rate, and a bf16-sized buffer
+    // under a q8 tag is refused (the rate and the tag must agree).
+    const size_t budget = 4ull * 1024ull * 1024ull * 1024ull;
+    C3HostSnapCache cache;
+    C3HostSnap q8 = make_snap(16, 7);
+    q8.kv_dtype = C3KvDtype::Q8;
+    check(c3_host_snap_save(cache, std::move(q8), budget, kC3HostSnapMaxEntries) == kC3HostSnapNone,
+          "a q8 tag with bf16-sized KV bytes is refused");
+    check(cache.entries.empty(), "the refusal saves nothing");
+
+    C3HostSnap q8_ok = make_snap(16, 7);
+    q8_ok.kv_dtype = C3KvDtype::Q8;
+    q8_ok.kv.resize(c3_host_snap_kv_bytes(16, C3KvDtype::Q8));
+    SplitMix64(7).fill(q8_ok.kv);
+    const size_t idx = c3_host_snap_save(cache, std::move(q8_ok), budget, kC3HostSnapMaxEntries);
+    check(idx != kC3HostSnapNone && cache.bytes == c3_host_snap_bytes(16, C3KvDtype::Q8),
+          "a q8 snapshot saves at the q8 rate and books the q8 bytes");
+    size_t reuse = 0;
+    std::vector<int> prompt(static_cast<size_t>(17));
+    for (int i = 0; i < 17; ++i) prompt[static_cast<size_t>(i)] = i;
+    check(c3_host_snap_lookup(cache, prompt, reuse) == idx && reuse == 16,
+          "the q8 snapshot is found by the prompt like any other");
+}
+
 // --- 2. the KV chunk layout vs the device planes ---
 
 void test_chunk_layout() {
@@ -348,6 +388,7 @@ void test_slice_bounds() {
 
 int main() {
     test_byte_math();
+    test_dtype_bytes();
     test_chunk_layout();
     test_save_guards();
     test_eviction();
