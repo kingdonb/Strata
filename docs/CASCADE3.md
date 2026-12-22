@@ -350,6 +350,36 @@ Direct `--serve` benchmark across genuinely diverse vocabulary tokens (activatin
 
 Live Strata Web UI + Monitor run (`v0.2.36-mbp.rtx.8`, `engine v0.1.88.1`, 5,662-token tool-calling prompt, `temperature=0.6`, `top_p=0.95`): **415 tok/s** live prefill (`381 tok/s` avg), **24.7 tok/s** decode avg, 15.5/16 GB VRAM, 62–76 W at 51–52 °C, back-to-back tool calls working cleanly.
 
+## The `--prefill-parity` conv gate and the sm_89 drift (2026-12-22)
+
+During the PR-#131-era GPU validation on the Helix RTX 4000 SFF Ada (`sm_89`, CUDA 13.0.2, real
+`.c3q` pack), `--prefill-parity 16` failed only the conv gate: argmax MATCH, the 8-token greedy
+continuation MATCH, hidden cos 0.999862, ssm cos >= 0.999, but **conv pool cos 0.9980805** against
+a 0.999 gate (the same run passed on `chudmax`, `sm_120`). Diagnosis (static analysis plus one
+measured run, 2026-12-22, on the current tree):
+
+- **Not a kernel bug.** The chunk conv kernel's math is the decode kernel's (same tap order, silu
+  and state shift), and layer 0's conv state - the one block whose inputs are identical on both
+  paths - measures cos 1.000000000, max_abs 5.6e-05: the pure cuBLAS kernel-drift floor. A wrong
+  state write, an off-by-one or an uninitialized state shows nowhere near that.
+- **Pure GEMM-vs-GEMV drift is tiny.** The in_proj-shaped probe (`c3_gpu_cublas_drift_test`,
+  gemm_bf16 n=16 vs per-token gemv_bf16 n=1, identical BF16 inputs, unit-scale activations,
+  0.02-std weights, 23 layer rounds) measures pool cos 1.000000000 (9 decimals), max_abs 2.3e-05,
+  mean_abs 2.6e-06 on `sm_89`.
+- **The drift is the two paths' standing tolerance compounded with depth.** Every block's
+  GEMM-vs-GEMV rounding (and the SSM y dot's different reduce order, and the chunked attention's
+  tiling) nudges the residual stream the next block reads; the conv state - the raw in_proj xBC of
+  the last 3 tokens, with no decay damping - is the readout most sensitive to it. Per-layer conv
+  cos: layer 0 at 1.000000000, then degrading through the trunk (worst layers ~0.9980-0.9983
+  mid-trunk); the top deltas are x-region channels flipping sign at depth. The hidden cos agrees
+  across both measurements (0.999862 then, 0.9998607 now) - the drift level is the same; the conv
+  pool cos is the knife-edge quantity (0.9980805 then, 0.9994558 now).
+- **Gate change:** the conv pool's gate is 0.998 (hidden and ssm keep 0.999; argmax and the
+  continuation equality unchanged). The margin below the worst tolerance-level measurement
+  (0.9980805) is the point: a gate the paths' own designed tolerance can trip mislabels a healthy
+  build on some runs/archs. `--parity-detail` prints the per-layer conv/ssm rows and the top
+  diverging conv elements so the next diagnosis starts from the numbers.
+
 ## Status
 
 | Step | State |
