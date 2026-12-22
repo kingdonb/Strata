@@ -8702,7 +8702,8 @@ def choices_from_config(cfg_path: Path) -> dict:
         vis = cfg.get("vision")
         kv_dtype = None
         if d.get("cascade3"):
-            raw = val("--kv-dtype")
+            at = a.index("--kv-dtype") if "--kv-dtype" in a else -1
+            raw = a[at + 1] if 0 <= at and at + 1 < len(a) else None
             kv_dtype = cascade3_family.KV_DTYPE_ALIASES.get(str(raw or "").strip().lower()) if raw else None
         return {"family": own, "model": size, "context": int(ctx) if ctx and ctx.isdigit() else None, "kv": None,
                 "vision": ("yes" if (cfg.get(nemochonk_family.VISION_CONFIG_KEY) or "--vision" in a) else "none") if d.get("nemochonk") else ("yes" if ("--vision" in a or "--vision-shard" in a) else "none") if (d.get("hy4") or d.get("inkling") or d.get("ling32") or d.get("qwen4")) else (("gpu" if vis.get("gpu") else "cpu") if isinstance(vis, dict) else "none"),

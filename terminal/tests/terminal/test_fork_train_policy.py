@@ -2118,8 +2118,11 @@ class BakedCopy(unittest.TestCase):
         self.assertEqual(baked["visible"], ["cascade3_visible", "inkling_visible", "nemochonk_visible"])
         self.assertLessEqual(set(baked["scan"]), {INKLING, NEMOCHONK, CASCADE})
         for label, rec in baked["recommend"].items():
-            self.assertEqual(rec["listed"], sorted([INKLING, NEMOCHONK, CASCADE]), label)
-            self.assertEqual(rec["rows"], sorted([INKLING, NEMOCHONK, CASCADE]), label)
+            want = sorted([INKLING, NEMOCHONK, CASCADE])
+            if "Mac" in label:
+                want = sorted([INKLING, NEMOCHONK])          # no Cascade-3 on a Mac: strata-cascade3 is CUDA-only, and setup on darwin routes to metal/setup_mac.py
+            self.assertEqual(rec["listed"], want, label)
+            self.assertEqual(rec["rows"], want, label)
         self.assertEqual(sorted(baked["applied"]), APPLIED_IN_BAKED)            # (the hooks of the modules this child loaded)
         # the size table too: an unknown --model, "did you mean" and the install tool's choices are made from it
         mine = set(baked["sizes"][INKLING]) | set(baked["sizes"][NEMOCHONK]) | set(baked["sizes"][CASCADE])

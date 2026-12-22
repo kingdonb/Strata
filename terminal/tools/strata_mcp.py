@@ -2302,22 +2302,8 @@ class Strata:
                 if sizes:
                     out.append({"family": f, "title": fd["title"], "about": fd.get("about"), "experimental": False,
                                 "images": True, "sizes": sizes})
-        if self.cascade3_visible():                     # NVIDIA Nemotron-Labs-Cascade-3-30B-A3B (Q4G32 .c3q pack, strata-cascade3 CUDA 13 engine)
-            for f, fd in (getattr(S, "CASCADE3_FAMILIES", None) or {}).items():
-                sizes = []
-                for m in self.sizes_of(models, f):
-                    d = self.cascade3_size(f, m)
-                    if not d:
-                        continue
-                    tag = (fd.get("tag", "") + m).lower()
-                    sizes.append({"model": m, "about": d["about"], "download_gb": d["download_gb"],
-                                  "experimental": False, "images": False,
-                                  "ram_needed_gb": d["ram_gb"], "experts_gb": d.get("arena_gb"), "mem_total": False,
-                                  "memory_gb": d["footprint_gb"], "fit_gb": d["footprint_gb"],
-                                  "on_this_pc": "fits", **self.installed_row(have, f, m, tag), "gpu_options": None})
-                if sizes:
-                    out.append({"family": f, "title": fd["title"], "about": fd.get("about"), "experimental": False,
-                                "images": False, "sizes": sizes})
+        # (no Cascade-3 on a Mac: strata-cascade3 is the CUDA 13 engine, and setup on darwin routes every
+        # non-Control install to metal/setup_mac.py, so the model can never be set up here)
         if self.nemochonk_visible():                    # Mistral 5 NemoChonk-Nano-95B-A7B on a Mac: one memory pool (strata_control/nemochonk_fit.py), the Metal engine
             usable = self.engine_gpus(hw) or ([{"vendor": "apple", "unified_gb": ram, "usable": True, "arch": "apple-gpu"}] if ram else [])
             for f, fd in (getattr(S, "NEMOCHONK_FAMILIES", None) or {}).items():

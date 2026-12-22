@@ -117,12 +117,12 @@ def engine_args(
         ENGINE_FLAGS["slots"], str(max(1, int(slots))),
     ]
     if kv_dtype is not None:
-        want = str(kv_dtype).strip().lower()
-        if want not in F.KV_DTYPE_RATES:
+        want = str(kv_dtype).strip()
+        if want not in F.KV_DTYPE_RATES:                 # exact engine spellings only: c3_main's parser is case-sensitive and would die
             raise ValueError(f"kv_dtype is bf16, q8 or fp8, not {kv_dtype!r}")
         args.extend([ENGINE_FLAGS["kv_dtype"], want])
     if elastic_kv is not None:
-        mode = str(elastic_kv).strip().lower()
+        mode = str(elastic_kv).strip()
         if mode not in ("on", "off", "auto"):
             raise ValueError(f"elastic_kv is on, off or auto, not {elastic_kv!r}")
         args.extend([ENGINE_FLAGS["elastic_kv"], mode])

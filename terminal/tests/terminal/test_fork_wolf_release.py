@@ -374,11 +374,12 @@ class TrainFile(Scratch):
             for word in ("k8v8", "k8v4"):
                 self.assertEqual(settings.safe_inkling_kv(word, backend), ("fp8", True), (word, backend))
                 self.assertIn("using --kv fp8 instead", settings.inkling_kv_note(word, backend))
-        self.assertIn("The other words the option takes (`int8`, `q4_0`, `bf16`, `q8_0`) are not formats of Inkling-2-Mini: the start says so and the engine "
+        self.assertIn("The other words the option takes (`int8`, `q4_0`, `bf16`, `q8_0`, `q8`) are not formats of Inkling-2-Mini: the start says so and the engine "
                       "keeps its own default.", kv)
+        self.assertIn("Cascade-3 reads `bf16`, `q8` and `fp8` as its `--kv-dtype`", kv)
         self.assertNotIn("Any other word", kv)                                       # a word outside the option's list is not such a word: it ends the command
         others = [word for word in settings.KV_MODES if word not in settings.inkling_kv_modes("cuda")]
-        self.assertEqual(others, ["int8", "q4_0", "bf16", "q8_0"])                   # the four the sentence names, and no fifth
+        self.assertEqual(others, ["int8", "q4_0", "bf16", "q8_0", "q8"])              # the five the sentence names, and no sixth (q8: Cascade-3's KV dtype)
         for backend in ("cuda", "hip", "sycl", "metal"):
             for word in others:
                 self.assertEqual(settings.safe_inkling_kv(word, backend), (None, False), (word, backend))
@@ -390,7 +391,8 @@ class TrainFile(Scratch):
         with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()) as said:
             parser.parse_args(["launch", "--kv", "q5"])
         self.assertEqual(stop.exception.code, 2)
-        self.assertIn("'q5' is not a memory format. Choose one of: int8, q4_0, k8v4, fp16, fp8, k8v8, bf16, q8_0.", said.getvalue())
+        self.assertIn("'q5' is not a memory format.", said.getvalue())
+        self.assertIn("Choose one of: int8, q4_0, k8v4, fp16, fp8, k8v8, bf16, q8_0, q8.", said.getvalue())       # q8: Cascade-3's KV dtype joined the option's words
         self.assertIn("NemoChonk's Ultra and Compact builds are started without `--kv`", kv)
         self.assertEqual(nemochonk_family.BUILDS, ("Ultra", "Compact"))
         self.assertNotIn("--kv", nemochonk_fit.PACK_ENGINE_FLAGS.values())
