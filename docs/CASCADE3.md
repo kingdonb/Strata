@@ -483,6 +483,51 @@ as CUDA Graphs and replays each with one `cudaGraphLaunch`:
   against 245.0 without (+12.6%), prefill 3245.9 vs 3267.5 tok/s (unchanged, the prefill path
   is not graphed). Published numbers still come from `chudmax`.
 
+## Comparing two packs
+
+The quality harness measures how far one pack's output moves from another's on the same inputs, so a quant
+ticket can put a quality number next to its speed number. Two commands do it.
+
+Dump the per-position logits for a token file (`engine/src/cascade3/c3_logits_dump.hpp` is the format; slice
+1, PR #164, added it). Rows come out in token-file order, one per teacher-forced input token — the token file
+is consumed verbatim, no sampling:
+
+```
+strata-cascade3 --logits-dump base.c3logits --pack shipped.c3q --parity-tokens-file tools/cascade3_prompts/prose-01-short.ids --backend cpu
+strata-cascade3 --logits-dump cand.c3logits --pack new.c3q     --parity-tokens-file tools/cascade3_prompts/prose-01-short.ids --backend cpu
+```
+
+Then compare the two dumps:
+
+```
+python3 tools/cascade3_pack_compare.py base.c3logits cand.c3logits        # a fixed-width table
+python3 tools/cascade3_pack_compare.py base.c3logits cand.c3logits --json # one JSON object, for the ticket's notes
+```
+
+The numbers, all in nats:
+
+- **mean KL** — the average per-position KL divergence, baseline → candidate. Bigger is further from the pack
+  you ship. Identical packs give exactly 0 (see below).
+- **p99 KL** — the 99th percentile across positions: how bad the bad tail is, without one outlier hiding it.
+- **max KL** and its position — the single worst position.
+- **top-1 agreement** — the percent of positions where both packs' argmax is the same id (ties go to the
+  lower id, the engine's own greedy tie-break). This is the number closest to "does the model say the same
+  thing".
+- **the 5 worst positions** — position, KL, and both top-1 ids, for looking at what actually moved.
+
+Sizes: a dump is a 256-byte header plus one FP16 row per position — 256 KiB per row at the full 131,072
+vocab — so a 64-position dump is about 16 MiB and 2,000 positions about 500 MiB. The compare streams one row
+at a time in float64, so its own memory stays flat.
+
+The tool refuses to compare dumps that are not comparable, with a one-line reason: different token files
+(the header carries the token file's sha256 — the conservative rule is that even a reformatted copy of the
+same ids counts as different), different backends, different vocab or row counts, wrong format, or a
+truncated file. Two dumps of the same pack and token file are byte-identical (the header has no timestamp),
+so `cmp` clean or KL exactly 0 with 100% top-1 is the determinism check.
+
+The prompt files the tickets share live in `tools/cascade3_prompts/` (six prompts, prose/code/JSON, plus a
+64-id `-short` variant of each — see that directory's README for what they are and how the ids were made).
+
 ## Status
 
 | Step | State |

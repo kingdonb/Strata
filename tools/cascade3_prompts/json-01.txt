@@ -1,0 +1,22 @@
+The transcript below shows one turn of a coding assistant that was asked to check whether a file compiles. The assistant decides to run the compiler rather than guess, reads the error, and answers with the exact line the error points at. Two things in the exchange are worth noticing. The tool call carries the working directory and the command as separate fields, so the runner can sandbox one and not the other, and the tool result comes back as plain text, which the assistant quotes verbatim in its answer rather than paraphrasing.
+
+{
+  "role": "assistant",
+  "tool_calls": [
+    {
+      "name": "terminal",
+      "arguments": {
+        "command": "gcc -c src/parser.c -o build/parser.o",
+        "cwd": "/home/dev/app"
+      }
+    }
+  ]
+}
+
+{
+  "role": "tool",
+  "name": "terminal",
+  "content": "src/parser.c:48:9: error: use of undeclared identifier 'token_count'"
+}
+
+The assistant's reply, in plain words, is that line 48 of src/parser.c uses token_count before it is declared, and that the fix is either a declaration earlier in the file or an include of the header that owns it. The reply is short because the tool result was short. A transcript that pads the answer with restated context wastes the next reader's time, and a transcript that hides the command behind a summary hides the one thing a reviewer would want to check.

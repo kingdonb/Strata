@@ -1,0 +1,9 @@
+Here is a small function that computes a running average without keeping the whole series. It carries two numbers between calls: the running total and the count of items seen so far. The average of the first n items is the total divided by the count, and each new item adjusts the total and bumps the count, so the memory the function needs does not grow with the data.
+
+def running_average(new_value, state):
+    total, count = state
+    total = total + new_value
+    count = count + 1
+    return total / count, (total, count)
+
+The caller seeds the state with (0.0, 0) and then folds the values through, one at a time. The style looks old-fashioned next to a list comprehension that sums a slice, but it matters when the values arrive as a stream and there is no list to slice. The same two-number state answers a second question for free: subtract the average from the new value before folding it in, and you have a crude anomaly score for the stream. It is crude because a single spike drags the average toward itself and then hides, which is why the next refinement is usually a running variance, not a cleverer average.
