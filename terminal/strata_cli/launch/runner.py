@@ -472,6 +472,8 @@ def apply_choices(cfg: dict, s: S.LaunchSettings) -> dict:
         mapped = _c3.KV_DTYPE_ALIASES.get(str(s.kv or "").strip().lower())
         if mapped:
             put("--kv-dtype", mapped)                        # what this launch runs (setup writes the same: desc_matches re-runs it on a dtype change)
+        cfg["args"] = args
+        return cfg
     if s.family in ("glimmer",) or str(cfg.get("arch") or "").lower() == "muse-glimmer":
         from strata_control import glimmer_family as GF
         if s.context:

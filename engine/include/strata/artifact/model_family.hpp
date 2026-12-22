@@ -94,6 +94,7 @@ inline std::string model_family_not_supported(ModelFamily f) {
     if (f == ModelFamily::NemotronHMoe)
         return std::string(model_family_title(f)) + " (architecture '" + model_family_arch(f) +
                "') needs the Cascade-3 engine (engine/src/cascade3), which is not part of this build yet. "
+               "`strata --families` lists what this build runs";
     if (f == ModelFamily::MuseGlimmer)
         return std::string(model_family_title(f)) + " (architecture '" + model_family_arch(f) +
                "') needs a CUDA build made with -DSTRATA_BUILD_GLIMMER=ON; this build does not run it yet. "

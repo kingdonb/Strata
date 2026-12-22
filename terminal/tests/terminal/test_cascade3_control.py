@@ -188,6 +188,15 @@ class TestCascade3LaunchWiring(unittest.TestCase):
         mapped = R.apply_choices(cfg, S.LaunchSettings(family="cascade-3", kv="q8_0"))
         self.assertEqual(mapped["args"][mapped["args"].index("--kv-dtype") + 1], "q8")
 
+    def test_apply_choices_stops_at_cascade3(self):
+        """The Cascade-3 branch returns: nothing after it adds another engine's flags (strata-cascade3 takes --ctx, not --max-context)."""
+        cfg = {"family": "cascade-3", "arch": "nemotron_h_moe",
+               "args": ["--serve", "--pack", "/m/x.c3q", "--backend", "cuda", "--ctx", "131072", "--slots", "1"]}
+        out = R.apply_choices(cfg, S.LaunchSettings(family="cascade-3", context=262144, kv="q8", vision="off"))
+        self.assertEqual(out["args"], ["--serve", "--pack", "/m/x.c3q", "--backend", "cuda", "--ctx", "262144", "--slots", "1", "--kv-dtype", "q8"])
+        for flag in ("--max-context", "--context", "--kv", "--no-vision"):
+            self.assertNotIn(flag, out["args"])
+
     def test_setup_args_forward_dtype(self):
         r = object.__new__(R.Runner)
         r.s = S.LaunchSettings(family="cascade-3", model="Q4G32", kv="q8", vision="off")
