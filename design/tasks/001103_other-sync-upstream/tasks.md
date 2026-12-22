@@ -1,6 +1,6 @@
 # Implementation Tasks: Sync Upstream v0.2.38 and Allowlist Muse-Glimmer in Wolf Train
 
-- [ ] Fetch upstream tag: `git fetch https://github.com/Niko1221/Strata.git tag v0.2.38 --no-tags` (verify dereference = 91eb3c22e)
+- [~] Fetch upstream tag: `git fetch https://github.com/Niko1221/Strata.git tag v0.2.38 --no-tags` (verify dereference = 91eb3c22e)
 - [ ] Create branch `feature/001103-other-sync-upstream` from `main` and `git merge v0.2.38` with commit message `Merge tag 'v0.2.38' into feature/001103-other-sync-upstream`
 - [ ] Resolve the ~26 shared-file conflicts per design.md: AGENTS.md (upstream version bumps + keep fork lines), app/host files (union fork tool-approval/strata-gate + upstream glimmer), engine headers `gguf_reader.hpp`/`model_family.hpp` + `model_family_test.cpp`, `settings-register.json` (likely auto-merges), serve files (`frontend.py`, `server.py`, `http_api.py`, `test_family_name.py`), `setup.py`, launch/*.py, `models.py`/`shape_engine.py` (union CASCADE3_SHAPE + glimmer shape), `strata_mcp.py` (built-in tools + `glimmer_visible()`)
 - [ ] Verify no fork addition is lost: `git diff v0.2.38 HEAD` shows only fork additions (Cascade-3, Wolf, MCP, tool approval, private run configs)
