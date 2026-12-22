@@ -160,6 +160,11 @@ target_include_directories(c3_prefix_cache_test PRIVATE ${CMAKE_CURRENT_SOURCE_D
 add_executable(c3_host_snap_cache_test c3_host_snap_cache_test.cpp)
 target_include_directories(c3_host_snap_cache_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
+# The suffix/n-gram drafter's test: the tables' indexing, the proposal walk's recency and caps,
+# the collision-safe verification.  CPU only.
+add_executable(c3_suffix_drafter_test c3_suffix_drafter_test.cpp)
+target_include_directories(c3_suffix_drafter_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
 # The real-weights parity check: a real checkpoint's BF16 shards + Step 1 reference .npy files in, a
 # per-layer hidden-state and logits comparison out.  A tool, not a test: it needs files on disk (no
 # model and no references exist in CI), so it registers no ctest entry and the eight tests above stay
@@ -219,6 +224,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR OR STRATA_BUILD_TESTS)
   add_test(NAME c3_parallel_read_test COMMAND c3_parallel_read_test)
   set_tests_properties(c3_parallel_read_test PROPERTIES TIMEOUT 120)
   add_test(NAME c3_e2e_test COMMAND c3_e2e_test)
+  add_test(NAME c3_suffix_drafter_test COMMAND c3_suffix_drafter_test)
   add_test(NAME c3_prefix_cache_test COMMAND c3_prefix_cache_test)
   add_test(NAME c3_host_snap_cache_test COMMAND c3_host_snap_cache_test)
   set_tests_properties(c3_cpu_moe_pool_test PROPERTIES TIMEOUT 300)
