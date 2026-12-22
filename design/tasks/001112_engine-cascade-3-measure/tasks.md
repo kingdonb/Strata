@@ -71,16 +71,21 @@ results noted to `.scratch/path-parity-notes.md` as each step lands.
 
 ## Document and ship
 
-- [~] Add the `docs/CASCADE3.md` section "Prefill path vs decode path": the mode's command,
+- [x] Add the `docs/CASCADE3.md` section "Prefill path vs decode path": the mode's command,
       the machine (RTX 4000 SFF Ada, sm_89, CUDA 13.0.2), the 8-input table, the
       near-ties paragraph, and the "what this does not cover" line (chunk size is the serving
-      chunk; one seed-free greedy comparison per position).
+      chunk; one seed-free greedy comparison per position). Slice 1 carries the six-file
+      table; slice 2 extends it to the 8 inputs.
 - [x] If a cheap fix showed itself, add one sentence naming the proposed follow-up ticket —
       no fix in this PR.
 - [~] Self-review the diff against the scope guards (no serving change, no metal edits, no
+      lossless-branch merges); clean `.scratch/` artifacts out of the git status.
+- [x] Self-review the diff against the scope guards (no serving change, no metal edits, no
       lossless-branch merges); clean `.scratch/` artifacts out of the git status.
 - [~] Rebase onto `main` (say which commit), open the PR titled
       `[Engine] Cascade-3: --path-parity, measure prefill-vs-decode top-1 divergence`; body:
       the table, the run list (command + machine + count per check: ctest, cleanroom, Docker
       compiles, the 8 GPU runs) and the Not-run list (RTX 5060 Ti, sm_120 hardware, Metal
-      build, full `tools/check`).
+      build, full `tools/check`). Slice 1 proposed (awaiting approval; branch merged with
+      `main` at `810d8cb23`); slice 2 (chat prompts, 111 lines) proposed on
+      `feature/001112-cascade-3-chat-prompts`, push pending branch approval.
