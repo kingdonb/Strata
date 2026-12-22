@@ -1,0 +1,7 @@
+Below is the request a monitoring client sends for the last hour of a sensor's readings, and the response the service returns. The request asks for a window, a maximum number of points, and the aggregation it prefers. The response carries the points it kept, the aggregation actually applied, and the window it really served.
+
+{"query": {"stream": "temperature", "from": "2026-12-22T09:00:00Z", "to": "2026-12-22T10:00:00Z", "max_points": 60, "aggregation": "mean"}}
+
+{"points": [{"t": "2026-12-22T09:00:00Z", "v": 21.4}, {"t": "2026-12-22T09:01:00Z", "v": 21.6}], "aggregation": "mean", "window": {"from": "2026-12-22T09:00:00Z", "to": "2026-12-22T09:01:00Z"}, "truncated": true}
+
+The interesting field is truncated. It tells the client the response is a prefix of what it asked for, so a client that assumes the window is complete will chart a flat line after it. The rule the two sides share is simple: say what you did not do, in the same message that says what you did.

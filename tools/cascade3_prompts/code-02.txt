@@ -1,0 +1,12 @@
+A loop that retries a flaky network call is easy to write and easy to get subtly wrong. The version below tries the call up to five times, waits between tries, and gives up with the last error if every attempt fails. The details that matter are the ones people skip: the sleep grows each round so a struggling server gets breathing room, and the exit status of the final attempt is what the script reports, so a caller upstream can tell a timeout apart from a refused connection.
+
+for attempt in 1 2 3 4 5; do
+  if curl --max-time 10 -fsS "$URL"; then
+    exit 0
+  fi
+  sleep $((attempt * attempt))
+done
+echo "giving up after 5 attempts" >&2
+exit 1
+
+Two refinements are worth the extra lines once the script matters. First, only retry the errors that can plausibly succeed on a second try; a DNS failure that returns instantly will fail instantly five more times, and the polite backoff just delays the bad news. Second, log the attempt number and the error to stderr, not stdout, so the successful output stays clean when the script is part of a pipeline. Neither change makes the loop clever. They make it legible six months later, which is the harder property to buy back.

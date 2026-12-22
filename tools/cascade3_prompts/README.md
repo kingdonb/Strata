@@ -1,0 +1,96 @@
+# Cascade-3 quality-harness prompts
+
+Six fixed inputs for the pack-vs-pack quality harness
+(`docs/CASCADE3.md`, "Comparing two packs"): every quant ticket measures the
+same files, so its numbers land next to the earlier tickets'.
+
+Each pair is one prompt in two forms:
+
+- `NAME.txt` — the text, written fresh for this repository (two expository
+  passages, two code snippets with prose around them, two tool-call / JSON
+  transcripts; nothing copied from a benchmark).
+- `NAME.ids` — the token ids, whitespace-separated, wrapped 16 per line with a
+  trailing newline. The engine's parity reader is whitespace-agnostic, so a
+  reader that takes all ids in one line works too; the wrapping only keeps the
+  git diff small.
+- `NAME-short.ids` — exactly the first 64 ids of `NAME.ids`, BOS included. The
+  working size for a real-pack CPU dump (~10 minutes per pack at the 0.11
+  tok/s measured on the quality-harness sandbox); the long files are for a
+  machine that can afford ~45 minutes per pack.
+
+All six `.ids` files are 250-350 ids and start with BOS (id 1), prepended at
+authoring time — what serving feeds (the model's `add_bos_token` is on). The
+`.txt` is the text without the BOS.
+
+## Which tokenizer made the ids
+
+Strata's own tokenizer for this model — the one `serve` builds at start and
+the dump mode's token stream comes from — not the Hugging Face tokenizer's own
+encoding. The two differ on digit runs: the HF tokenizer.json splits digits
+one at a time (Llama-3 style), while Strata's `nemochonk` pre rule groups them
+in threes. A `.ids` file and the text it came from are therefore tied to the
+repo's tokenizer path below, and re-encoding the text with the raw HF
+tokenizer would produce different ids on any text with a multi-digit number.
+
+The ids come from `terminal/tools/nemochonk_tokenizer.py` `load_dir()` over
+the directory `terminal/tools/cascade3_tokenizer.py` `convert()` writes
+(byte-level BPE, 131,072 vocab, BOS 1 / EOS 2 / pad 0 / `<|im_end|>` 11).
+
+## Reproducing the ids
+
+The tokenizer.json's sha256:
+
+```
+3e2ca77237bf38244493a2cc8259ee308923fe008459f886178a523b981f66f8
+```
+
+(from HF `kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata`, the pack's
+own `tokenizer.json`; the NVIDIA upstream repo `nvidia/
+Nemotron-Labs-Cascade-3-30B-A3B` ships the same tokenizer.)
+
+Commands, from a repository checkout, with the two HF files in `.scratch/`
+(network needed only for those two downloads):
+
+```
+curl -L https://huggingface.co/kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata/resolve/main/tokenizer.json -o .scratch/tokenizer.json
+curl -L https://huggingface.co/kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata/resolve/main/chat_template.jinja -o .scratch/chat_template.jinja
+sha256sum .scratch/tokenizer.json   # the hash above
+```
+
+Then, for each prompt, with `<name>` in `prose-01 prose-02 code-01 code-02
+json-01 json-02`:
+
+```
+python3 - <<'PY'
+import sys; sys.path.insert(0, "terminal/tools")
+from pathlib import Path
+from nemochonk_tokenizer import load_dir
+from cascade3_tokenizer import convert_files
+
+convert_files(".scratch/tokenizer.json", ".scratch/chat_template.jinja", ".scratch/c3-tok")
+tok = load_dir(".scratch/c3-tok")
+name = "<name>"
+text = Path(f"tools/cascade3_prompts/{name}.txt").read_text(encoding="utf-8")
+body = tok.encode(text)
+assert tok.decode(body) == text, name       # the authoring-time round-trip check
+ids = [1] + body                            # BOS 1, what serving feeds
+lines = (" ".join(map(str, ids[i:i+16])) for i in range(0, len(ids), 16))
+Path(f"tools/cascade3_prompts/{name}.ids").write_text("\n".join(lines) + "\n", encoding="utf-8")
+Path(f"tools/cascade3_prompts/{name}-short.ids").write_text(
+    "\n".join(" ".join(map(str, ids[i:i+16])) for i in range(0, 64, 16)) + "\n", encoding="utf-8")
+print(name, len(ids))
+PY
+```
+
+Notes:
+
+- The round-trip check runs on the body (`decode(encode(text)) == text`).
+  Decoding the ids *with* the BOS renders the BOS marker as its own text, so
+  the check is deliberately on the body; the BOS prepend is a separate,
+  recorded fact.
+- The ids were written directly into the repository by the commands above
+  (house rule: sample data is written directly, not by a committed generator).
+  `tools/test_cascade3_pack_compare.py` re-checks the shape of every committed
+  file (id count, range, BOS first, `.txt` present, `-short` == first 64).
+- The chat template plays no part in encoding; `convert_files` wants it only
+  because it writes the serve directory as a whole.
