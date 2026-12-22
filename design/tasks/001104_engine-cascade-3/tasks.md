@@ -2,7 +2,7 @@
 
 ## Drafter (CPU, pure)
 
-- [ ] Add `engine/src/cascade3/c3_suffix_drafter.hpp`: history ring, Table A (prompt 4-gram),
+- [~] Add `engine/src/cascade3/c3_suffix_drafter.hpp`: history ring, Table A (prompt 4-gram),
       Table B (generated 4-gram), Table B3 (generated 3-gram fallback), `reset`/`commit`/
       `propose`/stats; kMinMatch 4 (3 for B3), kMaxOcc 16, K cap default 8; hash keys verified
       against the live history before proposing; no GPU includes, no ggml
