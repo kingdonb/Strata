@@ -89,6 +89,19 @@ target_compile_options(c3_cpu_miss_policy_test PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
     $<$<CXX_COMPILER_ID:MSVC>:/W4>)
 
+# The pack's parallel chunked pread reader's test (loader/c3_parallel_read.hpp): the
+# splitter's invariants, parallel-vs-sequential byte identity over a permuted segment
+# layout on a synthetic ~96 MiB file, thread-count edges, the EOF / bad-fd failure reports
+# and a 10x back-to-back stress.  No GPU, no toolkit.  Registered here (not in loader/,
+# which only standalone-builds) so the plain CPU-only build runs it beside the other ctest
+# targets; the TIMEOUT keeps a regression from hanging the suite.
+add_executable(c3_parallel_read_test loader/c3_parallel_read_test.cpp)
+target_include_directories(c3_parallel_read_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/loader)
+target_compile_options(c3_parallel_read_test PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
+    $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+target_link_libraries(c3_parallel_read_test PRIVATE Threads::Threads)
+
 # The six merged subdirs, in merge order.  No target name collides: each subdir's test target is unique
 # (c3_mamba2_ref_test, c3_attn_ref_test, c3_moe_ref_test, c3_weights_spec_test, c3_memory_plan_test,
 # c3_forward_test), and the optional CUDA side of mamba2/, attn/ and moe/ adds c3_<name>_cuda only when CUDA is
@@ -180,6 +193,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR OR STRATA_BUILD_TESTS)
   add_test(NAME c3_gpu_sampling_test COMMAND c3_gpu_sampling_test)
   add_test(NAME c3_cpu_moe_pool_test COMMAND c3_cpu_moe_pool_test)
   add_test(NAME c3_cpu_miss_policy_test COMMAND c3_cpu_miss_policy_test)
+  add_test(NAME c3_parallel_read_test COMMAND c3_parallel_read_test)
+  set_tests_properties(c3_parallel_read_test PROPERTIES TIMEOUT 120)
   add_test(NAME c3_e2e_test COMMAND c3_e2e_test)
   add_test(NAME c3_prefix_cache_test COMMAND c3_prefix_cache_test)
   add_test(NAME c3_host_snap_cache_test COMMAND c3_host_snap_cache_test)

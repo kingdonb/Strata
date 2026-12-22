@@ -25,12 +25,14 @@
 //     max_chunk), preserving the cover exactly: same total file ranges, same destinations, no
 //     overlap, order kept (smaller segments pass through whole);
 //   - c3_parallel_pread spawns min(hardware_concurrency, max_threads) workers (at least one,
-//     the same 0-guard c3_gpu_engine.hpp's pool uses), walks the chunk list with one atomic
-//     index (the list is expected sorted by file offset, so each worker sweeps a mostly
-//     contiguous region - friendly to spinning rust as well as NVMe), joins every worker
-//     before it returns, and reports the FIRST error through `err` with the offset and the
-//     wanted/got byte counts - a short read (EOF mid-chunk, a file that shrank under us) is
-//     an error, never silence;
+//     the same 0-guard c3_gpu_engine.hpp's pool uses), sorts the segment list by file offset
+//     (so the sweep cannot be degraded by the caller's build order - expert segments come out
+//     of the pack's table in gid order while the file stores down before up within a pair),
+//     splits the oversized ones, and walks the chunks with one atomic index (each worker
+//     sweeps a mostly contiguous region - friendly to spinning rust as well as NVMe), joins
+//     every worker before it returns, and reports the FIRST error through `err` with the
+//     position and the wanted/got byte counts - a short read (EOF mid-chunk, a file that
+//     shrank under us) is an error, never silence;
 //   - pread() itself is thread-safe with an explicit offset (no shared file position), so
 //     concurrent readers - and a caller reading other ranges of the same fd on its own
 //     thread, as the trunk upload does - never interfere.
@@ -124,7 +126,12 @@ inline bool c3_parallel_pread(int fd, const std::vector<C3ReadSegment>& segs, in
                               std::string& err) {
 #if !defined(_WIN32)
     const uint64_t max_chunk = 32ull << 20;  // the 16-64 MiB slice window's middle
-    const std::vector<C3ReadSegment> chunks = c3_split_segments(segs, max_chunk);
+    std::vector<C3ReadSegment> sorted(segs);
+    std::sort(sorted.begin(), sorted.end(),
+              [](const C3ReadSegment& a, const C3ReadSegment& b) {
+                  return a.file_off < b.file_off;
+              });
+    const std::vector<C3ReadSegment> chunks = c3_split_segments(sorted, max_chunk);
     if (chunks.empty()) return true;
 
     unsigned hw = std::thread::hardware_concurrency();
