@@ -26,8 +26,8 @@
       `gpu: trunk uploaded` line's meaning
 - [x] Validate: standalone CMake + CTest (`engine/src/cascade3`) 100% pass;
       `python3 tools/check_no_ggml.py --sources` = 0 problems
-- [~] Validate: CUDA 13.0.2 Docker compile sm_89 + sm_120 with `-Wall -Wextra`
-- [ ] Validate: ONE quick GPU startup load test on the RTX 4000 SFF Ada (`timeout 120`):
+- [x] Validate: CUDA 13.0.2 Docker compile sm_89 + sm_120 with `-Wall -Wextra`
+- [~] Validate: ONE quick GPU startup load test on the RTX 4000 SFF Ada (`timeout 120`):
       identical warmup token vs the pre-change build, before/after load seconds recorded
       with machine + pack named
 - [ ] Clean `.scratch/`, push the branch to `kingdonb/Strata` (never upstream), open the PR

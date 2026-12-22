@@ -130,3 +130,33 @@ are consumed).
 - After: 8 parallel pread streams on NVMe (2-4 GB/s-class) → the expert bytes land in
   ~4-10 s depending on the disk, with the 4.11 GiB trunk DMA hidden inside that window.
   The acceptance is the measured before/after pair (A4), not a hard 4 s claim.
+
+## Measured (A4, RTX 4000 SFF Ada sandbox, 2026-12-22)
+
+The 19.5 GB pack is NOT on this sandbox, so the A/B ran on a structurally-identical
+synthetic pack (`gen_c3q.cpp`, throwaway under `.scratch/`, since deleted): 6,243 tensors,
+19.49 GiB, the engine's exact tensor list/shapes/dtypes, deterministically filled with
+small finite values so the warmup decode is finite and comparable. Both binaries built in
+docker (nvidia/cuda:13.0.2-devel-ubuntu24.04, `-DSTRATA_CASCADE3_CUDA=ON`,
+`-DCMAKE_CUDA_ARCHITECTURES=89`); before = origin/main (92e9a8a14), after = this branch.
+Both runs page-cache-warm for the pack (drop_caches not permitted in the sandbox; each
+faced the same storage), single-stream read ceiling measured ~1.0 GB/s on the block device.
+
+| | load (the `gpu: trunk uploaded` line) | warmup token |
+|---|---|---|
+| before (origin/main) | 23.7 s | 0 |
+| after (this branch) | 12.4 s — the 15.39 GiB expert fill 9.1 s (8 readers), trunk overlapped | 0 |
+
+2× on a ~1 GB/s storage. The startup logs diff to ONLY the timing lines and the expected
+progress-line swap (3 "pinned experts" lines → the one "pack fill" line) — every other
+line byte-identical, including the warmup token. The official number comes from chudmax
+(real pack, its NVMe) per the project policy; the PR reports this sandbox measurement with
+the synthetic-pack caveat, named machine and pack, and stays honest about the cache state.
+
+### Docker gotcha (learned the hard way)
+
+`.venv/bin/cmake` is a Python launcher whose shebang (`#!/…/.venv/bin/python3`) does not
+exist inside the container, so `docker run … sh -c ".venv/bin/cmake …"` fails with "not
+found" while a `| grep -iE 'error'` filter hides it (the word never appears). Use the real
+binary: `/w/.venv/lib/python3.13/site-packages/cmake/data/bin/cmake` (+ `.venv/bin/ninja`
+is a real ELF and works). Capture build output unfiltered; grep only AFTER saving it.
