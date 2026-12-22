@@ -797,8 +797,19 @@ public:
     // token's pre-final-norm residual stream lands in d_x_, where the debug read and a
     // following decode_step find it); without it they are skipped entirely.  out_last_token
     // receives the argmax id when need_logits and must be null otherwise.
+    //
+    // With sample != nullptr the lm_head tail is implied: after the GEMV the sampled-decode
+    // kernels answer from d_logits_ (decode_step_sample_gpu's tail, the 001081 road) and ONLY
+    // 4 bytes come back.  *out_last_token is the picked id, or -1: the card's candidate set
+    // could not answer exactly (an overflow past kC3SampleMaxCand, or a nucleus reaching past
+    // the candidate cutoff) and the row has been staged into host_logits() - the caller must
+    // then sample exactly on the host with the SAME u (c3_gpu_sample_token_u) and no second
+    // draw.  `u` is the host draw (c3_gpu_draw01 off the request's splitmix64 stream - the
+    // caller draws exactly once and reuses it on the fallback).  A sample->temperature <= 0 is
+    // a caller bug (greedy rides need_logits).
     cudaError_t prefill_chunk(int slot, const int* tokens, int n_tokens, int* out_last_token,
-                              bool need_logits, cudaStream_t stream);
+                              bool need_logits, cudaStream_t stream,
+                              const C3SampleParams* sample = nullptr, float u = 0.0f);
 
     // What init allocated (the plan check's numbers).
     size_t vram_bytes_allocated() const { return vram_bytes_; }

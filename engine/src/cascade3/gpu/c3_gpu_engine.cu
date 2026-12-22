@@ -48,7 +48,12 @@
 //      stream is synchronized), the sampled path's full-row staging (want_logits_host), or
 //      the on-card sampled decode (decode_step_sample_gpu): three small kernels sample
 //      temperature / top-k / top-p from the row and copy back 4 bytes, with the exact host
-//      sampler (gpu/c3_gpu_sampling.hpp) answering the -1 rows the card cannot.
+//      sampler (gpu/c3_gpu_sampling.hpp) answering the -1 rows the card cannot.  The
+//      chunked prefill's tail on its last token (prefill_chunk, need_logits) runs the same
+//      greedy argmax, or - with sample params (a sampled request's prompt, so the old
+//      trailing single-token decode_step disappears) - the same on-card sampled decode with
+//      the same -1 staging; the KV position advances before either tail, and no tail touches
+//      KV again.
 //
 // Every launch, every memcpy and every cuBLAS call names a stream - the caller's for
 // compute, the engine's H2D stream for the expert copies that run underneath it (prefill's
@@ -2505,9 +2510,14 @@ cudaError_t C3GpuEngine::decode_step_sample_gpu(int slot, int token, const C3Sam
 // order differs from the GEMV's, the engine's standing cuBLAS tolerance).  With
 // need_logits the tail is decode_step's own lines on the chunk's last token, whose
 // residual stream first moves into d_x_ - where the debug read and a following decode
-// step find it.
+// step find it.  With sample params (a sampled request's prompt: the whole prompt prefills
+// in chunks and the on-card sampler answers the first token from the last token's lm_head
+// row, no trailing single-token decode_step) the tail runs decode_step_sample_gpu's
+// sampled lines instead of the argmax; a -1 stages the row into h_logits_ and the caller
+// samples exactly on the host with the same u.
 cudaError_t C3GpuEngine::prefill_chunk(int slot, const int* tokens, int n_tokens,
-                                       int* out_last_token, bool need_logits, cudaStream_t stream) {
+                                       int* out_last_token, bool need_logits, cudaStream_t stream,
+                                       const C3SampleParams* sample, float u) {
     using D = C3Mamba2Dims;
     using A = C3AttnDims;
     using E = C3MoeDims;
@@ -2515,6 +2525,8 @@ cudaError_t C3GpuEngine::prefill_chunk(int slot, const int* tokens, int n_tokens
     if (slot < 0 || slot >= cfg_.n_slots) return cudaErrorInvalidValue;
     if (tokens == nullptr || n_tokens <= 0 || n_tokens > max_chunk_) return cudaErrorInvalidValue;
     if (need_logits && out_last_token == nullptr) return cudaErrorInvalidValue;
+    if (sample != nullptr && (sample->temperature <= 0.0f || out_last_token == nullptr))
+        return cudaErrorInvalidValue;
     for (int i = 0; i < n_tokens; ++i)
         if (tokens[i] < 0 || tokens[i] >= kC3GpuVocab) return cudaErrorInvalidValue;
     if (kv_pos_[(size_t)slot] + n_tokens > cfg_.kv_capacity) return cudaErrorInvalidValue;
@@ -2984,8 +2996,8 @@ cudaError_t C3GpuEngine::prefill_chunk(int slot, const int* tokens, int n_tokens
     if (!need_logits) return cudaSuccess;
 
     // The tail on the chunk's last token, decode_step's own lines: the residual stream's
-    // last row moves into d_x_ first, then the final norm_f, the lm_head GEMV and the
-    // greedy argmax; the token comes back.
+    // last row moves into d_x_ first, then the final norm_f and the lm_head GEMV; the
+    // greedy argmax or the on-card sampled decode brings the chunk to a close.
     C3_GPU_CUDA_CHECK(cudaMemcpyAsync(d_x_, d_x_chunk_ + (size_t)(C - 1) * (size_t)d_model,
                                       sizeof(float) * (size_t)d_model, cudaMemcpyDeviceToDevice,
                                       stream));
@@ -2994,6 +3006,29 @@ cudaError_t C3GpuEngine::prefill_chunk(int slot, const int* tokens, int n_tokens
     C3_GPU_CUDA_CHECK(c3_gpu_launch_f32_to_bf16(d_x_norm_, d_x_bf16_, d_model, stream));
     C3_GPU_CUDA_CHECK(c3_gpu_cublas_rc(
         blas_.gemv_bf16(weights_.lm_head, d_x_bf16_, d_logits_, kC3GpuVocab, d_model, stream)));
+    if (sample != nullptr) {
+        // The sampled tail on the chunk's last token (decode_step's SampleGpu lines): three
+        // small kernels answer from d_logits_ and 4 bytes come back (the greedy readback's
+        // slot).  A -1 means the card's candidate set could not answer exactly (an overflow
+        // past kC3SampleMaxCand, or a nucleus reaching past the cutoff) - the row is then
+        // staged into h_logits_ and the caller samples exactly on the host with the SAME
+        // draw u, keeping the splitmix64 progression at one draw per step.
+        C3_GPU_CUDA_CHECK(c3_gpu_run_sample_kernels(d_logits_, kC3GpuVocab, *sample, u,
+                                                    d_argmax_partials_, argmax_blocks_,
+                                                    d_sample_state_, d_sample_cand_, d_argmax_out_,
+                                                    stream));
+        C3_GPU_CUDA_CHECK(cudaMemcpyAsync(h_stage_ + E::kTopK, d_argmax_out_, sizeof(int),
+                                          cudaMemcpyDeviceToHost, stream));
+        C3_GPU_CUDA_CHECK(cudaStreamSynchronize(stream));
+        *out_last_token = h_stage_[E::kTopK];
+        if (*out_last_token < 0) {
+            C3_GPU_CUDA_CHECK(cudaMemcpyAsync(h_logits_, d_logits_,
+                                              sizeof(float) * (size_t)kC3GpuVocab,
+                                              cudaMemcpyDeviceToHost, stream));
+            C3_GPU_CUDA_CHECK(cudaStreamSynchronize(stream));
+        }
+        return cudaSuccess;
+    }
     C3_GPU_CUDA_CHECK(c3_gpu_launch_argmax(d_logits_, kC3GpuVocab, d_argmax_partials_, argmax_blocks_,
                                            d_argmax_out_, stream));
     C3_GPU_CUDA_CHECK(cudaMemcpyAsync(h_stage_ + E::kTopK, d_argmax_out_, sizeof(int),
