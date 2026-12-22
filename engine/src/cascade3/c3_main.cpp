@@ -142,6 +142,7 @@
 #include "c3_prefix_cache.hpp"
 #include "c3_host_snap_cache.hpp"
 #include "c3_logits_dump.hpp"  // the pack-quality dump mode's file format (c3_logits_dump.hpp owns it)
+#include "c3_path_parity.hpp"  // the --path-parity report's row math (c3_path_parity.hpp owns it)
 #include "plan/c3_memory_plan.hpp"
 #include "loader/c3_safetensors.hpp"
 #include "loader/c3_parallel_read.hpp"  // the pack's parallel chunked pread reader
@@ -265,6 +266,7 @@ struct Args {
     long long graphs_parity = 0;        // > 0: the --graphs-parity mode's prompt token count
     std::string parity_tokens_file;     // the parity prompt's ids (default: a deterministic LCG)
     bool parity_detail = false;         // --parity-detail: the parity rows' per-layer breakdown
+    bool path_parity = false;           // --path-parity: the prefill-vs-decode per-position top-1 report
     std::string logits_dump;            // --logits-dump FILE: the dump mode's output file
 };
 
@@ -283,6 +285,9 @@ void usage() {
         "  strata-cascade3 --graphs-parity N [--model-dir DIR | --pack FILE.c3q] [--ctx N]"
         " [--slots N]\n"
         "                  [--parity-tokens-file FILE]\n"
+        "  strata-cascade3 --path-parity (--model-dir DIR | --pack FILE.c3q) [--ctx N] [--slots N]"
+        "\n"
+        "                  --parity-tokens-file FILE\n"
         "  strata-cascade3 --logits-dump FILE (--pack FILE.c3q | --model-dir DIR)\n"
         "                  --parity-tokens-file FILE [--backend cpu] [--ctx N] [--expert-cache-mb N]\n"
         "  strata-cascade3 --help\n"
@@ -345,6 +350,13 @@ void usage() {
         "                       state, the Mamba-2 states and the logits row bitwise; PASS\n"
         "                       only when every comparison is identical (STRATA_C3_CUDA_GRAPHS\n"
         "                       is overridden for the run)\n"
+        "  --path-parity       the path-parity mode: the --parity-tokens-file ids through the GPU\n"
+        "                       engine twice - once token-by-token (decode_step), once in chunks\n"
+        "                       (prefill_chunk, the serving chunk size) with the lm_head tail on\n"
+        "                       every position - then, per position, where the two paths' top-1\n"
+        "                       picks differ: the two ids, each path's top-2 gap, the row's max\n"
+        "                       abs logit difference; plus the overall max and mean abs.  A\n"
+        "                       measurement, not a verdict: a completed run exits 0\n"
         "  --logits-dump FILE  the pack-quality dump mode: feed the --parity-tokens-file ids one\n"
         "                       at a time (teacher forced - the next input is always the file's\n"
         "                       next token, never the model's own pick) and write each position's\n"
@@ -446,6 +458,8 @@ Args parse_args(int argc, char** argv) {
             a.parity_tokens_file = value(name);
         } else if (name == "--parity-detail") {
             a.parity_detail = true;
+        } else if (name == "--path-parity") {
+            a.path_parity = true;
         } else if (name == "--logits-dump") {
             a.logits_dump = value(name);
         } else {
@@ -454,9 +468,9 @@ Args parse_args(int argc, char** argv) {
     }
     if (a.plan_only && a.serve) die("--plan-only and --serve are two modes; pick one");
     if (!a.plan_only && !a.serve && a.prefill_parity <= 0 && a.graphs_parity <= 0 &&
-        a.logits_dump.empty())
-        die("pick a mode: --plan-only, --serve, --prefill-parity, --graphs-parity or --logits-dump "
-            "(try --help)");
+        a.logits_dump.empty() && !a.path_parity)
+        die("pick a mode: --plan-only, --serve, --prefill-parity, --graphs-parity, --logits-dump "
+            "or --path-parity (try --help)");
     if (!a.logits_dump.empty()) {
         if (a.serve || a.plan_only || a.prefill_parity > 0 || a.graphs_parity > 0)
             die("--logits-dump is its own mode; drop --serve/--plan-only/--prefill-parity/--graphs-parity");
@@ -483,6 +497,19 @@ Args parse_args(int argc, char** argv) {
         die("--kv-dtype fp8 and --prefill-parity are two modes; the parity tool pins bf16");
     if (a.parity_detail && a.prefill_parity <= 0)
         die("--parity-detail belongs to --prefill-parity");
+    if (a.path_parity) {
+        if (a.serve || a.plan_only || a.prefill_parity > 0 || a.graphs_parity > 0 ||
+            !a.logits_dump.empty())
+            die("--path-parity is its own mode; drop --serve/--plan-only/--prefill-parity/"
+                "--graphs-parity/--logits-dump");
+        if (a.model_dir.empty() && a.pack_path.empty())
+            die("--path-parity needs a weight source: --model-dir or --pack");
+        if (a.parity_tokens_file.empty())
+            die("--path-parity needs --parity-tokens-file: the ids to feed, one row pair each");
+        if (a.kv_dtype == "q8" || a.kv_dtype == "fp8")
+            die("--kv-dtype " + a.kv_dtype +
+                " and --path-parity are two modes; the parity tool pins bf16");
+    }
     if (!a.pack_path.empty() && !a.model_dir.empty())
         die("--pack and --model-dir are two weight sources; pass exactly one");
     return a;
@@ -3075,6 +3102,147 @@ public:
         return true;
     }
 
+    // The --path-parity mode's engine side (the parity check's machinery, not part of the
+    // serving path): the token file's ids once through decode_step with the full logits row
+    // staged per token (the sampled tail's LogitsHost form - the top-1 read happens on the
+    // host, c3_path_parity.hpp), then, from a reset slot, the same ids through the chunked
+    // prefill path at the serving chunk size with the lm_head tail on every position
+    // (prefill_chunk_rows), each position's row compared against the decode path's.  A
+    // measurement, not a verdict: a completed run prints the report and returns true
+    // whatever the flips; only an engine error returns false (err says which).
+    bool path_parity(const std::string& tokens_file, std::string& err) {
+        if (!loaded_) {
+            err = "model_not_loaded";
+            return false;
+        }
+        // The file, consumed verbatim (whitespace-agnostic, the prompt README's shape).
+        std::vector<int> tokens;
+        {
+            std::ifstream in(tokens_file);
+            if (!in) {
+                err = "path-parity tokens file: " + tokens_file + ": cannot open";
+                return false;
+            }
+            long long v = 0;
+            while (in >> v) tokens.push_back(static_cast<int>(v));
+            if (tokens.empty()) {
+                err = "path-parity tokens file: " + tokens_file + ": no ids";
+                return false;
+            }
+        }
+        for (size_t i = 0; i < tokens.size(); ++i)
+            if (tokens[i] < 0 || static_cast<long long>(tokens[i]) >=
+                                     static_cast<long long>(cfg_.vocab_size)) {
+                err = "token_out_of_range";
+                return false;
+            }
+
+        const size_t vocab = static_cast<size_t>(cfg_.vocab_size);
+        const int chunk = kC3ServePrefillChunk < prefill_chunk_cap_ ? kC3ServePrefillChunk
+                                                                    : prefill_chunk_cap_;
+        const size_t n_chunks = (tokens.size() + static_cast<size_t>(chunk) - 1) /
+                                static_cast<size_t>(chunk);
+
+        // Pass A: the decode path - one decode_step per token, the full row staged each time
+        // (the sampled tail's LogitsHost form; it samples nothing), copied into rows_a.
+        std::vector<float> rows_a(tokens.size() * vocab, 0.0f);
+        if (!reset_slot_(0, err)) return false;
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            if (gpu::bridge::c3_gpu_bridge_kv_pos(eng_, 0) >= kv_cap_) {
+                err = "gpu decode_step: the slot's KV planes are full";
+                return false;
+            }
+            const int rc =
+                gpu::bridge::c3_gpu_bridge_decode_step_sample(eng_, 0, tokens[i], stream_);
+            if (rc != 0) {
+                err = "gpu decode_step: " +
+                      std::string(cudaGetErrorString(static_cast<cudaError_t>(rc)));
+                return false;
+            }
+            const float* row = gpu::bridge::c3_gpu_bridge_host_logits(eng_);
+            if (row == nullptr) {
+                err = "gpu decode_step: the logits row missing";
+                return false;
+            }
+            std::memcpy(rows_a.data() + i * vocab, row, vocab * sizeof(float));
+        }
+
+        // Pass B: the chunked prefill path at the serving chunk size, every position's row
+        // compared against the decode path's as it comes back (no full prefill rows stored).
+        struct PinnedRows {
+            float* p = nullptr;
+            ~PinnedRows() {
+                if (p != nullptr) cudaFreeHost(p);
+            }
+        } chunk_rows;
+        if (cudaMallocHost((void**)&chunk_rows.p,
+                           static_cast<size_t>(chunk) * vocab * sizeof(float)) != cudaSuccess ||
+            chunk_rows.p == nullptr) {
+            err = "path-parity: the chunk rows pin failed";
+            return false;
+        }
+        C3PathReport report;
+        if (!reset_slot_(0, err)) return false;
+        size_t pos = 0;
+        while (pos < tokens.size()) {
+            const size_t take =
+                std::min<size_t>(static_cast<size_t>(chunk), tokens.size() - pos);
+            if (gpu::bridge::c3_gpu_bridge_kv_pos(eng_, 0) + static_cast<int>(take) > kv_cap_) {
+                err = "gpu prefill_chunk: the slot's KV planes are full";
+                return false;
+            }
+            const int rc = gpu::bridge::c3_gpu_bridge_prefill_chunk_rows(
+                eng_, 0, tokens.data() + pos, static_cast<int>(take), chunk_rows.p, stream_);
+            if (rc != 0) {
+                err = "gpu prefill_chunk: " +
+                      std::string(cudaGetErrorString(static_cast<cudaError_t>(rc)));
+                return false;
+            }
+            for (size_t j = 0; j < take; ++j)
+                report.add(pos + j, rows_a.data() + (pos + j) * vocab, chunk_rows.p + j * vocab,
+                           vocab);
+            pos += take;
+        }
+
+        // The report.
+        std::printf("[c3] path-parity: %s: n=%d tokens, chunk=%d (%d chunk%s), vocab %d\n",
+                    tokens_file.c_str(), static_cast<int>(tokens.size()), chunk,
+                    static_cast<int>(n_chunks), n_chunks == 1 ? "" : "s", cfg_.vocab_size);
+        const double flip_pct =
+            report.positions > 0
+                ? 100.0 * static_cast<double>(report.flips) /
+                      static_cast<double>(report.positions)
+                : 0.0;
+        std::printf("[c3] path-parity: positions %llu, top-1 flips %llu (%.2f%%)\n",
+                    (unsigned long long)report.positions, (unsigned long long)report.flips,
+                    flip_pct);
+        for (const C3PathFlip& f : report.flip_records)
+            std::printf("[c3] path-parity:   pos %llu: decode %d prefill %d | gap decode %.4g"
+                        " prefill %.4g | row max_abs %.4g\n",
+                        (unsigned long long)f.pos, f.decode_id, f.prefill_id, f.decode_gap,
+                        f.prefill_gap, f.row_max_abs);
+        if (report.flips > report.flip_records.size())
+            std::printf("[c3] path-parity:   ... %llu more flip%s (the record list caps at %d)\n",
+                        (unsigned long long)(report.flips - report.flip_records.size()),
+                        report.flips - report.flip_records.size() == 1 ? "" : "s",
+                        static_cast<int>(C3PathReport::kMaxFlipRecords));
+        std::printf("[c3] path-parity: overall max_abs %.4g mean_abs %.4g\n", report.max_abs,
+                    report.mean_abs(vocab));
+        // The near-ties context: the per-position min-gap distribution (the smaller of the
+        // two paths' top-2 gaps at each position) and every flip's min-gap bounds - what the
+        // docs' near-ties paragraph reads.
+        std::vector<float> gaps = report.pos_min_gap;
+        std::sort(gaps.begin(), gaps.end());
+        if (!gaps.empty())
+            std::printf("[c3] path-parity: min-gap across positions: p50 %.4g p90 %.4g max %.4g"
+                        " | flips: min %.4g max %.4g\n",
+                        gaps[gaps.size() / 2],
+                        gaps[static_cast<size_t>(0.9 * static_cast<double>(gaps.size() - 1))],
+                        gaps.back(), report.flip_gap_min, report.flip_gap_max);
+        std::fflush(stdout);
+        return true;
+    }
+
     // The --graphs-parity road's runner: the prompt through the decode_step tails the
     // graphs wrap - the no-logits tail on the prompt's body, the argmax tail on its last
     // token and the 7-token greedy continuation, then one host-logits staging decode (the
@@ -4454,6 +4622,27 @@ int run_parity_gpu(const Args& a, const C3Config& cfg) {
     return pass ? 0 : 1;
 }
 
+// The --path-parity mode: the serve path's card check and engine load, then the
+// prefill-vs-decode per-position report over the token file.  A measurement, not a verdict:
+// exit 0 whenever the run completes; an operational error dies (exit 2) like the serve path's.
+int run_path_parity_gpu(const Args& a, const C3Config& cfg) {
+    int devices = 0;
+    const cudaError_t drc = cudaGetDeviceCount(&devices);
+    if (drc != cudaSuccess || devices < 1)
+        die("backend cuda: the path-parity check needs a visible CUDA device (" +
+            std::string(cudaGetErrorString(drc)) + ")");
+
+    // The parity tool pins the exact bf16 path (parse_args already dies on --kv-dtype q8/fp8).
+    GpuEngine engine(cfg, a.slots, a.ctx, resolve_kv_dtype(a), false);
+    std::string err;
+    const bool loaded = a.pack_path.empty()
+                            ? engine.load(a.model_dir, a.vram_experts_mb, err)
+                            : engine.load_pack(a.pack_path, a.vram_experts_mb, err);
+    if (!loaded) die("the engine start failed: " + err);
+    if (!engine.path_parity(a.parity_tokens_file, err)) die("the path-parity run: " + err);
+    return 0;
+}
+
 // The graphs-parity mode's env override: the engine parses STRATA_C3_CUDA_GRAPHS at init,
 // one road per engine construction, so the env flips between them.
 static void c3_set_graphs_env(const char* v) {
@@ -4915,6 +5104,9 @@ int main(int argc, char** argv) {
     if (metal_pack && a.prefill_parity > 0)
         die("--prefill-parity checks the cuda engine's chunked prefill; the metal engine prefills "
             "token by token");
+    if (metal_pack && a.path_parity)
+        die("--path-parity checks the cuda engine's chunked prefill; the metal engine prefills "
+            "token by token");
 #else
     const bool metal_pack = false;
 #endif
@@ -4938,12 +5130,18 @@ int main(int argc, char** argv) {
     // ---- --prefill-parity ----
 
     if (a.prefill_parity > 0) return run_parity_gpu(a, cfg);
+    // ---- --path-parity ----
+
+    if (a.path_parity) return run_path_parity_gpu(a, cfg);
     // ---- --graphs-parity ----
 
     if (a.graphs_parity > 0) return run_graphs_parity_gpu(a, cfg);
 #else
     if (a.prefill_parity > 0)
         die("--prefill-parity needs the GPU engine (cmake -DSTRATA_CASCADE3_CUDA=ON); this "
+            "binary was compiled without it");
+    if (a.path_parity)
+        die("--path-parity needs the GPU engine (cmake -DSTRATA_CASCADE3_CUDA=ON); this "
             "binary was compiled without it");
     if (a.graphs_parity > 0)
         die("--graphs-parity needs the GPU engine (cmake -DSTRATA_CASCADE3_CUDA=ON); this "

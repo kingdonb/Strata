@@ -64,7 +64,8 @@ struct C3PathReport {
     size_t flips = 0;
     double max_abs = 0.0;
     double sum_abs = 0.0;
-    std::vector<C3PathFlip> flip_records;
+    float flip_gap_min = 0.0f, flip_gap_max = 0.0f;  // every flip's min-gap bounds (the
+    std::vector<C3PathFlip> flip_records;            // near-ties reading; not cap-limited)
     std::vector<float> pos_min_gap;
 
     void add(size_t pos, const float* decode_row, const float* prefill_row, size_t vocab) {
@@ -85,6 +86,9 @@ struct C3PathReport {
         pos_min_gap.push_back(da.gap < pa.gap ? da.gap : pa.gap);
         if (da.top1 != pa.top1) {
             ++flips;
+            const float fg = da.gap < pa.gap ? da.gap : pa.gap;
+            if (flips == 1 || fg < flip_gap_min) flip_gap_min = fg;
+            if (fg > flip_gap_max) flip_gap_max = fg;
             if (flip_records.size() < kMaxFlipRecords)
                 flip_records.push_back({pos, da.top1, pa.top1, da.gap, pa.gap, row_max});
         }

@@ -878,6 +878,20 @@ public:
                               bool need_logits, cudaStream_t stream,
                               const C3SampleParams* sample = nullptr, float u = 0.0f);
 
+    // The --path-parity mode's chunked-prefill readout (the parity check's machinery, not
+    // part of the serving path): the trunk pass is prefill_chunk's own road over the chunk
+    // (need_logits false - the slot's states and KV advance exactly as its do), then the
+    // decode-shaped lm_head tail runs on EVERY position - per position the residual row
+    // moves into d_x_, the final norm / bf16 convert / lm_head GEMV run as prefill_chunk's
+    // own tail lines do, and the full logits row (kC3GpuVocab floats) is copied D2H into
+    // out_rows[j * kC3GpuVocab].  No argmax kernels: the caller reads the rows on the host
+    // (c3_path_parity.hpp) and compares them against the decode path's.  out_rows must be a
+    // pinned host buffer of n_tokens * kC3GpuVocab floats; one sync at the end makes them
+    // all ready.  d_x_ leaves holding the last position's residual stream, prefill_chunk's
+    // own contract.
+    cudaError_t prefill_chunk_rows(int slot, const int* tokens, int n_tokens, float* out_rows,
+                                   cudaStream_t stream);
+
     // What init allocated (the plan check's numbers).
     size_t vram_bytes_allocated() const { return vram_bytes_; }
     size_t pinned_bytes_allocated() const { return pinned_bytes_; }

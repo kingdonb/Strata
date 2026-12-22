@@ -208,6 +208,16 @@ int c3_gpu_bridge_prefill_chunk(C3GpuBridge engine, int slot, const int* tokens,
 // The largest token count the chunked prefill accepts (init's chunk-scratch sizing).
 int c3_gpu_bridge_prefill_chunk_max(C3GpuBridge engine);
 
+// The --path-parity mode's chunked-prefill readout (the parity check's machinery): the same
+// chunked prefill trunk c3_gpu_bridge_prefill_chunk runs (the slot's states and KV advance
+// exactly as its do), then the decode-shaped lm_head tail on EVERY position - the full
+// logits row (kC3GpuVocab floats) is copied D2H into out_rows[j * kC3GpuVocab].  out_rows
+// must be a pinned host buffer of n_tokens * kC3GpuVocab floats, all ready when this
+// returns (one sync at the end); no argmax kernels - the caller reads the rows on the host
+// (c3_path_parity.hpp) and compares them against the decode path's staged rows.
+int c3_gpu_bridge_prefill_chunk_rows(C3GpuBridge engine, int slot, const int* tokens,
+                                     int n_tokens, float* out_rows, void* stream);
+
 // The chunked prefill's sampled form (a sampled request's prompt): the whole prompt
 // prefills in chunks and the card's sampled-decode kernels answer from the last chunk
 // token's lm_head row (decode_step_sample_gpu's tail), ONLY 4 bytes coming back - no
