@@ -2,16 +2,16 @@
 
 ## Tool
 
-- [ ] Write `tools/cascade3_pack_compare.py` (stdlib + numpy): per-file header validation mirroring
-      slice 1's C++ reader (magic `C3LD`, version 1, dtype 1, header size ≥ 256, vocab > 0,
+- [~] Write `tools/cascade3_pack_compare.py` (stdlib + numpy): per-file header validation mirroring
+      slice 1's merged C++ reader (magic `C3LD`, version 1, dtype 1, header size ≥ 256, vocab > 0,
       `row_bytes == vocab*2`, exact file size `256 + rows*row_bytes`); cross-file refusals (vocab,
       row count, token-file sha256, backend tag); exit codes 0 (clean compare) / 1 (refusal,
       one-line reason) / 2 (usage/IO); rows streamed one at a time, FP16 widened to float64,
       stable log-softmax, KL(baseline → candidate) in nats; report mean/p99/max KL + position,
       top-1 agreement %, 5 worst positions; fixed-width table and `--json` (same fields + both
-      headers' metadata; reserved offsets 80/88 not read).
-- [ ] Add the one flagged extra refusal: a non-finite (NaN/inf) row → exit 1 with a one-line
-      reason (to be flagged in the PR body; veto-able at review).
+      headers' metadata; reserved offsets 80/88 not read or reported).
+- [ ] Add the reviewer-approved extra refusal: a non-finite (NaN/inf) row → exit 1 with a one-line
+      reason (flagged in the PR body as an addition to the ticket's list).
 
 ## Test
 
@@ -21,17 +21,21 @@
       closed-form KL (vocab 2, c=2 → ln cosh(1)) matched to 1e-5; a multi-row dump with
       hand-derived mean/p99/max/worst-5 and a top-1 tie case; identical dumps → KL 0 and 100%
       top-1; every refusal exit 1 + message (magic, version, dtype, vocab, rows, sha256, backend,
-      truncated, trailing bytes); missing file exit 2; table numbers == JSON fields; committed
-      prompts parse, 250-350 ids, in [0, 131072), BOS 1 first, `.txt` present.
+      truncated, trailing bytes, non-finite row); missing file exit 2; table numbers == JSON
+      fields; committed prompts parse, 250-350 ids, in [0, 131072), BOS 1 first, `.txt` present;
+      each `NAME-short.ids` is exactly the first 64 ids of its `NAME.ids` (reviewer addition).
 
 ## Prompt set
 
 - [ ] Write the six texts in `tools/cascade3_prompts/` (prose-01/02, code-01/02, json-01/02),
       original for this repo, ASCII-only: two expository passages, two code snippets with a few
       sentences of prose, two tool-call/JSON transcripts.
-- [ ] Author the six `.ids` files with `terminal/tools/nemochonk_tokenizer.py` (`load_hf(<HF
+- [ ] Write the six `.ids` files with `terminal/tools/nemochonk_tokenizer.py` (`load_hf(<HF
       tokenizer.json>)` + `.encode`, BOS 1 prepended), enforcing `decode(ids) == text` at
       authoring time; ids wrapped 16 per line; each file 250-350 ids.
+- [ ] Commit the six `NAME-short.ids` variants, each exactly the first 64 ids (BOS included) of
+      its `NAME.ids` — the quant tickets' working size (reviewer addition; 64 ids ≈ 10 min per
+      pack dump on the sandbox CPU at the measured 0.11 tok/s).
 - [ ] Write `tools/cascade3_prompts/README.md`: what each pair is, the BOS-1 prepend, the
       16-per-line wrap, the exact authoring commands, and the tokenizer.json's sha256.
 
@@ -50,11 +54,19 @@
       tools/test_cascade3_pack_compare.py -q`; then the fork-check pytest line (the file list in
       `.github/workflows/fork-check.yml`, ~3 min); `python3 tools/check_no_ggml.py --sources`
       (0 problems). No cmake/ctest and no Docker CUDA build — this slice touches no C++.
+- [ ] Real-pack determinism check (slice 1 is merged; reviewer asked for it in the PR): build the
+      CPU binary, fetch the real pack to `.scratch/` (HF
+      `kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata` / `cascade3-q4g32-bf16trunk.c3q`,
+      20,948,321,024 bytes, sha256 `7078e81d…d6b09`), dump
+      `tools/cascade3_prompts/prose-01-short.ids` twice on `--backend cpu` (each ~10 min at the
+      measured 0.11 tok/s, timeout-wrapped), compare with the new tool, and paste the table into
+      the PR body. Expected: KL exactly 0, 100% top-1; anything else is a finding to report and
+      stop on. This ticket needs no GPU; another task may be using the card — irrelevant here.
 - [ ] Measure `git diff --stat`: under ~600 changed lines, else stop, push green, and note in the
       task what a follow-up ticket would hold.
 - [ ] Rebase onto `main` (record the commit), push the branch, and propose the PR
       `[Engine] Cascade-3: the pack-quality compare tool, the prompt set, the docs (slice 2)` with
       `.github/pull_request_template.md` filled in order, a Passed/Failed list per check
-      (command, machine, count), and the Not-run list: Metal build, the real-dump compare
-      (unless slice 1 has merged — then dump `tools/cascade3_prompts/prose-01.ids` twice on the
-      CPU backend, timeout-wrapped, and paste the compare output).
+      (command, machine, count), and the Not-run list: Metal build, sm_120, a real pack-vs-pack
+      KL (two different packs on one prompt file — the determinism check above is the one
+      real-dump run this ticket makes).
