@@ -16,6 +16,9 @@ runner when GitHub's are busy.
 | Backend compile checks (`backends.yml`) | Metal strata | Off. |
 | Metal build (`metal-build.yml`) | metal-link | Off. |
 
+Since 2026-12-22 these three workflows are also disabled as a whole in the repository's settings
+([FORK.md](FORK.md), "CI in the fork"), so the line below only matters while one of them is enabled again.
+
 "Off" is one line in each of upstream's files, which upstream ignores:
 
 ```yaml

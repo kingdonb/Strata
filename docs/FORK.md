@@ -146,6 +146,57 @@ runs is in `terminal/strata_control/mac_q36.py` and nowhere else.
   `app/host/tests/qwen36-labels.test.mjs`); the bare-name map stays Flash-Next's.
 - **The Metal gates on the merged engine.** See the merge's pull request for what was run and what was not.
 
+## CI in the fork
+
+The fork does not run upstream's test workflows. Upstream tests its own work; the fork tests what it adds.
+
+**Why (owner, 2026-12-22).** One push to a pull request started nine workflows. Measured on the push of `d9b36ce6f`
+to PR #162: 23 Linux jobs for 237 minutes and 15 Windows jobs for 222 minutes (the Linux figure includes one Wolf
+rehearsal). The same set ran again on the merge to `main`. The runners are free for a public repository today, but
+that is GitHub's decision, and Windows and macOS runners are the ones billed at a higher rate. Most of those checks
+were also already red on `main`, on upstream's own tests, so they did not tell the fork whether a change was good.
+
+**What is switched off.** These workflows are disabled in the repository's settings (Actions, the workflow, "Disable
+workflow", or `gh workflow disable "<name>"`). The files are not edited, so a sync with upstream cannot conflict on
+them, and a new copy of the file from upstream stays disabled:
+
+| Workflow | File |
+|---|---|
+| Checks | `check.yml` |
+| Backend compile checks | `backends.yml` |
+| Config snapshot | `snapshot.yml` |
+| Portable monitor client | `terminal-portable-monitor.yml` |
+| Minimal serving runtime | `terminal-minimal-server.yml` |
+| Metal build | `metal-build.yml` |
+| Intake, Reopen | `intake.yml`, `reopen.yml` (upstream's issue triage) |
+| Scripts test | `scripts-test.yml` |
+
+Still on: Title area, Docs, Fork check, Fork release build, Fork Wolf release. Docker images and Intel runner only
+start by hand or from a branch the fork does not use.
+
+**What runs instead.** `.github/workflows/fork-check.yml`, "Fork check", on every pull request and by hand. One Linux
+job: the cleanroom check (`check_no_ggml.py --sources`), the fork's own test files (Cascade-3 control and serving,
+the Wolf train, the fork's run configs), and the Cascade-3 engine's CPU build with its CTest. The file is the fork's,
+so it cannot conflict either. Add a test to it when the fork's own work needs one, and take it out when it does not.
+
+**To run one of upstream's workflows anyway** (after a sync, or before a release that changes shared code):
+
+```sh
+env -u GITHUB_TOKEN gh workflow enable "Checks" --repo kingdonb/Strata
+env -u GITHUB_TOKEN gh workflow run "Checks" --repo kingdonb/Strata --ref <branch>
+env -u GITHUB_TOKEN gh workflow disable "Checks" --repo kingdonb/Strata
+```
+
+A disabled workflow cannot be started by hand, which is why it is enabled first. A workflow upstream adds under a
+new file name starts enabled: after a sync, look at `gh workflow list --all` and disable what the fork does not need.
+
+**Mac builds stay on Macs** (owner, 2026-12-22). The macOS Control package is built on a Mac, in the release
+workflow, so that the Wolf train's package is built and signed by the workflow with nobody at a keyboard. When
+GitHub's Mac runners are busy, the owner's Mac takes the job ([MAC_RUNNER.md](MAC_RUNNER.md)). If that becomes the
+usual case, a permanent runner is the next step; it is not set up today.
+
+**Not measured:** how long Fork check takes, and what it would have caught on past pull requests.
+
 ## Releasing from the fork
 
 Upstream has no release workflow. It builds on build boxes without a key and signs on one release PC
