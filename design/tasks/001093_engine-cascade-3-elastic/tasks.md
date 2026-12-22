@@ -10,7 +10,7 @@
 - [x] Add `quant/c3_kv_quant_test.cpp` + CMake registration: round-trip error bounds (q8 ≤
       1/127 of row max; fp8 envelope), exact E4M3 bit patterns on a value sweep (zero, subnormals,
       ±448, NaN bits), byte geometry pinned (3,120 B/token, 130 B/plane-token).
-- [~] Extend `plan/c3_memory_plan.hpp`: `C3PlanInput.kv_bytes_per_token` (default 6144) and
+- [x] Extend `plan/c3_memory_plan.hpp`: `C3PlanInput.kv_bytes_per_token` (default 6144) and
       `kv_initial_tier` (0 = static); tier ladder helpers (`initial tier 16384`, next tier =
       `min(2×tier, ceiling)`); extend `c3_memory_plan_test.cpp` with tier math, elastic plan
       numbers and the new PLAN-line shapes.
@@ -38,7 +38,7 @@
 
 ## Snapshot cache + CLI
 
-- [ ] `c3_host_snap_cache.hpp`: `C3HostSnap.kv_dtype`, rate-parameterized
+- [~] `c3_host_snap_cache.hpp`: `C3HostSnap.kv_dtype`, rate-parameterized
       `c3_host_snap_kv_bytes` / `c3_host_snap_bytes`, save validation against the snap's own
       rate, lookup rejects dtype mismatches; extend `c3_host_snap_cache_test.cpp`.
 - [ ] `c3_main.cpp`: `--kv-dtype bf16|q8|fp8` (default bf16; die on cpu backend or with
