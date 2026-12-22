@@ -100,6 +100,33 @@ inline constexpr uint64_t MAMBA2_STATE_BYTES_PER_SLOT =
 inline constexpr uint64_t KV_BYTES_PER_TOKEN =
     (uint64_t)NUM_ATTENTION * (2 * (uint64_t)ATTN_KV_HEADS * ATTN_HEAD_DIM * 2);
 
+// ---- the KV storage dtypes and the elastic tier ladder ----
+
+// The engine accepts --ctx up to this ceiling (tokens per slot).  The arch's CONTEXT_LENGTH
+// (131072) is the trained context, not a mechanical limit: the 6 attention layers are NoPE
+// (no positional encoding) and the Mamba-2 mixers are a pure recurrence, so serving beyond
+// it works - its output quality there is an open empirical question, and the engine logs a
+// note when a caller asks for more than the trained length.
+inline constexpr long long KV_CTX_CEILING = 524288;  // 512K tokens per slot
+
+// The elastic ladder starts here and doubles: 16K -> 32K -> 64K -> 128K -> 256K -> 512K.
+inline constexpr long long KV_TIER_START = 16384;
+
+// The first allocation's size in tokens: elastic starts at the small tier (or the ceiling
+// when that is smaller), static allocates the whole ceiling - today's shape.
+inline long long kv_initial_tier(bool elastic, long long ceiling) {
+    if (!elastic) return ceiling;
+    return KV_TIER_START < ceiling ? KV_TIER_START : ceiling;
+}
+
+// The next rung: double, clamped to the ceiling; the ceiling itself (or below) means no rung
+// is left - the caller keeps the tier it has.
+inline long long kv_next_tier(long long tier, long long ceiling) {
+    const long long doubled = tier * 2;
+    if (doubled >= ceiling) return ceiling > tier ? ceiling : tier;
+    return doubled;
+}
+
 // ---- the plan ----
 
 struct C3PlanInput {
@@ -110,6 +137,11 @@ struct C3PlanInput {
     // The runtime shape: the KV cache and the Mamba-2 states scale with both, the weights do not.
     long long max_ctx = CONTEXT_LENGTH;  // tokens per slot
     int n_slots = 1;                     // parallel slots; each holds its own KV and Mamba-2 state
+    // The KV cache's active byte rate per token per slot (the dtype's c3_kv_bytes_per_token;
+    // the BF16 default is the constant above) and the FIRST allocation's size in tokens:
+    // 0 sizes the KV at max_ctx (static), an elastic plan passes its starting tier.
+    uint64_t kv_bytes_per_token = KV_BYTES_PER_TOKEN;
+    long long kv_initial_tier_tokens = 0;
     // The memory the plan may use.  16 GiB is the RTX 5060 Ti, this plan's home card; the reserve is desktop and
     // scratch the engine must not touch; the host budget is what may be pinned for the overflow experts.
     uint64_t vram_bytes = (uint64_t)16 << 30;
@@ -133,7 +165,8 @@ struct C3MemoryPlan {
     // The fixed VRAM residents.
     long long trunk_params = 0;        // what the trunk carries (the buckets minus the routed experts)
     uint64_t trunk_bytes = 0;          // at trunk_bpw
-    uint64_t kv_bytes = 0;             // max_ctx x n_slots tokens at KV_BYTES_PER_TOKEN
+    uint64_t kv_bytes = 0;             // the ACTIVE tier x n_slots tokens at kv_bytes_per_token
+    long long kv_tier_tokens = 0;      // the tier kv_bytes sizes (0 = static at max_ctx)
     uint64_t mamba_state_bytes = 0;    // n_slots at MAMBA2_STATE_BYTES_PER_SLOT
     uint64_t fixed_bytes = 0;          // trunk + kv + states
     // The routed experts.
@@ -163,7 +196,9 @@ inline C3MemoryPlan plan_c3_memory(const C3PlanInput& in) {
 
     p.trunk_params = in.buckets.trunk();
     p.trunk_bytes = bits_to_bytes((uint64_t)p.trunk_params, in.trunk_bpw);
-    p.kv_bytes = KV_BYTES_PER_TOKEN * (uint64_t)ctx * (uint64_t)slots;
+    const long long kv_tokens = in.kv_initial_tier_tokens > 0 ? in.kv_initial_tier_tokens : ctx;
+    p.kv_bytes = in.kv_bytes_per_token * (uint64_t)kv_tokens * (uint64_t)slots;
+    p.kv_tier_tokens = in.kv_initial_tier_tokens > 0 ? in.kv_initial_tier_tokens : 0;
     p.mamba_state_bytes = MAMBA2_STATE_BYTES_PER_SLOT * (uint64_t)slots;
     p.fixed_bytes = p.trunk_bytes + p.kv_bytes + p.mamba_state_bytes;
     p.expert_bytes_per_expert =
@@ -204,11 +239,16 @@ inline std::string gib(uint64_t bytes) {
 //   ssm 0.05 GiB, experts 2592/2944 resident (13.54 GiB), pinned 352 (1.84 GiB host), fits
 inline std::string format_plan_line(const C3PlanInput& in, const C3MemoryPlan& p) {
     char head[512];
+    const std::string kv_part = p.kv_tier_tokens > 0
+                                    ? gib(p.kv_bytes) + " (tier " + std::to_string(p.kv_tier_tokens) + "/" +
+                                          std::to_string(in.max_ctx) + ")"
+                                    : gib(p.kv_bytes);
     std::snprintf(head, sizeof head,
-                  "[c3] PLAN %.2f/%.2f bpw expert/trunk ctx %lld slots %d: budget %s, trunk %s + kv %s + ssm %s, "
+                  "[c3] PLAN %.2f/%.2f bpw expert/trunk ctx %lld slots %d: budget %s, trunk %s + kv %s + "
+                  "ssm %s, "
                   "experts %d/%d resident (%s)",
                   in.expert_bpw, in.trunk_bpw, in.max_ctx, in.n_slots, gib(p.vram_budget_bytes).c_str(),
-                  gib(p.trunk_bytes).c_str(), gib(p.kv_bytes).c_str(), gib(p.mamba_state_bytes).c_str(),
+                  gib(p.trunk_bytes).c_str(), kv_part.c_str(), gib(p.mamba_state_bytes).c_str(),
                   p.resident_experts, p.total_experts, gib(p.resident_expert_bytes).c_str());
     std::string line(head);
     if (!p.vram_fits) {
