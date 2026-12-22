@@ -58,6 +58,7 @@
 #include "../attn/c3_attn_ref.hpp"      // C3AttnDims, the KV plane layout, BF16 helpers
 #include "../moe/c3_moe_ref.hpp"        // C3MoeDims (the MoE tensor layout)
 #include "../quant/c3_q4g32.hpp"        // the .c3q row format and the Q4G32 expert byte sizes
+#include "../quant/c3_kv_quant.hpp"     // C3KvDtype: the KV planes' storage dtype + byte rates
 #include "c3_gpu_sampling.hpp"          // C3SampleParams (the shared sampling knobs; plain C++)
 
 #include <cctype>
@@ -99,9 +100,12 @@ enum class C3GpuExpertDtype { BF16, Q4G32 };
 // not restated here.
 struct C3GpuConfig {
     int n_slots = 1;                     // parallel slots; each holds its own Mamba-2 state and KV planes
-    int kv_capacity = 131072;            // tokens per slot (the config's context_length)
+    int kv_capacity = 131072;            // tokens per slot: the KV CEILING (the config's context_length,
+                                         // or --ctx clamped to the plan's 512K acceptance ceiling)
     std::vector<BlockKind> block_kinds;  // one per block, in dispatch order
     C3GpuExpertDtype expert_dtype = C3GpuExpertDtype::BF16;  // the routed experts' storage (see the enum)
+    C3KvDtype kv_dtype = C3KvDtype::BF16;  // the KV planes' storage: bf16 (exact), q8 or fp8
+    bool elastic_kv = false;             // the KV tier ladder: init at the 16K tier, grow on demand
 
     // The real Cascade-3-30B-A3B shape: one slot, full context, DEFAULT_PATTERN parsed.
     static C3GpuConfig cascade3_default();
@@ -608,6 +612,33 @@ __global__ void c3_gpu_kv_append_chunk_kernel(__nv_bfloat16* __restrict__ cache,
 cudaError_t c3_gpu_launch_attn_prefill(const __nv_bfloat16* cache, const float* q, float* out,
                                        int capacity, int pos, int slot, int layer, float scale,
                                        int n_tokens, cudaStream_t stream);
+// The quantized twin (the parity test drives it the same way, over the split data/scale
+// planes; kKvQ is picked from the dtype at the launch site, both instantiations live).
+cudaError_t c3_gpu_launch_attn_prefill_q(const uint8_t* data, const uint16_t* scales,
+                                         const float* q, float* out, int capacity, int pos,
+                                         int slot, int layer, float scale, int n_tokens,
+                                         C3KvDtype dtype, cudaStream_t stream);
+// The quantized decode's launchers: the split-K entry at cache_pos > 256 (pass 1 writes the
+// per-split online-softmax states, pass 2 - the bf16 reduce, the cache never enters it -
+// merges them) and the small one-block-per-head walk below it.  The parity test drives them
+// the way it drives the prefill entries.
+cudaError_t c3_gpu_launch_kv_attn_decode_split_q(const uint8_t* data, const uint16_t* scales,
+                                                 const float* q, float* partials, float* out,
+                                                 int capacity, int cache_pos, int slot, int layer,
+                                                 float scale, int n_splits, C3KvDtype dtype,
+                                                 cudaStream_t stream);
+cudaError_t c3_gpu_launch_kv_attn_decode_small_q(const uint8_t* data, const uint16_t* scales,
+                                                 const float* q, float* out, int capacity,
+                                                 int cache_pos, int slot, int layer, float scale,
+                                                 C3KvDtype dtype, cudaStream_t stream);
+// The quantized append launchers (the decode step's one token and the chunked prefill's
+// block-per-row grid; the parity test drives both against the host quantizer's bytes).
+cudaError_t c3_gpu_launch_kv_append_q(uint8_t* data, uint16_t* scales, int slot, int layer,
+                                      int pos, int capacity, const float* k, const float* v,
+                                      C3KvDtype dtype, cudaStream_t stream);
+cudaError_t c3_gpu_launch_kv_append_chunk_q(uint8_t* data, uint16_t* scales, int slot, int layer,
+                                            int pos, int capacity, const float* k, const float* v,
+                                            int n_tokens, C3KvDtype dtype, cudaStream_t stream);
 __global__ void c3_gpu_moe_gather_rows_kernel(const __nv_bfloat16* __restrict__ x,
                                               const int* __restrict__ perm,
                                               __nv_bfloat16* __restrict__ xg, int cols, int top_k,
@@ -818,6 +849,14 @@ public:
         return slot >= 0 && slot < (int)kv_pos_.size() ? kv_pos_[(size_t)slot] : -1;
     }
 
+    // The KV cache's active geometry: the storage dtype, the ALLOCATED tier in tokens (the
+    // tier ladder's current rung; == the ceiling when elastic is off), the ceiling itself,
+    // and the active bytes per token per slot (6,144 bf16, 3,120 q8/fp8).
+    C3KvDtype kv_dtype() const { return cfg_.kv_dtype; }
+    int kv_tier() const { return kv_tier_; }
+    int kv_ceiling() const { return cfg_.kv_capacity; }
+    size_t kv_bytes_per_token() const { return c3_kv_bytes_per_token(cfg_.kv_dtype); }
+
     // The expert pool's slot count (the LRU's capacity): what resident_count can grow to
     // as requests warm the cache.  The startup log's "pool = N slots x one expert's
     // bytes" is this, never the (0 at start) resident count beside it.
@@ -855,6 +894,14 @@ private:
 
     // One cudaMalloc tracked into vram_bytes_; a 0-byte request lands as nullptr.
     cudaError_t alloc_dev_(void** dst, size_t bytes);
+    // The growth path's inverse: frees a tracked allocation (vram_bytes_ follows).
+    void free_dev_(void** dst, size_t bytes);
+
+    // The elastic tier ladder's gate: when the slot's kv_pos + need would pass the ALLOCATED
+    // tier, grow it (the design's evict-free / swap-KV / re-pool sequence) on the caller's
+    // stream; past the CEILING it is today's full-slot error.  Static engines (elastic off)
+    // run tier == ceiling and the gate only ever errors.
+    cudaError_t ensure_kv_capacity_(int slot, int need, cudaStream_t stream);
 
     // decode_step and decode_step_sample_gpu's shared body: the whole trunk, then the
     // tail the mode names.  The public wrappers keep every existing signature and
@@ -955,6 +1002,13 @@ private:
     float* d_mamba_conv_ = nullptr;   // [n_slots * n_mamba * kConvStatePerSlot] floats
     float* d_mamba_ssm_ = nullptr;    // [n_slots * n_mamba * kSsmStatePerSlot] floats
     __nv_bfloat16* d_kv_ = nullptr;   // c3_attn_kv_plane_base's layout, BF16
+    // The quantized KV's two device regions (the dtype != BF16 allocation; d_kv_ stays null):
+    // data planes (one byte per element) and scale planes (one uint16 per token row), both
+    // addressed with the c3_kvq_*_plane_base formula at the ACTIVE tier.
+    uint8_t* d_kvq_data_ = nullptr;    // [n_slots * 24 * kv_tier_ * 128] bytes
+    uint16_t* d_kvq_scale_ = nullptr;  // [n_slots * 24 * kv_tier_] uint16
+    int kv_tier_ = 0;                  // the ALLOCATED tier (the ladder's rung; == ceiling when static)
+    size_t kv_rate_ = 0;               // the active bytes per token per slot (from the dtype)
 
     // The expert cache: the VRAM pool and the pinned backing store, plus the pinned
     // readback stage (top_k ids, then the argmax token) and the sampled path's pinned

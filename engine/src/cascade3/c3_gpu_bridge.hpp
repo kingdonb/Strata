@@ -142,6 +142,12 @@ size_t c3_gpu_bridge_pinned_bytes(C3GpuBridge engine);
 // A slot's KV position (how many tokens the slot has consumed); -1 when out of range.
 int c3_gpu_bridge_kv_pos(C3GpuBridge engine, int slot);
 
+// The KV cache's active geometry: the storage dtype, the ALLOCATED tier in tokens, and the
+// active bytes per token per slot (6,144 bf16, 3,120 q8/fp8).
+C3KvDtype c3_gpu_bridge_kv_dtype(C3GpuBridge engine);
+int c3_gpu_bridge_kv_tier(C3GpuBridge engine);
+size_t c3_gpu_bridge_kv_bytes_per_token(C3GpuBridge engine);
+
 // Optional warm-up: makes one expert resident (async H2D on `stream`, then the stream is
 // synchronized so the caller knows the bytes are in place) - C3GpuEngine::preload_expert_vram.
 int c3_gpu_bridge_preload_expert_vram(C3GpuBridge engine, int gid, void* stream);

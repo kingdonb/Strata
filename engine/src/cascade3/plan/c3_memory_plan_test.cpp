@@ -208,6 +208,47 @@ static bool test_failures() {
     return true;
 }
 
+static bool test_tiers() {
+    std::printf("c3_memory_plan_test: the KV dtype rates and the elastic tier ladder\n");
+    check(KV_CTX_CEILING == 524288, "the engine's --ctx acceptance ceiling: 512K tokens");
+    check(KV_TIER_START == 16384, "the elastic ladder starts at 16K");
+    check(kv_initial_tier(false, 131072) == 131072, "static: the whole ceiling, today's shape");
+    check(kv_initial_tier(true, 131072) == 16384 && kv_initial_tier(true, 8192) == 8192,
+          "elastic: the 16K tier, or the ceiling when that is smaller");
+    bool ladder_ok = kv_next_tier(16384, 131072) == 32768 && kv_next_tier(32768, 131072) == 65536 &&
+                     kv_next_tier(65536, 131072) == 131072 && kv_next_tier(131072, 131072) == 131072 &&
+                     kv_next_tier(16384, 524288) == 32768 && kv_next_tier(262144, 524288) == 524288 &&
+                     kv_next_tier(524288, 524288) == 524288 && kv_next_tier(100000, 131072) == 131072;
+    check(ladder_ok, "the ladder doubles to the ceiling and stops there");
+
+    // The elastic plan's numbers: q8 at 3,120 B/token on the 16K tier vs the static bf16 KV.
+    std::printf("c3_memory_plan_test: the elastic plan grants the tier delta to the expert pool\n");
+    const uint64_t q8_rate = 3120;
+    check(3120 * 16384ULL == 51'118'080ULL, "the 16K q8 tier: 51,118,080 B (0.05 GiB)");
+    C3PlanInput stat;  // the defaults: static bf16 at 131072
+    stat.host_ram_bytes = (uint64_t)64 << 30;
+    C3PlanInput elast = stat;
+    elast.kv_bytes_per_token = q8_rate;
+    elast.kv_initial_tier_tokens = 16384;
+    const C3MemoryPlan ps = plan_c3_memory(stat);
+    const C3MemoryPlan pe = plan_c3_memory(elast);
+    check(ps.kv_bytes == 805'306'368ULL && pe.kv_bytes == 51'118'080ULL,
+          "the plan's kv_bytes: 0.75 GiB static vs the 51,118,080 B tier");
+    check(pe.kv_tier_tokens == 16384 && ps.kv_tier_tokens == 0, "the tier rides the plan (0 = static)");
+    const long long delta = (long long)pe.resident_experts - (long long)ps.resident_experts;
+    const uint64_t kv_delta = 805'306'368ULL - 51'118'080ULL;
+    check(kv_delta == 754'188'288ULL, "the tier frees 754,188,288 B of VRAM");
+    check(delta >= 134 && delta <= 135,
+          "the freed VRAM buys the whole-expert delta (754,188,288 / 5,612,544 = 134.4)");
+
+    const std::string line = format_plan_line(elast, pe);
+    check(has(line, "kv 0.05 GiB (tier 16384/131072)"), "the elastic line names the tier and ceiling");
+    const std::string static_line = format_plan_line(stat, ps);
+    check(has(static_line, "kv 0.75 GiB + ssm") && !has(static_line, "tier"),
+          "the static line keeps today's shape (no tier text)");
+    return true;
+}
+
 static bool test_plan_line() {
     std::printf("c3_memory_plan_test: the [c3] PLAN line\n");
     C3PlanInput in;  // the defaults: Q4_K_M, 131072 ctx, 1 slot, 16 GiB card, 512 MiB reserve
@@ -251,6 +292,7 @@ int main() {
     test_scenarios();
     test_monotonic();
     test_failures();
+    test_tiers();
     test_plan_line();
     std::printf("c3_memory_plan_test: %s (%d failure(s))\n", g_failures ? "FAIL" : "all checks passed", g_failures);
     return g_failures ? 1 : 0;

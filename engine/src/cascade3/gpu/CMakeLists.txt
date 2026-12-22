@@ -72,6 +72,14 @@ if("CUDA" IN_LIST _c3_gpu_languages)
     add_executable(c3_gpu_moe_batch_cuda_test c3_gpu_moe_batch_cuda_test.cu)
     target_link_libraries(c3_gpu_moe_batch_cuda_test PRIVATE c3_gpu_engine)
     add_test(NAME c3_gpu_moe_batch_cuda_test COMMAND c3_gpu_moe_batch_cuda_test)
+    # The quantized KV cache's checks: the append's byte identity (the host quantizer's
+    # bytes vs the device kernels'), the Q8/FP8 attention's parity against the exact bf16
+    # path over the dequantized cache (prefill tiles and the split-K decode, 4K-32K), and
+    # the elastic tier ladder's growth round-trip on a real engine.  Same skip-without-a-card
+    # shape as the sampler's test.
+    add_executable(c3_gpu_kvq_cuda_test c3_gpu_kvq_cuda_test.cu)
+    target_link_libraries(c3_gpu_kvq_cuda_test PRIVATE c3_gpu_engine)
+    add_test(NAME c3_gpu_kvq_cuda_test COMMAND c3_gpu_kvq_cuda_test)
     # The --prefill-parity conv gate's drift probe: the chunked prefill's in_proj GEMM
     # (n tokens) vs the decode path's GEMV (n = 1) on identical in_proj-shaped BF16 inputs,
     # layer-round by layer-round - report-only, the measured table grounds the conv gate's

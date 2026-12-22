@@ -41,6 +41,13 @@ target_compile_options(c3_q4g32_expert_test PRIVATE
     $<$<CXX_COMPILER_ID:MSVC>:/W4>)
 add_test(NAME c3_q4g32_expert_test COMMAND c3_q4g32_expert_test)
 
+add_executable(c3_kv_quant_test c3_kv_quant_test.cpp)
+target_include_directories(c3_kv_quant_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_compile_options(c3_kv_quant_test PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
+    $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+add_test(NAME c3_kv_quant_test COMMAND c3_kv_quant_test)
+
 add_executable(c3_quantize c3_quantize.cpp)
 target_include_directories(c3_quantize PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(c3_quantize PRIVATE

@@ -137,7 +137,8 @@ plan, the squared-ReLU and routing kernels, and the server glue.
    and counted in the context-fit math the way the KV is.
 5. **Memory plan for 16 GB.** Trunk, the KV of the 6 attention layers, the Mamba states and as many experts as fit
    on the card; the rest in pinned RAM. Log the plan as `[ncx] PLAN` does, with the number of resident experts.
-   Plan KV for the full 131072 tokens up front.
+   Plan KV for the full 131072 tokens up front (static), or let `--elastic-kv` start it at a 16K tier and grow on
+   demand (see the serving section below).
 6. **Serving.** The chat template as shipped. `<think>` into the reasoning stream, as for NemoChonk
    (`serve/nemochonk_dialect.py` is the model to follow). Tool calls in the template's format. Stop on 2 and 11.
 7. **Correctness gates before any release.** First-token logits match the reference. 64 greedy tokens on three
@@ -302,6 +303,42 @@ interrupt-and-restore at 768 tokens, 5.9 ms restore, 224 ms request vs 1866 ms u
 
 Host RAM is bounded by `STRATA_C3_HOST_SNAP_MB` (default 2048, at most 4 snapshots, oldest evicted first);
 `STRATA_C3_HOST_SNAP_MB=0` turns the feature off entirely, and no card memory is used at any setting.
+
+## Serving it: quantized + elastic KV (the tier ladder)
+
+The KV cache gets two knobs on the CUDA backend, both opt-in while the defaults stay the exact path:
+
+- `--kv-dtype bf16|q8|fp8` (default `bf16`) - the KV planes' storage. `q8` stores one symmetric int8 code per
+  element plus one FP16 scale per (plane, token) row (the row is the 128 head_dim elements); `fp8` stores E4M3FN
+  bit patterns with the same per-row FP16 scale. Both take one token's cache from 6,144 B to **3,120 B** (24 planes
+  x (128 data bytes + 2 scale bytes)), which halves both the KV's VRAM and attention's KV read; the kernels
+  dequantize on the fly, folding the row scale into the score (K) and the accumulator (V). `bf16` is untouched,
+  byte for byte.
+- `--elastic-kv on|off|auto` (default `auto`: on from `--ctx 65536`) - the KV tier ladder. Instead of allocating
+  the whole ceiling up front, the engine starts at a **16K tier** and doubles it (16K -> 32K -> 64K -> ... -> the
+  ceiling) the first time a slot's `kv_pos` would pass the allocated rung. The VRAM the small tier frees goes to
+  the expert pool at startup (per slot, vs the static BF16 allocation at 131072: 0.75 GiB - 0.05 GiB ~= 0.70 GiB ~=
+  +130 resident Q4G32 experts on the plan line). A growth pauses the request once: it allocates the new tier,
+  copies every slot's written prefix plane-by-plane, gives the old pool and planes back, and re-pools what is left
+  (the old pool minus the tier delta, in whole experts); the hot experts re-stream from the pinned store on demand.
+  Nothing is dropped - the prefix moves byte-for-byte (the kvq CUDA test proves the untouched slot's prefix
+  survives a growth bit-exactly).
+
+The context ceiling moves with it: `--ctx` is accepted to **524288** (512K). The arch's 131072 is the trained
+context, not a mechanical limit - the 6 attention layers are NoPE (no positional encoding) and the Mamba-2 mixers
+are a pure recurrence - so serving beyond it works; output quality there is unverified, and the startup log says
+so. A q8/fp8 KV at 512K costs 1.52 GiB per slot, where BF16 would cost 3 GiB.
+
+The host snapshot cache (above) rides along: a snapshot carries the dtype it was saved with and sizes its bytes
+from the active dtype's rate (3,120 B/token for q8/fp8); a snapshot is never converted between dtypes - a
+mismatched one is treated as a lookup miss.
+
+Measured so far (RTX 4000 SFF Ada 20 GB, `sm_89`, CUDA 13.0.2, synthetic caches, `c3_gpu_kvq_cuda_test`): the
+append's bytes match the host quantizer's bit-for-bit for both dtypes; prefill and split-K decode parity against
+the exact bf16 path over the dequantized cache at 4K/8K/16K/32K tokens lands at min cosine 0.99996+ for q8 and
+0.99997+ for fp8 (lines: 0.999 / 0.995); every new kernel reports 0 ptxas spill at `sm_89` and `sm_120`.
+Decode/prefill tok/s vs bf16 on `chudmax` is the next measurement (same-day ABBA, before any default flip);
+until then `bf16` stays the default.
 
 ## Shipping release: `strata-cascade3 0.1.88.1` (PRs #107–#126, 2026-12-20/21)
 

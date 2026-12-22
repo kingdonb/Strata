@@ -216,6 +216,10 @@ constexpr bool kCompiledWithCuda = true;
 constexpr bool kCompiledWithCuda = false;
 #endif
 constexpr long long kDefaultCtx = 131072;            // the config's context_length
+// The KV knobs: the storage dtype's elastic switch.  The dtype stays bf16 (the exact path)
+// until the q8 default flips; the ladder turns on by itself from kElasticAutoCtx (an
+// explicit --elastic-kv on/off overrides).
+constexpr long long kElasticAutoCtx = 65536;
 constexpr double kDefaultExpertCacheMb = 4096.0;     // the serve default (the parity check's is 2048)
 constexpr double kDefaultVramExpertsMb = -1.0;       // -1: the pool fits the free VRAM (see the gpu section)
 
@@ -246,6 +250,8 @@ struct Args {
     double expert_cache_mb = kDefaultExpertCacheMb;
     double vram_experts_mb = kDefaultVramExpertsMb;  // -1: derive the VRAM pool from free VRAM
     bool cpu_fallback = false;  // a failed cuda start serves on the CPU references instead of exiting
+    std::string kv_dtype;       // "", "bf16", "q8" or "fp8" ("" = bf16: the exact reference path)
+    std::string elastic_kv;     // "", "on", "off" or "auto" ("" = auto: on from --ctx 65536)
     long long prefill_parity = 0;       // > 0: the --prefill-parity mode's prompt token count
     std::string parity_tokens_file;     // the parity prompt's ids (default: a deterministic LCG)
     bool parity_detail = false;         // --parity-detail: the parity rows' per-layer breakdown
@@ -276,8 +282,18 @@ void usage() {
         "                       it (BF16 as stored, Q4G32 dequantized at load).  A --backend cuda\n"
         "                       knob: --backend cpu, --cpu-fallback, or a binary without the GPU\n"
         "                       engine exits 2\n"
-        "  --ctx N              the context ceiling per slot, tokens (default 131072)\n"
+        "  --ctx N              the context ceiling per slot, tokens (default 131072; accepted up\n"
+        "                       to 524288 - beyond the arch's trained 131072 the engine notes that\n"
+        "                       the quality there is unverified)\n"
         "  --slots N            parallel slots (default 1); a GEN takes the next slot round-robin\n"
+        "  --kv-dtype NAME      the KV planes' storage: bf16 (default, the exact reference path),\n"
+        "                       q8 (symmetric int8 rows + fp16 scale) or fp8 (E4M3FN rows + fp16\n"
+        "                       scale).  q8/fp8 halve the KV's VRAM and attention's KV read; a\n"
+        "                       cuda-backend knob\n"
+        "  --elastic-kv MODE    the KV tier ladder: on (start at a 16K tier, grow by doubling -\n"
+        "                       16K/32K/64K/.../the ceiling - as the chat needs it, the saved VRAM\n"
+        "                       hosting experts), off (allocate the whole ceiling up front), auto\n"
+        "                       (default: on from --ctx 65536)\n"
         "  --plan-only          print the '[c3] PLAN ...' line for --ctx/--slots and exit 0\n"
         "  --backend cpu|cuda   the startup backend (default cuda when compiled with the GPU\n"
         "                       side, cpu otherwise).  cpu: the verified FP32 references with\n"
@@ -357,6 +373,14 @@ Args parse_args(int argc, char** argv) {
         } else if (name == "--slots") {
             a.slots = int_value(name);
             if (a.slots < 1) die("--slots must be at least 1");
+        } else if (name == "--kv-dtype") {
+            a.kv_dtype = value(name);
+            if (a.kv_dtype != "bf16" && a.kv_dtype != "q8" && a.kv_dtype != "fp8")
+                die("--kv-dtype is bf16, q8 or fp8, not '" + a.kv_dtype + "'");
+        } else if (name == "--elastic-kv") {
+            a.elastic_kv = value(name);
+            if (a.elastic_kv != "on" && a.elastic_kv != "off" && a.elastic_kv != "auto")
+                die("--elastic-kv is on, off or auto, not '" + a.elastic_kv + "'");
         } else if (name == "--plan-only") {
             a.plan_only = true;
         } else if (name == "--serve") {
@@ -399,11 +423,37 @@ Args parse_args(int argc, char** argv) {
         die("--prefill-parity is its own mode; drop --serve/--plan-only");
     if (a.prefill_parity > 0 && a.model_dir.empty() && a.pack_path.empty())
         die("--prefill-parity needs a weight source: --model-dir or --pack");
+    if (a.prefill_parity > 0 && a.kv_dtype == "q8")
+        die("--kv-dtype q8 and --prefill-parity are two modes; the parity tool pins bf16");
+    if (a.prefill_parity > 0 && a.kv_dtype == "fp8")
+        die("--kv-dtype fp8 and --prefill-parity are two modes; the parity tool pins bf16");
     if (a.parity_detail && a.prefill_parity <= 0)
         die("--parity-detail belongs to --prefill-parity");
     if (!a.pack_path.empty() && !a.model_dir.empty())
         die("--pack and --model-dir are two weight sources; pass exactly one");
     return a;
+}
+
+// The resolved KV storage dtype ('' and 'bf16' are the same thing until the default flips).
+C3KvDtype resolve_kv_dtype(const Args& a) {
+    if (a.kv_dtype == "q8") return C3KvDtype::Q8;
+    if (a.kv_dtype == "fp8") return C3KvDtype::FP8;
+    return C3KvDtype::BF16;
+}
+
+// The elastic ladder's effective switch: on/off as asked, auto from kElasticAutoCtx.
+bool resolve_elastic_kv(const Args& a, long long ctx) {
+    if (a.elastic_kv == "on") return true;
+    if (a.elastic_kv == "off") return false;
+    return ctx >= kElasticAutoCtx;
+}
+
+[[maybe_unused]] const char* kv_dtype_name(C3KvDtype d) {
+    switch (d) {
+        case C3KvDtype::Q8: return "q8";
+        case C3KvDtype::FP8: return "fp8";
+        default: return "bf16";
+    }
 }
 
 // ---- the plan line ------------------------------------------------------------
@@ -413,9 +463,13 @@ Args parse_args(int argc, char** argv) {
 // reserve, and 64 GiB of host to pin the overflow experts into, shaped by --ctx/--slots.
 std::string plan_line(const Args& a) {
     c3plan::C3PlanInput in;
-    in.max_ctx = a.ctx;
+    in.max_ctx = a.ctx < c3plan::KV_CTX_CEILING ? a.ctx : c3plan::KV_CTX_CEILING;
     in.n_slots = a.slots;
     in.host_ram_bytes = static_cast<uint64_t>(64) << 30;
+    const C3KvDtype kv_dtype = resolve_kv_dtype(a);
+    in.kv_bytes_per_token = c3_kv_bytes_per_token(kv_dtype);
+    if (resolve_elastic_kv(a, in.max_ctx))
+        in.kv_initial_tier_tokens = c3plan::kv_initial_tier(true, in.max_ctx);
     const c3plan::C3MemoryPlan p = c3plan::plan_c3_memory(in);
     return c3plan::format_plan_line(in, p);
 }
@@ -2238,15 +2292,22 @@ struct PackTrunkItem {
 
 class GpuEngine {
 public:
-    GpuEngine(const C3Config& cfg, int n_slots, long long ctx_asked)
-        : cfg_(cfg), n_slots_(n_slots),
+    GpuEngine(const C3Config& cfg, int n_slots, long long ctx_asked, C3KvDtype kv_dtype,
+              bool elastic_kv)
+        : cfg_(cfg), n_slots_(n_slots), kv_dtype_(kv_dtype), elastic_kv_(elastic_kv),
           live_tokens_(static_cast<size_t>(n_slots > 0 ? n_slots : 1)),
           snap_budget_bytes_(parse_snap_budget_()),
           slot_rings_(static_cast<size_t>(n_slots > 0 ? n_slots : 1)) {
-        kv_cap_ = ctx_asked < static_cast<long long>(cfg.context_length)
+        // The KV ceiling is the plan's 512K acceptance ceiling, not the trained context: the
+        // 6 attention layers are NoPE (no positional encoding) and the Mamba-2 mixers are a
+        // pure recurrence, so serving beyond the trained length is mechanically sound - its
+        // output quality there is an open empirical question the startup log notes.
+        kv_cap_ = ctx_asked < static_cast<long long>(c3plan::KV_CTX_CEILING)
                       ? static_cast<int>(ctx_asked)
-                      : cfg.context_length;
+                      : static_cast<int>(c3plan::KV_CTX_CEILING);
         ctx_clamped_ = static_cast<long long>(kv_cap_) < ctx_asked;
+        trained_ctx_exceeded_ =
+            ctx_asked > static_cast<long long>(cfg.context_length);
         ckpt_pools_.resize(slot_rings_.size());
     }
 
@@ -2845,6 +2906,11 @@ public:
 
     int kv_capacity() const { return kv_cap_; }
     bool ctx_clamped() const { return ctx_clamped_; }
+    // The asked --ctx passed the trained context (still served, quality unverified there).
+    bool trained_ctx_exceeded() const { return trained_ctx_exceeded_; }
+    C3KvDtype kv_dtype() const { return kv_dtype_; }
+    bool elastic_kv() const { return elastic_kv_; }
+    int kv_tier() const { return elastic_kv_ ? (int)c3plan::kv_initial_tier(true, kv_cap_) : kv_cap_; }
     int prefill_chunk_cap() const { return prefill_chunk_cap_; }
     size_t host_snap_budget() const { return snap_budget_bytes_; }
     size_t trunk_bytes() const { return trunk_.bytes; }
@@ -3391,7 +3457,11 @@ private:
         // pack's Q4G32) - the pool slot's stride and the pinned store's per-expert stride.
         expert_bytes_ = gpu::c3_gpu_routed_expert_bytes_of(expert_dtype_, cfg_.hidden_size,
                                                            cfg_.moe_intermediate);
-        kv_bytes_ = c3plan::KV_BYTES_PER_TOKEN * static_cast<uint64_t>(kv_cap_) *
+        // The KV the pool planning subtracts: the ACTIVE dtype's rate at the FIRST tier
+        // (elastic plans the 16K rung and lets the ladder buy more later; static plans the
+        // whole ceiling - today's shape).
+        const long long kv_tier = c3plan::kv_initial_tier(elastic_kv_, kv_cap_);
+        kv_bytes_ = c3_kv_bytes_per_token(kv_dtype_) * static_cast<uint64_t>(kv_tier) *
                     static_cast<uint64_t>(n_slots_);
         state_bytes_ = c3plan::MAMBA2_STATE_BYTES_PER_SLOT * static_cast<uint64_t>(n_slots_);
         // cudaMemGetInfo() is called AFTER trunk_ is already allocated on device, so do not subtract trunk_.bytes twice.
@@ -3420,6 +3490,8 @@ private:
         gcfg.n_slots = n_slots_;
         gcfg.kv_capacity = kv_cap_;
         gcfg.expert_dtype = expert_dtype_;
+        gcfg.kv_dtype = kv_dtype_;
+        gcfg.elastic_kv = elastic_kv_;
         gcfg.block_kinds.reserve(static_cast<size_t>(cfg_.num_blocks()));
         for (const BlockSpec& b : cfg_.blocks) gcfg.block_kinds.push_back(b.kind);
         std::string gerr;
@@ -3639,7 +3711,7 @@ private:
         const size_t slot = static_cast<size_t>(cur_slot_);
         const int kv_pos = gpu::bridge::c3_gpu_bridge_kv_pos(eng_, cur_slot_);
         if (kv_pos > 0 && live_tokens_[slot].size() == static_cast<size_t>(kv_pos) &&
-            c3_host_snap_bytes(kv_pos) <= snap_budget_bytes_) {
+            c3_host_snap_bytes(kv_pos, kv_dtype_) <= snap_budget_bytes_) {
             C3HostSnap snap;
             std::string why;
             if (!fill_live_snap_(snap, kv_pos, why) || !insert_snap_(std::move(snap), why))
@@ -3667,7 +3739,8 @@ private:
         const size_t slot = static_cast<size_t>(cur_slot_);
         snap.tokens = live_tokens_[slot];
         snap.kv_pos = kv_pos;
-        snap.kv.resize(c3_host_snap_kv_bytes(kv_pos));
+        snap.kv_dtype = kv_dtype_;
+        snap.kv.resize(c3_host_snap_kv_bytes(kv_pos, kv_dtype_));
         snap.conv.resize(mamba_conv_bytes_());
         snap.ssm.resize(mamba_ssm_bytes_());
         int rc = gpu::bridge::c3_gpu_bridge_save_slot_states_host(
@@ -3692,7 +3765,8 @@ private:
         const size_t slot = static_cast<size_t>(cur_slot_);
         snap.tokens = e.ck.tokens;
         snap.kv_pos = e.ck.kv_pos;
-        snap.kv.resize(c3_host_snap_kv_bytes(e.ck.kv_pos));
+        snap.kv_dtype = kv_dtype_;
+        snap.kv.resize(c3_host_snap_kv_bytes(e.ck.kv_pos, kv_dtype_));
         snap.conv.resize(mamba_conv_bytes_());
         snap.ssm.resize(mamba_ssm_bytes_());
         const CkptPool& pool = ckpt_pools_[slot];
@@ -3729,8 +3803,9 @@ private:
         }
         char buf[96];
         std::snprintf(buf, sizeof buf, "[c3] prefix_cache: host_snap saved %zu tokens (%.1f MiB)",
-                      kv_pos, static_cast<double>(c3_host_snap_bytes(static_cast<int>(kv_pos))) /
-                                  (1024.0 * 1024.0));
+                      kv_pos,
+                      static_cast<double>(c3_host_snap_bytes(static_cast<int>(kv_pos), kv_dtype_)) /
+                          (1024.0 * 1024.0));
         std::fprintf(stderr, "%s\n", buf);
         return true;
     }
@@ -3741,6 +3816,13 @@ private:
     // still 0 there, so the prefill rebuilds everything the failed restore may have touched).
     bool restore_host_snap_(size_t idx, size_t reuse, std::string& err) {
         C3HostSnap& snap = host_snaps_.entries[idx];
+        // A snapshot is never converted between dtypes: a mismatch is a miss (the entry
+        // stays evictable; the caller falls through to a full prefill).
+        if (snap.kv_dtype != kv_dtype_) {
+            err = std::string("gpu host-snap restore: the snapshot's KV dtype ") +
+                  kv_dtype_name(snap.kv_dtype) + " is not the engine's " + kv_dtype_name(kv_dtype_);
+            return false;
+        }
         int rc = gpu::bridge::c3_gpu_bridge_restore_slot_states_host(
             eng_, cur_slot_, reinterpret_cast<const float*>(snap.conv.data()),
             reinterpret_cast<const float*>(snap.ssm.data()), stream_);
@@ -3826,6 +3908,9 @@ private:
     int n_slots_ = 1;
     int kv_cap_ = 131072;          // the arch's context_length, or --ctx when smaller
     bool ctx_clamped_ = false;
+    bool trained_ctx_exceeded_ = false;
+    C3KvDtype kv_dtype_ = C3KvDtype::BF16;
+    bool elastic_kv_ = false;
     int prefill_chunk_cap_ = 0;    // the engine's chunk cap, queried once init_engine returns
 
     WeightSource src_;
@@ -3931,11 +4016,26 @@ int run_serve_gpu(const Args& a, const C3Config& cfg) {
         log_line(buf);
     }
 
-    GpuEngine engine(cfg, a.slots, a.ctx);
+    GpuEngine engine(cfg, a.slots, a.ctx, resolve_kv_dtype(a), resolve_elastic_kv(a, a.ctx));
     if (engine.ctx_clamped())
-        log_line("gpu: --ctx " + std::to_string(a.ctx) + " is past the arch's context_length " +
-                 std::to_string(cfg.context_length) + ": the card-side KV planes size to " +
+        log_line("gpu: --ctx " + std::to_string(a.ctx) + " is past the " +
+                 std::to_string(c3plan::KV_CTX_CEILING) + "-token acceptance ceiling: the card-side "
+                 "KV planes size to " +
                  std::to_string(engine.kv_capacity()) + " and the session caps every request there");
+    else if (engine.trained_ctx_exceeded())
+        log_line("gpu: --ctx " + std::to_string(a.ctx) + " runs past the arch's trained context " +
+                 std::to_string(cfg.context_length) + " (NoPE attention and the Mamba-2 recurrence "
+                 "are unbounded; output quality beyond " + std::to_string(cfg.context_length) +
+                 " is unverified)");
+    {
+        char buf[160];
+        std::snprintf(buf, sizeof buf,
+                      "gpu: kv dtype %s (%zu B/token), %s tier %d of ceiling %d",
+                      kv_dtype_name(engine.kv_dtype()), c3_kv_bytes_per_token(engine.kv_dtype()),
+                      engine.elastic_kv() ? "elastic" : "static", engine.kv_tier(),
+                      engine.kv_capacity());
+        log_line(buf);
+    }
     std::string err;
     if (!a.pack_path.empty() || !a.model_dir.empty()) {
         const auto t0 = std::chrono::steady_clock::now();
@@ -4094,7 +4194,9 @@ int run_parity_gpu(const Args& a, const C3Config& cfg) {
         die("backend cuda: the parity check needs a visible CUDA device (" +
             std::string(cudaGetErrorString(drc)) + ")");
 
-    GpuEngine engine(cfg, a.slots, a.ctx);
+    // The parity tool pins the exact bf16 path (its whole job is comparing against the CPU
+    // references; parse_args already dies on --kv-dtype q8/fp8 here).
+    GpuEngine engine(cfg, a.slots, a.ctx, resolve_kv_dtype(a), false);
     std::string err;
     const bool loaded = a.pack_path.empty()
                             ? engine.load(a.model_dir, a.vram_experts_mb, err)
@@ -4269,6 +4371,9 @@ int main(int argc, char** argv) {
     // probe-only backend.
 #if defined(STRATA_CASCADE3_HAS_GPU_ENGINE)
     const std::string want = a.backend.empty() ? (kCompiledWithCuda ? "cuda" : "cpu") : a.backend;
+    if (want != "cuda" && (a.kv_dtype == "q8" || a.kv_dtype == "fp8"))
+        die("--kv-dtype " + a.kv_dtype +
+            " is a cuda-backend knob; the cpu backend serves its own KV");
     std::string gpu_field_carry;
     if (want == "cuda") {
         const int rc = run_serve_gpu(a, cfg);
@@ -4277,6 +4382,9 @@ int main(int argc, char** argv) {
     }
     return run_serve_cpu(a, cfg, gpu_field_carry);
 #else
+    if (a.kv_dtype == "q8" || a.kv_dtype == "fp8")
+        die("--kv-dtype " + a.kv_dtype +
+            " is a cuda-backend knob; this binary has no GPU engine");
     return run_serve_cpu(a, cfg);
 #endif
 }
