@@ -2499,6 +2499,9 @@ public:
     int total_experts() const { return gpu::bridge::c3_gpu_bridge_total_experts(eng_); }
     bool cpu_miss_active() const { return gpu::bridge::c3_gpu_bridge_cpu_miss_active(eng_) != 0; }
     int cpu_miss_threads() const { return gpu::bridge::c3_gpu_bridge_cpu_miss_threads(eng_); }
+    int cpu_prefill_max_tokens() const {
+        return gpu::bridge::c3_gpu_bridge_cpu_prefill_max_tokens(eng_);
+    }
     gpu::C3GpuPerfStats perf() const { return gpu::bridge::c3_gpu_bridge_perf_stats(eng_); }
     void reset_perf_stats() { gpu::bridge::c3_gpu_bridge_reset_perf_stats(eng_); }
     uint64_t pool_bytes() const { return pool_bytes_; }
@@ -3481,10 +3484,10 @@ int run_serve_gpu(const Args& a, const C3Config& cfg) {
                 "gpu: cpu-miss pool: " + std::to_string(engine.cpu_miss_threads()) +
                 " workers run a token's off-card routed experts while the card serves "
                 "its hits (STRATA_CPU_EXPERTS)";
-            if (gpu::bridge::c3_gpu_bridge_cpu_prefill_max_tokens(eng_) > 0)
+            if (engine.cpu_prefill_max_tokens() > 0)
                 miss_line +=
                     ", and a prefill chunk's <= " +
-                    std::to_string(gpu::bridge::c3_gpu_bridge_cpu_prefill_max_tokens(eng_)) +
+                    std::to_string(engine.cpu_prefill_max_tokens()) +
                     "-token cold experts (STRATA_CPU_PREFILL_MAX_TOKENS)";
             log_line(miss_line);
         }
