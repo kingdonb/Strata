@@ -15,37 +15,37 @@ results noted to `.scratch/path-parity-notes.md` as each step lands.
       delta pattern, a two-row report's counters and flip record.
 - [x] Register the test in `engine/src/cascade3/CMakeLists.txt` beside `c3_logits_dump_test`
       (CPU only, `-Wall -Wextra`, TIMEOUT property, `add_test` in the tests block).
-- [ ] Add `C3GpuEngine::prefill_chunk_rows` (`gpu/c3_gpu_engine.hpp/.cu`): the
+- [x] Add `C3GpuEngine::prefill_chunk_rows` (`gpu/c3_gpu_engine.hpp/.cu`): the
       `prefill_chunk(..., nullptr, false, stream)` trunk road, then the per-position
       decode-shaped tail (rmsnorm -> bf16 -> `gemv_bf16` lm_head -> D2H copy into the
       caller's pinned `out_rows`), one sync at the end; guard `slot`/`n_tokens <= max_chunk_`.
       No `metal/` edits.
-- [ ] Add the bridge function `c3_gpu_bridge_prefill_chunk_rows` (`c3_gpu_bridge.hpp/.cu`),
+- [x] Add the bridge function `c3_gpu_bridge_prefill_chunk_rows` (`c3_gpu_bridge.hpp/.cu`),
       the `verify_chunk` glue pattern.
-- [ ] CLI in `c3_main.cpp`: parse `--path-parity`; validation (own mode, needs `--pack` or
+- [x] CLI in `c3_main.cpp`: parse `--path-parity`; validation (own mode, needs `--pack` or
       `--model-dir` + `--parity-tokens-file`, pins bf16, GPU-only die message); token reader
       consumed verbatim (whitespace-agnostic, empty file dies, no exact-count check).
-- [ ] Add `run_path_parity_gpu`: load engine (pack/model-dir), then per invocation —
+- [x] Add `run_path_parity_gpu`: load engine (pack/model-dir), then per invocation —
       pass A (`reset_slot_`, per-token `c3_gpu_bridge_decode_step_sample` +
       `c3_gpu_bridge_host_logits` copy into `rows_a`, top-2 per row), pass B (`reset_slot_`,
       chunks of `min(kC3ServePrefillChunk, prefill_chunk_cap())`, pinned chunk-rows staging +
       `c3_gpu_bridge_prefill_chunk_rows`, compare per position via `C3PathParityReport`),
       print the D6 report. Exit 0 on a completed run.
-- [ ] Run `python3 tools/check_no_ggml.py --sources` (expect 0 problems).
-- [ ] CPU build + ctest: `.venv/bin/cmake -S engine/src/cascade3 -B .scratch/build-c3 -G Ninja
+- [x] Run `python3 tools/check_no_ggml.py --sources` (expect 0 problems).
+- [x] CPU build + ctest: `.venv/bin/cmake -S engine/src/cascade3 -B .scratch/build-c3 -G Ninja
       && .venv/bin/cmake --build .scratch/build-c3 -j && .venv/bin/ctest --test-dir
       .scratch/build-c3 --output-on-failure` — record the pass count.
-- [ ] Docker CUDA compile: `nvidia/cuda:13.0.2-devel-ubuntu24.04`, sm_89 with `-Wall -Wextra`;
+- [~] Docker CUDA compile: `nvidia/cuda:13.0.2-devel-ubuntu24.04`, sm_89 with `-Wall -Wextra`;
       then a sm_120 compile-only pass. Record both.
 
 ## Capture the inputs
 
-- [ ] Fetch the two HF files to `.scratch/` (`tokenizer.json`, `chat_template.jinja` — the
+- [x] Fetch the two HF files to `.scratch/` (`tokenizer.json`, `chat_template.jinja` — the
       prompt README's commands; check the recorded sha256).
-- [ ] Write the two message lists (prose 2-turn chat; tool-call JSON request) and render them
+- [x] Write the two message lists (prose 2-turn chat; tool-call JSON request) and render them
       with the pack's `chat_template.jinja` the way `terminal/serve/frontend.py`
       `ChatTemplate.render` does (`add_generation_prompt=True`).
-- [ ] Encode with the README recipe (`nemochonk_tokenizer.load_dir` over
+- [x] Encode with the README recipe (`nemochonk_tokenizer.load_dir` over
       `cascade3_tokenizer.convert()` output), prepend BOS, wrap 16/line; write
       `tools/cascade3_prompts/chat-01.ids` + `chat-02.ids` (~150-300 ids each; trim the
       conversations if longer).
