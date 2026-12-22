@@ -54,7 +54,7 @@
       `PATH="$PWD/.venv/bin:$PATH"`).
 - [x] `python3 tools/check_no_ggml.py --sources` reports 0 problems (74 files carry provenance
       wording, 0 problems).
-- [~] Targeted serve test: `.venv/bin/python -m pytest terminal/serve/test_cascade3_resume.py -q`
+- [x] Targeted serve test: `.venv/bin/python -m pytest terminal/serve/test_cascade3_resume.py -q`
       (record the count).
 - [ ] Docker CUDA compile green for both `89` and `120` (`-Wall -Wextra`, no new warnings); copy
       the binary + `lib{cudart,cublas,cublasLt}.so.13*` + `libstdc++.so.6*` into
