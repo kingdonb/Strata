@@ -4501,7 +4501,7 @@ int run_serve_metal(const Args& a, const C3Config& cfg) {
     mt::C3MetalServe serve(engine, cfg);
 
     c3serve::C3SessionOptions opts;
-    opts.engine_name = "0.1.89.1";
+    opts.engine_name = "0.1.89.2";
     opts.arch = "nemotron_h_moe";
     opts.backend = "metal";  // what computes
     opts.max_ctx = engine.kv_capacity();
