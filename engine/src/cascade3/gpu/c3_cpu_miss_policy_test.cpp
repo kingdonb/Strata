@@ -15,7 +15,9 @@
 //   3. the dormancy matrix: Off, a BF16 storage, all experts fitting in VRAM, or a pool
 //      shallower than top-k each keep the engine dormant; a spilling Q4G32 engine with a
 //      top-k-deep pool activates;
-//   4. the promote threshold's value (the routing loop's contract).
+//   4. the promote threshold's value (the routing loop's contract);
+//   5. the prefill hybrid's env contract (STRATA_CPU_PREFILL_MAX_TOKENS): unset/'' -> 2,
+//      "0" -> 0, 1..8 -> the value, negative/over-8/garbage -> 2, surrounding spaces.
 
 #include "c3_gpu_engine.hpp"
 
@@ -119,6 +121,26 @@ void test_promote_threshold() {
           "the promote threshold is 4 (three CPU misses, then a VRAM promotion)");
 }
 
+// ---- 5. the prefill hybrid's env contract ----
+
+void test_prefill_max_tokens_parse() {
+    const int dflt = kC3CpuPrefillMaxTokensDefault;
+    check(dflt == 2, "the prefill threshold's default is 2");
+    check(c3_parse_cpu_prefill_max_env(nullptr) == dflt, "unset env: default 2");
+    check(c3_parse_cpu_prefill_max_env("") == dflt, "empty env: default 2");
+    check(c3_parse_cpu_prefill_max_env("   ") == dflt, "spaces only: default 2");
+    check(c3_parse_cpu_prefill_max_env("0") == 0, "0: the prefill path dormant");
+    check(c3_parse_cpu_prefill_max_env("  0  ") == 0, "0 with spaces: 0");
+    check(c3_parse_cpu_prefill_max_env("1") == 1, "1: threshold 1");
+    check(c3_parse_cpu_prefill_max_env("3") == 3, "3: threshold 3");
+    check(c3_parse_cpu_prefill_max_env("8") == 8, "8: threshold 8 (the cap passes through)");
+    check(c3_parse_cpu_prefill_max_env("9") == dflt, "9 (over the cap): default 2");
+    check(c3_parse_cpu_prefill_max_env("-1") == dflt, "-1: default 2");
+    check(c3_parse_cpu_prefill_max_env("nonsense") == dflt, "garbage: default 2");
+    check(c3_parse_cpu_prefill_max_env("2x") == dflt, "trailing garbage: default 2");
+    check(c3_parse_cpu_prefill_max_env("  3  ") == 3, "3 with spaces: 3");
+}
+
 }  // namespace
 
 int main() {
@@ -127,6 +149,7 @@ int main() {
     test_default_threads();
     test_dormancy_matrix();
     test_promote_threshold();
+    test_prefill_max_tokens_parse();
     std::printf("c3_cpu_miss_policy_test: %d checks, %d failure(s) - %s\n", checks, failures,
                 failures ? "FAIL" : "all checks passed");
     return failures ? 1 : 0;

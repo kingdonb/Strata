@@ -20,7 +20,10 @@
 //   5. Blocking run_experts and start_async + wait produce bitwise-equal outputs;
 //   6. The defensive shapes: n_jobs == 0 touches nothing, a shape c3_q4g32_cols_ok
 //      rejects zeroes the outputs instead of reading scratch garbage;
-//   7. Clean shutdown: repeated start/destroy cycles join every worker (the test
+//   7. Per-job activation rows: one expert hit by several (token, expert) pair jobs - the
+//      prefill light-miss shape - runs every job against its own x row (and a null-x job
+//      against the dispatch's shared row), bitwise-stable across thread counts;
+//   8. Clean shutdown: repeated start/destroy cycles join every worker (the test
 //      finishing is the proof; CTest adds a TIMEOUT on top).
 #include "c3_cpu_moe_pool.hpp"
 
@@ -314,6 +317,69 @@ void test_defensive_shapes() {
     }
 }
 
+void test_per_job_x_rows() {
+    SplitMix64 rng(0xC3B122E5ull);
+    const int d_model = 64;
+    const int moe_inter = 96;
+    const size_t urb = quant::c3_q4g32_row_bytes(d_model);
+
+    // The prefill light-miss shape: one expert hit by two tokens (jobs 0 and 1), a second
+    // expert hit once with the dispatch's shared row (job 2, x null) and once with its own
+    // row (job 3) - a mixed dispatch, both x conventions in flight together.
+    const std::vector<uint8_t> expert_a = make_expert(d_model, moe_inter, 0.02f, rng);
+    const std::vector<uint8_t> expert_b = make_expert(d_model, moe_inter, 0.02f, rng);
+    const int n_jobs = 4;
+    std::vector<std::vector<float>> xs;
+    for (int j = 0; j < n_jobs; ++j) {
+        xs.emplace_back(static_cast<size_t>(d_model));
+        for (int i = 0; i < d_model; ++i) xs[static_cast<size_t>(j)][static_cast<size_t>(i)] = 0.05f * gaussian(rng);
+    }
+    std::vector<std::vector<float>> outs;
+    std::vector<std::vector<float>> refs;
+    std::vector<C3CpuExpertJob> jobs(static_cast<size_t>(n_jobs));
+    for (int j = 0; j < n_jobs; ++j) {
+        outs.emplace_back(static_cast<size_t>(d_model), -999.0f);
+        refs.emplace_back(static_cast<size_t>(d_model), 0.0f);
+    }
+    jobs[0] = {expert_a.data(), outs[0].data(), xs[0].data()};
+    jobs[1] = {expert_a.data(), outs[1].data(), xs[1].data()};  // the same expert, another token
+    jobs[2] = {expert_b.data(), outs[2].data()};                // x null: the shared row
+    jobs[3] = {expert_b.data(), outs[3].data(), xs[3].data()};
+    run_serial_reference(expert_a, xs[0].data(), d_model, moe_inter, refs[0].data());
+    run_serial_reference(expert_a, xs[1].data(), d_model, moe_inter, refs[1].data());
+    run_serial_reference(expert_b, xs[2].data(), d_model, moe_inter, refs[2].data());
+    run_serial_reference(expert_b, xs[3].data(), d_model, moe_inter, refs[3].data());
+
+    std::vector<std::vector<float>> canon;
+    const int thread_counts[4] = {1, 2, 4, 6};
+    for (int tc : thread_counts) {
+        C3CpuMoePool pool;
+        pool.start(tc);
+        pool.run_experts(jobs.data(), n_jobs, xs[2].data(), d_model, moe_inter, urb);
+        for (int j = 0; j < n_jobs; ++j) {
+            const size_t ji = static_cast<size_t>(j);
+            check_msg(max_abs_diff(outs[ji], refs[ji]) < 1e-4f,
+                      "per-job x dispatch tracks the serial chain (threads " +
+                          std::to_string(tc) + ", job " + std::to_string(j) + ", diff " +
+                          std::to_string(max_abs_diff(outs[ji], refs[ji])) + ")");
+            if (canon.size() < static_cast<size_t>(n_jobs)) {
+                canon.push_back(outs[ji]);
+            } else {
+                check_msg(std::memcmp(outs[ji].data(), canon[ji].data(),
+                                      static_cast<size_t>(d_model) * sizeof(float)) == 0,
+                          "per-job x dispatch is bitwise identical across thread counts (threads " +
+                              std::to_string(tc) + ", job " + std::to_string(j) + ")");
+            }
+        }
+    }
+    // The per-job rows really took effect: two tokens through the SAME expert disagree.
+    check_msg(max_abs_diff(outs[0], outs[1]) > 1e-6f,
+              "two (token, expert) jobs of one expert ran their own rows, not one shared row");
+    // The null-x job ran the dispatch's shared row (xs[2] is what run_experts received).
+    check_msg(max_abs_diff(outs[2], refs[2]) < 1e-4f,
+              "a null-x job fell back to the dispatch's shared x_norm row");
+}
+
 void test_clean_shutdown() {
     SplitMix64 rng(0xC3F1B17ull);
     const int d_model = 64;
@@ -340,6 +406,7 @@ int main() {
     test_full_dims_spot_check();
     test_dormant_lifecycle();
     test_defensive_shapes();
+    test_per_job_x_rows();
     test_clean_shutdown();
 
     std::printf("c3_cpu_moe_pool_test: %d checks, %d failures\n", checks, failures);

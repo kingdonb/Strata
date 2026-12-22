@@ -2430,8 +2430,11 @@ public:
             cont_a.push_back(tok);
         }
 
-        // Path B: the chunked prefill, then its snapshots and its continuation.
+        // Path B: the chunked prefill, then its snapshots and its continuation.  The
+        // perf counters reset here read this chunk window alone - the hybrid's light
+        // slots show up as cpu_expert_runs beside the streamed misses' h2d_bytes.
         if (!reset_slot_(0, err)) return false;
+        reset_perf_stats();
         {
             size_t i = 0;
             int tok = 0;
@@ -2451,6 +2454,14 @@ public:
                                                          stream_) != 0) {
             err = "gpu parity: the chunked snapshot failed";
             return false;
+        }
+        {
+            const gpu::C3GpuPerfStats st = perf();
+            std::printf("[c3] parity: chunk perf   hits=%llu misses=%llu h2d=%.2f MiB "
+                        "cpu_runs=%llu\n",
+                        (unsigned long long)st.expert_hits, (unsigned long long)st.expert_misses,
+                        (double)st.h2d_bytes / 1048576.0,
+                        (unsigned long long)st.cpu_expert_runs);
         }
         for (int g = 0; g < 8; ++g) {
             int tok = 0;
@@ -2499,6 +2510,9 @@ public:
     int total_experts() const { return gpu::bridge::c3_gpu_bridge_total_experts(eng_); }
     bool cpu_miss_active() const { return gpu::bridge::c3_gpu_bridge_cpu_miss_active(eng_) != 0; }
     int cpu_miss_threads() const { return gpu::bridge::c3_gpu_bridge_cpu_miss_threads(eng_); }
+    int cpu_prefill_max_tokens() const {
+        return gpu::bridge::c3_gpu_bridge_cpu_prefill_max_tokens(eng_);
+    }
     gpu::C3GpuPerfStats perf() const { return gpu::bridge::c3_gpu_bridge_perf_stats(eng_); }
     void reset_perf_stats() { gpu::bridge::c3_gpu_bridge_reset_perf_stats(eng_); }
     uint64_t pool_bytes() const { return pool_bytes_; }
@@ -3476,10 +3490,18 @@ int run_serve_gpu(const Args& a, const C3Config& cfg) {
                           engine.total_experts());
             log_line(buf);
         }
-        if (engine.cpu_miss_active())
-            log_line("gpu: cpu-miss pool: " + std::to_string(engine.cpu_miss_threads()) +
-                     " workers run a token's off-card routed experts while the card serves "
-                     "its hits (STRATA_CPU_EXPERTS)");
+        if (engine.cpu_miss_active()) {
+            std::string miss_line =
+                "gpu: cpu-miss pool: " + std::to_string(engine.cpu_miss_threads()) +
+                " workers run a token's off-card routed experts while the card serves "
+                "its hits (STRATA_CPU_EXPERTS)";
+            if (engine.cpu_prefill_max_tokens() > 0)
+                miss_line +=
+                    ", and a prefill chunk's <= " +
+                    std::to_string(engine.cpu_prefill_max_tokens()) +
+                    "-token cold experts (STRATA_CPU_PREFILL_MAX_TOKENS)";
+            log_line(miss_line);
+        }
         if (a.expert_cache_mb != kDefaultExpertCacheMb)
             log_line("gpu: --expert-cache-mb sizes the cpu backend's FP32 streaming cache and does "
                      "not apply here: the cuda backend pins the whole routed set and --vram-experts-mb "

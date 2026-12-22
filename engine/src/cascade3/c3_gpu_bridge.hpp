@@ -125,6 +125,10 @@ int c3_gpu_bridge_pool_slots(C3GpuBridge engine);
 int c3_gpu_bridge_cpu_miss_active(C3GpuBridge engine);
 int c3_gpu_bridge_cpu_miss_threads(C3GpuBridge engine);
 
+// The prefill-side hybrid's STRATA_CPU_PREFILL_MAX_TOKENS threshold (0 when the prefill
+// path is dormant); the startup log prints it beside the decode cpu-miss line.
+int c3_gpu_bridge_cpu_prefill_max_tokens(C3GpuBridge engine);
+
 // The step counters (C3GpuPerfStats: the routed-expert acquires' outcome and the bytes
 // the misses streamed host -> device) and their reset - the serving side's per-request
 // perf line reads one window, the request's prefill clears it.
