@@ -48,6 +48,13 @@ target_compile_options(c3_kv_quant_test PRIVATE
     $<$<CXX_COMPILER_ID:MSVC>:/W4>)
 add_test(NAME c3_kv_quant_test COMMAND c3_kv_quant_test)
 
+add_executable(c3_q8g32_test c3_q8g32_test.cpp)
+target_include_directories(c3_q8g32_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(c3_q8g32_test PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
+    $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+add_test(NAME c3_q8g32_test COMMAND c3_q8g32_test)
+
 add_executable(c3_quantize c3_quantize.cpp)
 target_include_directories(c3_quantize PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(c3_quantize PRIVATE
@@ -81,6 +88,6 @@ if("CUDA" IN_LIST _c3_quant_languages)
 endif()
 
 if(C3_QUANT_STANDALONE)
-    message(STATUS "c3_quant: CPU unit tests registered (c3_q4g32_test, c3_q4g32_expert_test), "
-                   "pack builder (c3_quantize); CUDA GEMV: ${_c3_quant_cuda}")
+    message(STATUS "c3_quant: CPU unit tests registered (c3_q4g32_test, c3_q4g32_expert_test, "
+                   "c3_q8g32_test), pack builder (c3_quantize); CUDA GEMV: ${_c3_quant_cuda}")
 endif()
