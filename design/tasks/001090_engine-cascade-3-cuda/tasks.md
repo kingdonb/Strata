@@ -2,24 +2,24 @@
 
 ## Engine: scalars, env, kernels
 
-- [~] `gpu/c3_gpu_engine.hpp`: add `C3StepScalars { int tok_id; int pos; int cache_pos; }`,
+- [x] `gpu/c3_gpu_engine.hpp`: add `C3StepScalars { int tok_id; int pos; int cache_pos; int n_splits; }`,
       `c3_graphs_env_parse()` (contract: unset/''/garbage → on, `0/off/false/no` → off,
       `1/on` → on), `uint64_t graph_launches` in `C3GpuPerfStats`, and the private graph
       members (`C3GraphSet graphs_[]`, `tail_exec_[4]`, `d_step_scalars_`/`h_step_stage_`,
       `graphs_wanted_`/`graphs_live_`)
-- [ ] `gpu/c3_gpu_engine.cu` `init()`: allocate the 16-B-aligned device scalar block +
+- [x] `gpu/c3_gpu_engine.cu` `init()`: allocate the 16-B-aligned device scalar block +
       pinned twin, parse `STRATA_C3_CUDA_GRAPHS`, `cublasSetWorkspace` with a ≤4 MiB
       device scratch; `destroy()`: free scalars + `invalidate_graphs_()`
-- [ ] `gpu/c3_gpu_engine.cu`: add file-local `_dev` kernel variants reading
-      pos/cache_pos/n_splits from the scalar block (BF16 + Q8/FP8 KV append, small
-      decode BF16 + quant, split BF16 + quant, reduce with device `n_splits`); split
-      variants early-exit when `blockIdx.y >= n_splits`; originals untouched
-- [ ] `attn/c3_attn_cuda.cuh`: add `c3_attn_decode_launch_dev(args, const int* cache_pos_dev, stream)`
+- [x] `gpu/c3_gpu_engine.cu`: step-scalar adapter pair (`C3StepArg`/`C3StepDev`, one kernel
+      body per kernel, two scalar sources) for the KV append (BF16 dev twin + templated Q
+      append), small decode (BF16 via the attn header entry + quant), split (BF16 + quant,
+      max grid 32 + early exit) and reduce (device `n_splits`); originals' signatures kept
+- [x] `attn/c3_attn_cuda.cuh`: add `c3_attn_decode_launch_dev(args, const int* cache_pos_dev, stream)`
       reusing the same kernel template (original entry unchanged)
 
 ## Engine: segment walker + graph capture
 
-- [ ] Refactor `decode_step_impl_` into `enqueue_segment_()` (walker over
+- [~] Refactor `decode_step_impl_` into `enqueue_segment_()` (walker over
       `cfg_.block_kinds` for a segment's range: mixers verbatim + MoE pre-part or
       combine) and `run_expert_section_()` (the dynamic post-sync body, moved verbatim);
       verify with graphs off the emitted launch sequence is unchanged (code review +
