@@ -13,6 +13,7 @@ import { attachChatPhoto } from '../lib/chat-photos';
 import { uploadChatFile, FILE_ACCEPT } from '../lib/chat-attach-file';
 import { useNative } from '../lib/native';
 import { QWEN4_EFFORT_MENU, QWEN4_DEFAULT_EFFORT_MENU, isQwen4Model } from '../lib/qwen4';
+import { GLIMMER_EFFORT_MENU, GLIMMER_DEFAULT_EFFORT_MENU } from '../lib/glimmer-catalog';
 import { pictureStatus } from '../lib/pictures';
 import { busyDropKind } from '../lib/busy-drop';
 const modes: {
@@ -101,11 +102,12 @@ export function ComposerControls({ session, onPreview, onAttach, onAttachFile, o
     const isLingActive = (!remoteModel && !!nativeModel && (nativeModel.arch === 'ling32' || /^ling-3\.2-air/i.test(nativeModel.model) || /^ling-3\.2-air/i.test(nativeModel.apiModelId ?? ''))) || (!!apiModel && /^ling-3\.2-air/i.test(apiModel.id));
     const isQwen4Active = (!remoteModel && !!nativeModel && (isQwen4Model(nativeModel.arch, nativeModel.model) || isQwen4Model(null, nativeModel.apiModelId))) || (!!apiModel && /^qwen4-35b-a3b/i.test(apiModel.id));
     const isNemoActive = (!remoteModel && !!nativeModel && (nativeModel.arch === 'nemochonk' || /^nemochonk/i.test(nativeModel.model) || /^nemochonk/i.test(nativeModel.apiModelId ?? ''))) || (!!apiModel && /^nemochonk/i.test(apiModel.id));
-    const activeEfforts = isNemoActive ? nemoEfforts : isHy4Active ? hy4Efforts : isLingActive ? lingEfforts : isQwen4Active ? qwen4Efforts : efforts;
+    const isGlimmerActive = (!remoteModel && !!nativeModel && (nativeModel.arch === 'muse-glimmer' || /^(?:muse-glimmer|glimmer-)/i.test(nativeModel.model) || /^(?:muse-glimmer|glimmer-)/i.test(nativeModel.apiModelId ?? ''))) || (!!apiModel && /^(?:muse-glimmer|glimmer-)/i.test(apiModel.id));
+    const activeEfforts = isGlimmerActive ? GLIMMER_EFFORT_MENU : isNemoActive ? nemoEfforts : isHy4Active ? hy4Efforts : isLingActive ? lingEfforts : isQwen4Active ? qwen4Efforts : efforts;
     const mode = modes.find(m => m.value === (session?.preferences?.mode ?? defaultMode)) ?? modes.find(m => m.value === 'manual') ?? modes[0];
-    const selectedThinking = isQwen4Active && !session ? defaultThinking : session?.preferences?.thinking;
-    const mappedThinking = isQwen4Active && selectedThinking === 'Max' ? 'X-High' : selectedThinking;
-    const effort = mappedThinking && activeEfforts.includes(mappedThinking) ? mappedThinking : (isQwen4Active ? QWEN4_DEFAULT_EFFORT_MENU : isHy4Active ? 'High' : isNemoActive ? 'High' : isInklingActive ? 'Low' : isLingActive ? 'Off' : 'Medium');
+    const selectedThinking = (isQwen4Active || isGlimmerActive) && !session ? defaultThinking : session?.preferences?.thinking;
+    const mappedThinking = (isQwen4Active || isGlimmerActive) && selectedThinking === 'Max' ? 'X-High' : selectedThinking;
+    const effort = mappedThinking && activeEfforts.includes(mappedThinking) ? mappedThinking : (isGlimmerActive ? GLIMMER_DEFAULT_EFFORT_MENU : isQwen4Active ? QWEN4_DEFAULT_EFFORT_MENU : isHy4Active ? 'High' : isNemoActive ? 'High' : isInklingActive ? 'Low' : isLingActive ? 'Off' : 'Medium');
     const budget = session?.preferences?.thinkingBudget ?? 0;
     const shortcut = MOD === '⌘' ? '⌘⇧A' : 'Ctrl+Shift+A';
     async function openFile(selected: File | undefined) {
@@ -216,7 +218,6 @@ export function ComposerControls({ session, onPreview, onAttach, onAttachFile, o
         return () => { window.removeEventListener('strata:drop-files', dropped); window.removeEventListener('keydown', key); window.removeEventListener('strata:open-website', website); window.removeEventListener('strata:open-preview', preview); };
     }, [streaming, reading]);
     return <>
-    <Dialog open={toolsOpen} compact title={tr("Enable connected tools?")} onClose={() => setToolsOpen(false)} actions={<><Btn onClick={() => setToolsOpen(false)}>{tr("Keep tools off")}</Btn><Btn variant="primary" onClick={() => { setChatPreferences(session?.id, mode.value === 'chat' || mode.value === 'plan' ? { useTools: true, mode: 'manual' } : { useTools: true }); setToolsOpen(false); }}>{tr("Enable tools")}</Btn></>}><p>{tr("Connected servers can act on the resources you configured. Calls run automatically when the model chooses them, and their results appear in chat.")}</p><p className="small muted">{tr(mode.value === 'chat' || mode.value === 'plan' ? "This switches this conversation to Ask first mode. Servers:" : "Uses your current conversation mode. Servers:")}{' '}{tr((nativeModel?.metrics?.mcp?.servers ?? []).map((s: any) => s.name).join(', '))}.</p></Dialog>
     <input ref={files} type="file" multiple hidden accept={FILE_ACCEPT} onChange={e => { void addFiles(Array.from(e.target.files ?? [])); e.target.value = ''; }}/>
     <input ref={folder} type="file" multiple hidden onChange={e => { void addFiles(Array.from(e.target.files ?? []), true); e.target.value = ''; }}/>
     <input ref={previewFile} type="file" hidden onChange={e => { void openFile(e.target.files?.[0]); e.target.value = ''; }}/>
@@ -224,7 +225,7 @@ export function ComposerControls({ session, onPreview, onAttach, onAttachFile, o
     {<button ref={thinkingTrigger} className="composer-choice composer-effort" disabled={apiOnlyDefault} title={tr(apiOnlyDefault ? "Reasoning uses the API provider’s defaults." : undefined)} aria-label={tr("Reasoning effort: {0}", [apiOnlyDefault ? tr('Provider default') : effort])} aria-haspopup="menu" aria-expanded={preferences === 'thinking'} onClick={() => { setMenu(false); setPreferences(v => v === 'thinking' ? null : 'thinking'); }}><Icon name="thinking" size={15}/><span>{tr(apiOnlyDefault ? 'Default' : effort)}</span><Icon name="chevron" size={12}/></button>}
     <button ref={modeTrigger} className="composer-choice composer-mode" aria-label={tr("Mode: {0}", [tr(mode.label)])} aria-haspopup="menu" aria-expanded={preferences === 'mode'} onClick={() => { setMenu(false); setPreferences(v => v === 'mode' ? null : 'mode'); }}><ModeDuotoneIcon mode={mode.value} size={15}/><span>{tr(mode.label)}</span><Icon name="chevron" size={12}/></button>
     <span className="spacer"/>
-    {tr(!remoteModel && nativeModel?.metrics?.mcp?.servers?.length ? <button className="composer-choice" aria-label={tr("Use connected MCP tools")} aria-pressed={session?.preferences?.useTools === true} onClick={() => session?.preferences?.useTools ? setChatPreferences(session.id, { useTools: false }) : setToolsOpen(true)}><Icon name="skills" size={16}/>{tr("Tools")}{tr(session?.preferences?.useTools ? ' on' : '')}</button> : null)}
+    {tr(!remoteModel && nativeModel?.metrics?.mcp?.servers?.length ? <button className="composer-choice" aria-label={tr("Use connected MCP tools")} aria-pressed={session?.preferences?.useTools === true} onClick={() => setChatPreferences(session?.id, { useTools: session?.preferences?.useTools !== true })}><Icon name="skills" size={16}/>{tr("Tools")}{tr(session?.preferences?.useTools ? ' on' : '')}</button> : null)}
     <DictationControl draft={draft} onDraft={onDraft} sessionId={session?.id} disabled={streaming}/>
     {tr(menu ? <FloatingMenu anchor={trigger.current} title={tr("Add or open")} width={292} onClose={() => setMenu(false)}>
       <button role="menuitem" className="menu__item" onClick={() => { setMenu(false); files.current?.click(); }}><Icon name="attach"/><span>{tr("Add files or photos")}</span><kbd className="menu-shortcut">{tr(shortcut)}</kbd></button>

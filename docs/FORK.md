@@ -6,7 +6,7 @@ update feed, the one-line installers and the Terminal (Control) packages, tagged
 A second train, tagged `-wolf.N`, is built and signed by a workflow when its tag is pushed, and its Terminal offers only
 models of Western origin: [WOLF.md](WOLF.md).
 
-- Base: upstream **v0.2.37**, merged on 2026-12-21 (4 files in conflict: `AGENTS.md`; `engine/include/strata/artifact/gguf_reader.hpp`, where the fork's `data()` accessor sits beside upstream's new `listed_tensors()`; `engine/metal/src/mtl_rt.mm`, where the fork's pipeline reflection for the stale-binary argument guard sits beside upstream's binary-archive fast path; and `terminal/serve/server.py`, where the fork's builtin Strata MCP server, remote engine and Anthropic `run`/`input_tokens` parameters sit beside upstream's Anthropic event maps and its earlier chat-template compile). It brings 0.2.37 (the Qwen4-35B-A3B engine overhaul: the `strata` engine 0.1.89 on CUDA, HIP, SYCL and Metal, with the universal spill, the `__dp4a` guard for sm_60 builds, the R9700 QSA H16 LDS fix, dual-AMD HIP ordering, stale config auto-refresh and the BF16 blk.40 MTP quantization fix; Control 0.1.89; Control defaults Vision to CPU on a discrete NVIDIA card under 23 GB). NemoChonk, Hy4, Inkling, Ling-3.2 and the fork's Qwen3.6 are unchanged upstream. Upstream **v0.2.36.1** (published as release **v0.2.36**, which also carries `strata-nemochonk` 0.1.88) was merged on
+- Base: upstream **v0.2.38**, merged on 2026-12-22 (15 files in conflict; all resolved as a union of the fork's block and upstream's: `AGENTS.md`; `engine/include/strata/artifact/model_family.hpp`, the fork's Nemotron-H block beside upstream's Muse-Glimmer family — the fork-side tail lines were lost to the shared-tail conflict and restored in review; `terminal/serve/server.py`, where the fork's builtin Strata MCP server, remote engine and Cascade-3 sampling keys sit beside upstream's Muse-Glimmer serve, its `muse_kind`/`muse_vision` modules and its `_penalty_keys` refactor of `sampling_keys`; `terminal/setup.py`, the fork's Cascade-3 catalog beside upstream's Muse-Glimmer one; `terminal/strata_cli/launch/runner.py`, the fork's Cascade-3 engine args beside upstream's Glimmer fit block (the fork's `cfg["args"] = args; return cfg` was lost to the same shared-tail conflict and restored in review, with a regression test); `terminal/strata_cli/launch/{settings,modelstate,catalog}.py`; `terminal/strata_control/{shape_engine,models}.py` (both shape tables carry Cascade-3 and Muse-Glimmer); `terminal/tools/strata_mcp.py`; `terminal/serve/server_parts/http_api.py`; `terminal/serve/test_family_name.py`; `app/host/src/lib/native-catalog.ts`, the fork's Qwen3.6 labels beside upstream's Glimmer branch; and the three remaining app/host files). It brings 0.2.38 (Meta Muse-Glimmer 1.5 30B on the new `strata-glimmer` 0.1.90 engine across CUDA, HIP, SYCL and Metal; the single-pass `strata update` fix and the stale-server restart reminder; the Qwen4 thinking-to-code fix: a fenced code block that opens right after the thinking tag is no longer swallowed as text), engine 0.1.90, Control 0.1.90. The fork's Cascade-3, Qwen3.6, Wolf and MCP additions are unchanged; `strata-cascade3` moves to **0.1.90.1** (the fork's `<upstream-lineage>.<fork-patch>` convention) because the merged shared headers compile into its binary. Upstream **v0.2.37** was merged on 2026-12-21 (4 files in conflict: `AGENTS.md`; `engine/include/strata/artifact/gguf_reader.hpp`, where the fork's `data()` accessor sits beside upstream's new `listed_tensors()`; `engine/metal/src/mtl_rt.mm`, where the fork's pipeline reflection for the stale-binary argument guard sits beside upstream's binary-archive fast path; and `terminal/serve/server.py`, where the fork's builtin Strata MCP server, remote engine and Anthropic `run`/`input_tokens` parameters sit beside upstream's Anthropic event maps and its earlier chat-template compile). It brings 0.2.37 (the Qwen4-35B-A3B engine overhaul: the `strata` engine 0.1.89 on CUDA, HIP, SYCL and Metal, with the universal spill, the `__dp4a` guard for sm_60 builds, the R9700 QSA H16 LDS fix, dual-AMD HIP ordering, stale config auto-refresh and the BF16 blk.40 MTP quantization fix; Control 0.1.89; Control defaults Vision to CPU on a discrete NVIDIA card under 23 GB). NemoChonk, Hy4, Inkling, Ling-3.2 and the fork's Qwen3.6 are unchanged upstream. Upstream **v0.2.36.1** (published as release **v0.2.36**, which also carries `strata-nemochonk` 0.1.88) was merged on
   2026-12-20 (1 file in conflict: `AGENTS.md`). It brings 0.2.36 (unified CUDA+HIP multiarch, full-MTP depth 1-6, fused
   GDP, Intel SYCL Wave 2, Metal fast, 1M elastic KV, and the 0.1.88 NemoChonk pp-pool hotfix), Control 0.1.88. Upstream
   **v0.2.35** was merged on 2026-12-19 (5 files in conflict: `AGENTS.md`, `app/host/server/index.mjs`, where
@@ -146,6 +146,60 @@ runs is in `terminal/strata_control/mac_q36.py` and nowhere else.
   `app/host/tests/qwen36-labels.test.mjs`); the bare-name map stays Flash-Next's.
 - **The Metal gates on the merged engine.** See the merge's pull request for what was run and what was not.
 
+## CI in the fork
+
+The fork does not run upstream's test workflows. Upstream tests its own work; the fork tests what it adds.
+
+**Why (owner, 2026-12-22).** One push to a pull request started nine workflows. Measured on the push of `d9b36ce6f`
+to PR #162: 23 Linux jobs for 237 minutes and 15 Windows jobs for 222 minutes (the Linux figure includes one Wolf
+rehearsal). The same set ran again on the merge to `main`. The runners are free for a public repository today, but
+that is GitHub's decision, and Windows and macOS runners are the ones billed at a higher rate. Most of those checks
+were also already red on `main`, on upstream's own tests, so they did not tell the fork whether a change was good.
+
+**What is switched off.** These workflows are disabled in the repository's settings (Actions, the workflow, "Disable
+workflow", or `gh workflow disable "<name>"`). The files are not edited, so a sync with upstream cannot conflict on
+them, and a new copy of the file from upstream stays disabled:
+
+| Workflow | File |
+|---|---|
+| Checks | `check.yml` |
+| Backend compile checks | `backends.yml` |
+| Config snapshot | `snapshot.yml` |
+| Portable monitor client | `terminal-portable-monitor.yml` |
+| Minimal serving runtime | `terminal-minimal-server.yml` |
+| Metal build | `metal-build.yml` |
+| Intake, Reopen | `intake.yml`, `reopen.yml` (upstream's issue triage) |
+| Scripts test | `scripts-test.yml` |
+
+Still on: Title area, Docs, Fork check, Fork release build, Fork Wolf release. Docker images and Intel runner only
+start by hand or from a branch the fork does not use.
+
+**What runs instead.** `.github/workflows/fork-check.yml`, "Fork check", on every pull request and by hand. One Linux
+job: the cleanroom check (`check_no_ggml.py --sources`), the fork's own test files (Cascade-3 control and serving,
+the Wolf train, the fork's run configs), and the Cascade-3 engine's CPU build with its CTest. The file is the fork's,
+so it cannot conflict either. Add a test to it when the fork's own work needs one, and take it out when it does not.
+
+**To run one of upstream's workflows anyway** (after a sync, or before a release that changes shared code):
+
+```sh
+env -u GITHUB_TOKEN gh workflow enable "Checks" --repo kingdonb/Strata
+env -u GITHUB_TOKEN gh workflow run "Checks" --repo kingdonb/Strata --ref <branch>
+env -u GITHUB_TOKEN gh workflow disable "Checks" --repo kingdonb/Strata
+```
+
+A disabled workflow cannot be started by hand, which is why it is enabled first. A workflow upstream adds under a
+new file name starts enabled: after a sync, look at `gh workflow list --all` and disable what the fork does not need.
+
+**Mac builds stay on Macs** (owner, 2026-12-22). The macOS Control package is built on a Mac, in the release
+workflow, so that the Wolf train's package is built and signed by the workflow with nobody at a keyboard. When
+GitHub's Mac runners are busy, the owner's Mac takes the job ([MAC_RUNNER.md](MAC_RUNNER.md)). If that becomes the
+usual case, a permanent runner is the next step; it is not set up today.
+
+**Measured:** on its own pull request (#163, commit `a12d62868`, GitHub's `ubuntu-24.04`) Fork check took 349 seconds:
+0 cleanroom problems, 292 Python tests passed and 1 skipped, 14 of 14 Cascade-3 CTest. Its first run found a real
+miss: `test_fork_wolf_e2e.py` had failed since the v0.2.38 sync, and the Wolf workflow runs that file with
+`continue-on-error`, so nothing had shown it. **Not measured:** what it would have caught on earlier pull requests.
+
 ## Releasing from the fork
 
 Upstream has no release workflow. It builds on build boxes without a key and signs on one release PC
@@ -221,6 +275,12 @@ The steps of a release `vX-mbp.rtx.N`:
     --format tar.gz --url-prefix="" --prefix strata-cascade3
   ```
   Upload `$RELEASE/shapes/strata-cascade3-<ver>-linux-x86_64-cuda-cuda13.tar.gz` as a flat asset in `gh release create`.
+- **GitHub Releases serves assets flat — strip the `engine/` prefix from pack-engine URLs when assembling `strata-feed.json`:**
+  `feed_tool.py pack-engine` defaults to `url_prefix="engine/"`, which writes entry URLs like `engine/strata-cascade3-...tar.gz` into the
+  feed. A GitHub release has no folders, so those entries 404 in `strata update` (the `v0.2.37-mbp.rtx.2` incident: the feed was
+  re-signed after the prefix was stripped). Always pass `--url-prefix=""` and upload the package as a flat release asset; the wolf
+  release workflow already does. Upstream's own feed since v0.2.38 lists its newest engines with plain file-name URLs for the same
+  reason, and `fork_release.py carry` rewrites them to full addresses for the train's feed.
 - **Bump the 4th version part when updating an engine on the same upstream base:** `strata launch` and `strata update`
   skip downloading an engine whose version number matches what is already installed in
   `~/.local/share/strata/components/shapes/<shape>/`. Releasing `strata-cascade3 0.1.88.1` (instead of reusing `0.1.88`)
