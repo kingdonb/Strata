@@ -520,6 +520,59 @@ so `cmp` clean or KL exactly 0 with 100% top-1 is the determinism check.
 The prompt files the tickets share live in `tools/cascade3_prompts/` (six prompts, prose/code/JSON, plus a
 64-id `-short` variant of each — see that directory's README for what they are and how the ids were made).
 
+## Prefill path vs decode path
+
+The chunked prefill trunk (batched GEMMs) and `decode_step` (per-token GEMVs) sit inside the standing cuBLAS
+tolerance, which an argmax survives most of the time but not always — the suffix drafter's measurements hit it
+on real chat prompts (2 of 6 diverged once one position flipped). `--path-parity` measures it directly: the
+`--parity-tokens-file` ids go through the engine twice — once token-by-token (`decode_step`, the full logits
+row staged per token) and, from a reset slot, once through the chunked prefill at the serving chunk size with
+the lm_head tail on every position (`prefill_chunk_rows`) — and every position's two rows are compared on the
+host (`c3_path_parity.hpp`): the top-1 ids (ties to the lower id, the engine's greedy rule, both sides), each
+path's top-2 gap, the row's max abs difference, and the overall max and mean abs. A measurement, not a
+verdict: a completed run exits 0 whatever the flips.
+
+```
+strata-cascade3 --path-parity --pack cascade3-q4g32-bf16trunk.c3q --parity-tokens-file tools/cascade3_prompts/prose-01.ids
+```
+
+Measured on the sandbox RTX 4000 SFF Ada (`sm_89`, CUDA 13.0.2, driver 590.48.01), the
+`kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata` pack, 2026-12-22; the serving chunk size on this card
+is 512, so every file prefilled in one chunk (the `n=...` line prints the shape it used). First runs below;
+prose-02 also ran a second time — see the run-to-run note.
+
+| file | positions | top-1 flips | flip % | flip min-gap (min..max) | all-position min-gap p50 | overall max_abs | overall mean_abs |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| prose-01 | 330 | 10 | 3.03% | 0.0016 .. 0.380 | 1.189 | 2.759 | 0.141 |
+| prose-02 | 263 | 9 | 3.42% | 0.0124 .. 0.212 | 0.900 | 3.213 | 0.169 |
+| code-01 | 250 | 13 | 5.20% | 0.0013 .. 0.299 | 1.125 | 2.082 | 0.132 |
+| code-02 | 278 | 13 | 4.68% | 0.0082 .. 0.204 | 1.184 | 2.595 | 0.136 |
+| json-01 | 315 | 19 | 6.03% | 0.0000095 .. 0.252 | 1.405 | 4.595 | 0.204 |
+| json-02 | 344 | 6 | 1.74% | 0.00027 .. 0.114 | 2.606 | 5.515 | 0.220 |
+
+A position's "min-gap" is the smaller of the two paths' top-2 gaps there — the margin an argmax flip has to
+cross. From the numbers only: the flips are concentrated at near-ties. The margin at a flip position has a
+median of 0.048 logits and 59 of the 70 flips (84%) sit below 0.1, against a median margin of 0.90–2.61 over
+all 1,780 positions — the flip margins run 10–50x below what a typical position carries (json-01 position 211
+flipped on a prefill margin of 0.0000095). Every one of the 70 flips sits below 0.5 logits, two orders below
+the widest margins the same files carry (9.1–12.1). The rows themselves differ well past float noise (overall
+mean abs 0.13–0.22 logits, max 2.1–5.5), so the top-1 agreement is the argmax surviving a systematic per-path
+difference, not the two paths computing one row.
+
+The two paths also differ in how they repeat. The decode side's rows reproduced exactly in every rerun
+(prose-02 ran twice — every decode id, gap and the whole min-gap distribution identical). The
+chunked prefill's rows did not: prose-02's second run flipped 8 positions instead of 9 (position 87 joined the
+top-1s, position 142 left it), four positions' prefill top-2 gaps moved by 0.002–0.03, and the overall max_abs
+went 3.213 → 3.532 with the mean_abs unchanged to the four printed decimals — while both runs' flip margins
+stayed inside the same near-tie band (max 0.212 then 0.138). One plausible carrier is the batched cuBLAS GEMM
+path's run-to-run algorithm choice; this ticket measured the spread and did not chase it further.
+
+Not measured here: the RTX 5060 Ti (`chudmax`), sm_120 hardware, the Metal build (the mode is CUDA-only —
+`--backend metal` refuses it). If a fix is ever wanted, the shape the numbers suggest is an epsilon guard —
+where the two paths disagree and the winner's margin sits under ~0.5 logits, take the decode path's pick (the
+serving path's own) — that would have covered all 70 measured flips; it is a serving-behaviour change and
+needs its own ticket, measurements and review. This ticket builds no fix.
+
 ## Status
 
 | Step | State |
@@ -532,6 +585,7 @@ The prompt files the tickets share live in `tools/cascade3_prompts/` (six prompt
 | Packaging, `strata launch`, Wolf + `mbp.rtx` wiring | done, 2026-12-20/21 (PRs #107–#117, #125) |
 | Prefill, prefix cache, GPU sampling, FlashDecoding (`0.1.88.1`) | done, 2026-12-21 (PRs #118–#124, #126); 388–564 tok/s prefill, 43–47 tok/s decode @ 5.6K–21.4K ctx on RTX 5060 Ti 16 GB |
 | CUDA Graphs on the decode loop (dense segments between the routing syncs) | done, 2026-12-22; bitwise parity vs the direct road, decode +12.6% on the sandbox smoke (RTX 4000 SFF Ada, synthetic pack); `STRATA_C3_CUDA_GRAPHS=0` is the opt-out |
+| The prefill-vs-decode top-1 measurement (`--path-parity`) | done, 2026-12-22: 70 top-1 flips in 1,780 positions over 6 prompts, all at near-tie margins (see "Prefill path vs decode path") |
 | Shipped releases | `v0.2.36-mbp.rtx.8` (`Latest`) and `v0.2.36-wolf.12` + rolling `wolf` |
 
 ## For the agent who picks this up
