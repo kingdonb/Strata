@@ -85,6 +85,11 @@ namespace strata::cascade3::gpu {
 // structs carry every other width this engine needs).
 inline constexpr int kC3GpuVocab = 131072;
 
+// verify_chunk's position ceiling (the suffix drafter's speculative round): the draft cap's
+// K plus the fed context token, with headroom.  The pinned staging sized for it (8 MiB)
+// allocates lazily on the first verify call.  C++-visible: c3_main.cpp's round guard reads it.
+inline constexpr int kC3SuffixVerifyMax = 16;
+
 // The routed expert set's storage dtype.  BF16 keeps the checkpoint's bits and the cuBLAS
 // expert GEMVs (the --model-dir serve).  Q4G32 keeps a .c3q pack's packed bytes verbatim in
 // the pinned store and the VRAM pool and runs the warp-per-row quant GEMV instead of cuBLAS
@@ -878,6 +883,24 @@ public:
                               bool need_logits, cudaStream_t stream,
                               const C3SampleParams* sample = nullptr, float u = 0.0f);
 
+    // The suffix drafter's batched verify pass (the speculative round's one trunk pass):
+    // n_tokens (2..kC3SuffixVerifyMax, always <= prefill_chunk_max()) tokens through the same
+    // chunked prefill machinery, then the decode-shaped lm_head tail on EVERY position - per
+    // position the residual row moves into d_x_, the final norm / bf16 convert / lm_head GEMV
+    // / argmax kernels run exactly as prefill_chunk's tail does, and the argmax id lands in
+    // out_argmax[j].  When stage_rows is true each full logits row is additionally staged D2H
+    // into the engine's pinned verify rows (verify_rows(), [n_tokens x kC3GpuVocab] floats,
+    // ready when this returns) - the sampled round's host picks read them.  The slot's Mamba-2
+    // states and KV planes advance by n_tokens exactly as prefill_chunk's do; a rejected draft
+    // prefix rewinds them from outside (restore_slot_states + set_kv_pos).  The scratch pins
+    // lazily on the first call (zero cost while the drafter stays off).  The d_x_ the call
+    // leaves behind is the last position's residual stream, prefill_chunk's own contract.
+    cudaError_t verify_chunk(int slot, const int* tokens, int n_tokens, int* out_argmax,
+                             bool stage_rows, cudaStream_t stream);
+    // The pinned verify rows' base: [verify n x kC3GpuVocab] floats, valid after a
+    // verify_chunk(..., stage_rows=true, ...) call synchronized on the same stream.
+    const float* verify_rows() const { return h_verify_rows_; }
+
     // What init allocated (the plan check's numbers).
     size_t vram_bytes_allocated() const { return vram_bytes_; }
     size_t pinned_bytes_allocated() const { return pinned_bytes_; }
@@ -945,6 +968,10 @@ private:
     cudaError_t decode_step_impl_(int slot, int token, int* out_token, cudaStream_t stream,
                                   bool need_logits, C3DecodeTail tail, const C3SampleParams* params,
                                   float u);
+
+    // verify_chunk's lazy pins: the staged logits rows and the per-position argmax readbacks,
+    // allocated on the first verify_chunk call (the drafter off = never allocated).
+    cudaError_t ensure_verify_scratch_();
 
     // ---- the decode CUDA Graphs' pieces (STRATA_C3_CUDA_GRAPHS) ----
     //
@@ -1112,6 +1139,13 @@ private:
     float* d_moe_shared_chunk_ = nullptr;                // [max_chunk_ * d_model]
     int* h_stage_chunk_ = nullptr;  // pinned [max_chunk_ * (1 + 3 * top_k)]: tokens, ids, perm, perm_inv
     float* h_logits_ = nullptr;          // pinned [kC3GpuVocab], the sampled path's readback
+
+    // The verify pass's lazy pins (the suffix drafter's speculative round): the staged
+    // per-position logits rows the sampled round's host picks read, and the per-position
+    // argmax readbacks.  kC3SuffixVerifyMax rows x kC3GpuVocab floats = 8 MiB pinned.
+    float* h_verify_rows_ = nullptr;   // pinned [kC3SuffixVerifyMax * kC3GpuVocab]
+    int* h_verify_argmax_ = nullptr;   // pinned [kC3SuffixVerifyMax]
+    int verify_rows_n_ = 0;            // the rows the last verify_chunk staged (0 = none)
 
     // Double-buffered cold-expert prefill scratch (scan-resistant: prefill misses never evict
     // the resident expert pool) + reusable BF16 dequant buffer for Tensor Core Q4G32 GEMM.

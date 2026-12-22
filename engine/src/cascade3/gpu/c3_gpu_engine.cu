@@ -2646,6 +2646,15 @@ void C3GpuEngine::destroy() {
         cudaFreeHost(h_logits_);
         h_logits_ = nullptr;
     }
+    if (h_verify_rows_ != nullptr) {
+        cudaFreeHost(h_verify_rows_);
+        h_verify_rows_ = nullptr;
+    }
+    if (h_verify_argmax_ != nullptr) {
+        cudaFreeHost(h_verify_argmax_);
+        h_verify_argmax_ = nullptr;
+    }
+    verify_rows_n_ = 0;
     if (h_expert_store_ != nullptr) {
         cudaFreeHost(h_expert_store_);
         h_expert_store_ = nullptr;
@@ -4348,6 +4357,74 @@ cudaError_t C3GpuEngine::prefill_chunk(int slot, const int* tokens, int n_tokens
                                       cudaMemcpyDeviceToHost, stream));
     C3_GPU_CUDA_CHECK(cudaStreamSynchronize(stream));
     *out_last_token = h_stage_[E::kTopK];
+    return cudaSuccess;
+}
+
+// ---- the suffix drafter's batched verify pass (the speculative round's one trunk pass) ----
+
+// verify_chunk's lazy pins: the staged per-position logits rows (the sampled round's host
+// picks read them) and the per-position argmax readbacks.  The drafter off = this never
+// runs, zero cost.
+cudaError_t C3GpuEngine::ensure_verify_scratch_() {
+    if (h_verify_rows_ != nullptr) return cudaSuccess;
+    const size_t rows = (size_t)kC3SuffixVerifyMax;
+    const size_t rows_bytes = rows * (size_t)kC3GpuVocab * sizeof(float);
+    const cudaError_t rows_rc = cudaHostAlloc((void**)&h_verify_rows_, rows_bytes,
+                                              cudaHostAllocDefault);
+    if (rows_rc != cudaSuccess) return rows_rc;
+    const cudaError_t arg_rc = cudaHostAlloc((void**)&h_verify_argmax_, rows * sizeof(int),
+                                             cudaHostAllocDefault);
+    if (arg_rc != cudaSuccess) {
+        cudaFreeHost(h_verify_rows_);
+        h_verify_rows_ = nullptr;
+        return arg_rc;
+    }
+    pinned_bytes_ += rows_bytes + rows * sizeof(int);
+    return cudaSuccess;
+}
+
+// The round's [context token, drafts...] chunk through the chunked prefill machinery (the
+// same trunk prefill_chunk runs), then the decode-shaped tail on EVERY position: the row's
+// residual moves into d_x_, the final norm / bf16 convert / lm_head GEMV / argmax run as
+// prefill_chunk's own tail lines do (the M=1 GEMV the eager decode tail runs).  The argmax
+// ids land in out_argmax[j]; when stage_rows each full logits row is additionally staged
+// into the pinned verify rows (verify_rows(), [n_tokens x kC3GpuVocab], ready when this
+// returns).  One sync at the end; d_x_ leaves holding the last position's residual stream.
+cudaError_t C3GpuEngine::verify_chunk(int slot, const int* tokens, int n_tokens,
+                                      int* out_argmax, bool stage_rows, cudaStream_t stream) {
+    using A = C3AttnDims;
+    if (!inited_ || stream == nullptr || out_argmax == nullptr) return cudaErrorInvalidValue;
+    if (slot < 0 || slot >= cfg_.n_slots) return cudaErrorInvalidValue;
+    if (tokens == nullptr || n_tokens < 1 || n_tokens > kC3SuffixVerifyMax ||
+        n_tokens > max_chunk_)
+        return cudaErrorInvalidValue;
+    C3_GPU_CUDA_CHECK(ensure_verify_scratch_());
+    // The trunk pass, prefill_chunk's own road over the chunk (the KV gate, the tier growth
+    // and the state/KV advancement included); no tail - verify runs its own per position.
+    C3_GPU_CUDA_CHECK(prefill_chunk(slot, tokens, n_tokens, nullptr, false, stream));
+    const int d_model = A::kDModel;
+    verify_rows_n_ = stage_rows ? n_tokens : 0;
+    for (int j = 0; j < n_tokens; ++j) {
+        C3_GPU_CUDA_CHECK(cudaMemcpyAsync(d_x_, d_x_chunk_ + (size_t)j * (size_t)d_model,
+                                          sizeof(float) * (size_t)d_model,
+                                          cudaMemcpyDeviceToDevice, stream));
+        C3_GPU_CUDA_CHECK(c3_gpu_launch_rmsnorm(d_x_, weights_.final_norm, d_x_norm_, d_model,
+                                                C3Mamba2Dims::kRmsEps, stream));
+        C3_GPU_CUDA_CHECK(c3_gpu_launch_f32_to_bf16(d_x_norm_, d_x_bf16_, d_model, stream));
+        C3_GPU_CUDA_CHECK(c3_gpu_cublas_rc(blas_.gemv_bf16(weights_.lm_head, d_x_bf16_, d_logits_,
+                                                           kC3GpuVocab, d_model, stream)));
+        C3_GPU_CUDA_CHECK(c3_gpu_launch_argmax(d_logits_, kC3GpuVocab, d_argmax_partials_,
+                                               argmax_blocks_, d_argmax_out_, stream));
+        C3_GPU_CUDA_CHECK(cudaMemcpyAsync(h_verify_argmax_ + j, d_argmax_out_, sizeof(int),
+                                          cudaMemcpyDeviceToHost, stream));
+        if (stage_rows)
+            C3_GPU_CUDA_CHECK(
+                cudaMemcpyAsync(h_verify_rows_ + (size_t)j * (size_t)kC3GpuVocab, d_logits_,
+                                sizeof(float) * (size_t)kC3GpuVocab, cudaMemcpyDeviceToHost,
+                                stream));
+    }
+    C3_GPU_CUDA_CHECK(cudaStreamSynchronize(stream));
+    for (int j = 0; j < n_tokens; ++j) out_argmax[j] = h_verify_argmax_[j];
     return cudaSuccess;
 }
 

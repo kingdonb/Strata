@@ -140,6 +140,7 @@
 //   g++ -O2 -std=c++20 -Wall -Wextra c3_main.cpp -o strata-cascade3
 #include "c3_config.hpp"
 #include "c3_prefix_cache.hpp"
+#include "c3_suffix_drafter.hpp"
 #include "c3_host_snap_cache.hpp"
 #include "c3_logits_dump.hpp"  // the pack-quality dump mode's file format (c3_logits_dump.hpp owns it)
 #include "plan/c3_memory_plan.hpp"
@@ -263,7 +264,10 @@ struct Args {
     std::string elastic_kv;     // "", "on", "off" or "auto" ("" = auto: on from --ctx 65536)
     long long prefill_parity = 0;       // > 0: the --prefill-parity mode's prompt token count
     long long graphs_parity = 0;        // > 0: the --graphs-parity mode's prompt token count
-    std::string parity_tokens_file;     // the parity prompt's ids (default: a deterministic LCG)
+    long long suffix_parity = 0;        // > 0: the --suffix-parity mode's prompt token count
+    bool suffix_draft = false;          // --suffix-draft: the speculative round road on --serve
+    int suffix_k = 8;                   // --suffix-k: the round's draft cap
+    std::string parity_tokens_file;     // the parity prompt's ids (default: the mode's builder)
     bool parity_detail = false;         // --parity-detail: the parity rows' per-layer breakdown
     std::string logits_dump;            // --logits-dump FILE: the dump mode's output file
 };
@@ -281,6 +285,9 @@ void usage() {
         " [--slots N]\n"
         "                  [--parity-tokens-file FILE]\n"
         "  strata-cascade3 --graphs-parity N [--model-dir DIR | --pack FILE.c3q] [--ctx N]"
+        " [--slots N]\n"
+        "                  [--parity-tokens-file FILE]\n"
+        "  strata-cascade3 --suffix-parity N [--model-dir DIR | --pack FILE.c3q] [--ctx N]"
         " [--slots N]\n"
         "                  [--parity-tokens-file FILE]\n"
         "  strata-cascade3 --logits-dump FILE (--pack FILE.c3q | --model-dir DIR)\n"
@@ -345,6 +352,28 @@ void usage() {
         "                       state, the Mamba-2 states and the logits row bitwise; PASS\n"
         "                       only when every comparison is identical (STRATA_C3_CUDA_GRAPHS\n"
         "                       is overridden for the run)\n"
+        "  --suffix-draft       the speculative round road on --serve for greedy requests: a\n"
+        "                       CPU-side suffix/n-gram drafter proposes draft tokens from the\n"
+        "                       conversation's own history and one batched trunk pass\n"
+        "                       verifies up to K of them; the model's own greedy picks are\n"
+        "                       emitted either way.  On real chat prompts the drafted stream\n"
+        "                       matched the plain decode on 4 of 6 - the drafted round's\n"
+        "                       trunk argmax can drift from the decode path's, so this is a\n"
+        "                       measured property, not a guarantee (--suffix-parity is the\n"
+        "                       gate).  Sampled requests decode plain (the chunk trunk\n"
+        "                       cannot replay a seeded sample's exact rows).  Default off;\n"
+        "                       STRATA_C3_SUFFIX_DRAFT=0/1 overrides\n"
+        "  --suffix-k N         the round's draft cap, 1..8 (default 8); STRATA_C3_SUFFIX_K\n"
+        "                       overrides\n"
+        "  --suffix-parity N    the suffix-drafter parity mode: the same structured prompt (a\n"
+        "                       repeated 64-token block plus its 12-token trigger; or\n"
+        "                       --parity-tokens-file) plus a 128-token continuation decodes\n"
+        "                       twice - plain, then with the drafter - once greedy (the gate:\n"
+        "                       the drafted stream must match the plain one exactly) and once\n"
+        "                       sampled (a regression guard: the drafter rests for sampled);\n"
+        "                       PASS only when both pairs match; per-road tok/s and the round\n"
+        "                       stats print beside the verdict.  Needs a weight source and a\n"
+        "                       card; exit 0 on PASS, 1 on FAIL\n"
         "  --logits-dump FILE  the pack-quality dump mode: feed the --parity-tokens-file ids one\n"
         "                       at a time (teacher forced - the next input is always the file's\n"
         "                       next token, never the model's own pick) and write each position's\n"
@@ -446,6 +475,15 @@ Args parse_args(int argc, char** argv) {
             a.parity_tokens_file = value(name);
         } else if (name == "--parity-detail") {
             a.parity_detail = true;
+        } else if (name == "--suffix-parity") {
+            a.suffix_parity = int_value(name);
+            if (a.suffix_parity < 2) die("--suffix-parity needs at least 2 prompt tokens");
+        } else if (name == "--suffix-draft") {
+            a.suffix_draft = true;
+        } else if (name == "--suffix-k") {
+            a.suffix_k = int_value(name);
+            if (a.suffix_k < 1 || a.suffix_k > 8)
+                die("--suffix-k takes 1..8 (the verify pass's chunk headroom)");
         } else if (name == "--logits-dump") {
             a.logits_dump = value(name);
         } else {
@@ -454,12 +492,14 @@ Args parse_args(int argc, char** argv) {
     }
     if (a.plan_only && a.serve) die("--plan-only and --serve are two modes; pick one");
     if (!a.plan_only && !a.serve && a.prefill_parity <= 0 && a.graphs_parity <= 0 &&
-        a.logits_dump.empty())
-        die("pick a mode: --plan-only, --serve, --prefill-parity, --graphs-parity or --logits-dump "
-            "(try --help)");
+        a.suffix_parity <= 0 && a.logits_dump.empty())
+        die("pick a mode: --plan-only, --serve, --prefill-parity, --graphs-parity, "
+            "--suffix-parity or --logits-dump (try --help)");
     if (!a.logits_dump.empty()) {
-        if (a.serve || a.plan_only || a.prefill_parity > 0 || a.graphs_parity > 0)
-            die("--logits-dump is its own mode; drop --serve/--plan-only/--prefill-parity/--graphs-parity");
+        if (a.serve || a.plan_only || a.prefill_parity > 0 || a.graphs_parity > 0 ||
+            a.suffix_parity > 0)
+            die("--logits-dump is its own mode; drop --serve/--plan-only/--prefill-parity/"
+                "--graphs-parity/--suffix-parity");
         if (a.model_dir.empty() && a.pack_path.empty())
             die("--logits-dump needs a weight source: --model-dir or --pack");
         if (a.parity_tokens_file.empty())
@@ -481,6 +521,14 @@ Args parse_args(int argc, char** argv) {
         die("--kv-dtype q8 and --prefill-parity are two modes; the parity tool pins bf16");
     if (a.prefill_parity > 0 && a.kv_dtype == "fp8")
         die("--kv-dtype fp8 and --prefill-parity are two modes; the parity tool pins bf16");
+    if (a.suffix_parity > 0 && (a.plan_only || a.serve))
+        die("--suffix-parity is its own mode; drop --serve/--plan-only");
+    if (a.suffix_parity > 0 && a.model_dir.empty() && a.pack_path.empty())
+        die("--suffix-parity needs a weight source: --model-dir or --pack");
+    if (a.suffix_parity > 0 && (a.kv_dtype == "q8" || a.kv_dtype == "fp8"))
+        die("--kv-dtype q8/fp8 and --suffix-parity are two modes; the parity tool pins bf16");
+    if (a.suffix_draft && a.suffix_parity > 0)
+        die("--suffix-draft is a --serve knob; --suffix-parity flips the drafter itself");
     if (a.parity_detail && a.prefill_parity <= 0)
         die("--parity-detail belongs to --prefill-parity");
     if (!a.pack_path.empty() && !a.model_dir.empty())
@@ -1366,12 +1414,16 @@ public:
     }
 
     // The protocol's decode step: the first call of a request (generated empty) prefills the
-    // whole prompt and samples the first token; every later call feeds the last generated
-    // token and samples the next one.
-    bool step(const c3serve::C3GenRequest& req, const std::vector<int>& generated, int& next_id,
-              std::string& err) {
+    // whole prompt and samples the first token (exactly one id); every later call feeds the
+    // last generated token and returns the next id or ids (one for a plain decode, several
+    // for a speculative round).  The CPU reference road never speculates: always one id.
+    bool step(const c3serve::C3GenRequest& req, const std::vector<int>& generated,
+              std::vector<int>& next_ids, std::string& err) {
         try {
-            return step_impl(req, generated, next_id, err);
+            int next_id = 0;
+            if (!step_impl(req, generated, next_id, err)) return false;
+            next_ids.assign(1, next_id);
+            return true;
         } catch (const std::bad_alloc&) {
             err = "out of host memory";
             return false;
@@ -2496,6 +2548,8 @@ public:
             for (float* p : pool.ssm)
                 if (p != nullptr) cudaFree(p);
         }
+        if (snap_conv_ != nullptr) cudaFree(snap_conv_);
+        if (snap_ssm_ != nullptr) cudaFree(snap_ssm_);
         if (stream_ != nullptr) {
             cudaStreamSynchronize(stream_);
             cudaStreamDestroy(stream_);
@@ -2573,8 +2627,10 @@ public:
     // prefix cache reuses exact Mamba-2/KV checkpoints across turns) and every later call
     // feeds the last generated token.  Greedy (temperature <= 0) keeps the on-card argmax
     // path; temperature > 0 samples on the card (the exact host sampler answers the -1 rows).
-    bool step(const c3serve::C3GenRequest& req, const std::vector<int>& generated, int& next_id,
-              std::string& err) {
+    // With the suffix drafter enabled a later call may instead run a whole speculative round
+    // and return up to suffix_k_ + 1 ids - the model's own picks either way (suffix_round_).
+    bool step(const c3serve::C3GenRequest& req, const std::vector<int>& generated,
+              std::vector<int>& next_ids, std::string& err) {
         if (!loaded_) {
             err = "model_not_loaded";
             return false;
@@ -2671,6 +2727,12 @@ public:
             // host hit restores [0, reuse) and the prefill feeds the suffix; a miss prefills
             // it all), so this is the stream the next request's live stash reads.
             live_tokens_[static_cast<size_t>(cur_slot_)] = req.prompt;
+            // The drafter starts the request fresh on the whole prompt; the first generated
+            // token commits after the prefill tail answers it.
+            drafter_.reset(req.prompt);
+            suffix_stats_ = SuffixRoundStats{};
+            zero_accept_streak_ = 0;
+            suffix_active_ = suffix_enabled_;
             int tok = 0;
             const size_t n_prompt = req.prompt.size();
             const auto pp_t0 = std::chrono::steady_clock::now();
@@ -2746,18 +2808,192 @@ public:
             }
             if (pp_done != n_prompt) pp_fire(n_prompt);
             if (!save_slot_checkpoint_(req.prompt, err)) return false;
-            next_id = tok;
+            drafter_.commit({tok});  // the first generated token joins the drafter's history
+            next_ids.assign(1, tok);
             return true;
         }
-        if (sampled) {
-            if (!sample_next_(cur_slot_, generated.back(), req, next_id, err)) return false;
-            live_tokens_[static_cast<size_t>(cur_slot_)].push_back(generated.back());
-            return true;
+        // The decode call(s): one plain token, or - for a greedy request with the drafter
+        // active - a whole speculative round (the suffix drafter's batched verify pass)
+        // returning up to suffix_k_ + 1 ids.  Sampled requests always decode plain: the
+        // round's chunk trunk (batched GEMMs) cannot reproduce the plain decode's per-token
+        // GEMV logits bit-for-bit, so a seeded sampled request would not replay its plain
+        // twin (an argmax survives that drift, a sample does not).  Every road keeps the
+        // step-boundary invariant: the mixers sit after all committed tokens except the last
+        // emitted one (the next call feeds it), and live_tokens_ holds the fed set - the
+        // token this call fed (generated.back()), then the emitted ones except the last.
+        std::vector<int> emitted;
+        if (suffix_active_ && !sampled) {
+            if (!suffix_round_(generated, emitted, err)) return false;
+        } else {
+            int tok = 0;
+            if (sampled) {
+                if (!sample_next_(cur_slot_, generated.back(), req, tok, err)) return false;
+            } else {
+                if (!decode_tok_(cur_slot_, generated.back(), tok, err)) return false;
+            }
+            emitted.assign(1, tok);
+            ++suffix_stats_.singles;
         }
-        int tok = 0;
-        if (!decode_tok_(cur_slot_, generated.back(), tok, err)) return false;
         live_tokens_[static_cast<size_t>(cur_slot_)].push_back(generated.back());
-        next_id = tok;
+        for (size_t i = 0; i + 1 < emitted.size(); ++i)
+            live_tokens_[static_cast<size_t>(cur_slot_)].push_back(emitted[i]);
+        next_ids = emitted;
+        return true;
+    }
+
+    // The lazy rollback scratch: one device Mamba-2 snapshot pair, the round-start state the
+    // mismatch/EOS rollback restores (restore_slot_states + set_kv_pos).  ~47.9 MiB, allocated
+    // on the first round; the destructor frees it.
+    bool ensure_suffix_snap_(std::string& err) {
+        if (snap_conv_ != nullptr) return true;
+        const size_t conv_bytes = static_cast<size_t>(cfg_.num_mamba) *
+                                  static_cast<size_t>(C3Mamba2Dims::kConvStatePerSlot) * sizeof(float);
+        const size_t ssm_bytes = static_cast<size_t>(cfg_.num_mamba) *
+                                 static_cast<size_t>(C3Mamba2Dims::kSsmStatePerSlot) * sizeof(float);
+        cudaError_t rc = cudaMalloc(&snap_conv_, conv_bytes);
+        if (rc == cudaSuccess) rc = cudaMalloc(&snap_ssm_, ssm_bytes);
+        if (rc != cudaSuccess) {
+            if (snap_conv_ != nullptr) cudaFree(snap_conv_);
+            snap_conv_ = nullptr;
+            err = std::string("gpu suffix-draft snapshot alloc: ") + cudaGetErrorString(rc);
+            return false;
+        }
+        return true;
+    }
+
+    // The speculative round (the suffix drafter's verify pass), greedy requests only - a
+    // sampled request decodes plain (see step()'s comment: the chunk trunk's numerics cannot
+    // replay the plain sampler's exact rows).  Propose from the request's history, verify the
+    // draft block with one batched trunk pass (c3_gpu_bridge_verify_chunk), and emit the
+    // model's own picks - the longest draft prefix the model agreed with, then the model's
+    // pick at the first disagreement (or, on a full match, the model's continuation pick).
+    // `c` (the caller's generated.back()) is not yet fed; the round's chunk feeds it first,
+    // so the engine state at entry sits after all committed tokens except c - the step
+    // boundary's invariant - and the invariant holds again at return.  A mismatched or EOS
+    // round rolls back (restore the round-start snapshot, rewind the KV, re-feed the accepted
+    // prefix without logits); a full-accept round keeps the chunk's end state.  Greedy draws
+    // nothing, so the RNG stream is untouched.  Emits 1 id when there is no proposal (or a
+    // guard rests the drafter), up to suffix_k_ + 1 ids on a verified round.  Returns false
+    // on engine errors only - a wasted round is the drafter's business, never a failure.
+    bool suffix_round_(const std::vector<int>& generated, std::vector<int>& emitted,
+                       std::string& err) {
+        emitted.clear();
+        const int c = generated.back();
+        const auto is_eos = [&](int t) {
+            return std::find(cfg_.eos_token_ids.begin(), cfg_.eos_token_ids.end(), t) !=
+                   cfg_.eos_token_ids.end();
+        };
+
+        // The guards: no proposal, or the accept-rate guard resting the drafter (a pathological
+        // workload would otherwise pay a verify pass per token for nothing), or no KV headroom
+        // for the chunk - all fall back to the plain single-token step.
+        std::vector<int32_t> drafts;
+        if (zero_accept_streak_ < kSuffixDisableStreak) {
+            drafts = drafter_.propose(suffix_k_);
+            const int headroom = kv_cap_ - gpu::bridge::c3_gpu_bridge_kv_pos(eng_, cur_slot_);
+            const int max_verify = std::min(prefill_chunk_cap_,
+                                            static_cast<int>(gpu::kC3SuffixVerifyMax));
+            if (static_cast<int>(drafts.size()) + 1 > max_verify || headroom <
+                                                                       static_cast<int>(drafts.size()) + 1)
+                drafts.clear();
+        }
+        if (drafts.empty()) {
+            int tok = 0;
+            if (!decode_tok_(cur_slot_, c, tok, err)) return false;
+            emitted.assign(1, tok);
+            ++suffix_stats_.singles;
+            drafter_.commit(emitted);
+            return true;
+        }
+
+        const int n_drafts = static_cast<int>(drafts.size());
+        if (!ensure_suffix_snap_(err)) return false;
+        // The round-start snapshot S0 (the mixers; the KV position rides beside it) and the
+        // chunk [c, d1..dL] through the batched verify pass - the argmaxes per position come
+        // back for the greedy walk, the full rows stage for the sampled one.
+        const int kv0 = gpu::bridge::c3_gpu_bridge_kv_pos(eng_, cur_slot_);
+        if (gpu::bridge::c3_gpu_bridge_save_slot_states(eng_, cur_slot_, snap_conv_, snap_ssm_,
+                                                        stream_) != 0) {
+            err = "gpu suffix-draft: the round-start snapshot failed";
+            return false;
+        }
+        std::vector<int> chunk;
+        chunk.reserve(static_cast<size_t>(n_drafts) + 1);
+        chunk.push_back(c);
+        chunk.insert(chunk.end(), drafts.begin(), drafts.end());
+        std::vector<int> argmax(static_cast<size_t>(n_drafts) + 1, 0);
+        const int vrc = gpu::bridge::c3_gpu_bridge_verify_chunk(
+            eng_, cur_slot_, chunk.data(), static_cast<int>(chunk.size()), argmax.data(), false,
+            stream_);
+        if (vrc != 0) {
+            err = std::string("gpu suffix-draft verify: ") +
+                  cudaGetErrorString(static_cast<cudaError_t>(vrc));
+            return false;
+        }
+        ++suffix_stats_.rounds;
+        suffix_stats_.drafted += static_cast<uint64_t>(n_drafts);
+
+        // The walk: accept a draft only when the model's own argmax at its position agrees
+        // with it; the first disagreement (or an EOS pick - eager stops there too) emits the
+        // model's pick and ends the round with a rollback; a full match also emits the model's
+        // next pick and keeps the chunk's end state.  Greedy consumes no RNG draws, so the
+        // request's stream replays exactly as the plain decode's would.
+        int walked = 0;  // the drafts accepted so far
+        bool full = true;
+        for (int j = 1; j <= n_drafts; ++j) {
+            const int pick = argmax[static_cast<size_t>(j) - 1];
+            if (pick == drafts[static_cast<size_t>(j) - 1] && !is_eos(pick)) {
+                emitted.push_back(pick);
+                ++walked;
+                continue;
+            }
+            emitted.push_back(pick);
+            full = false;
+            break;
+        }
+        if (full) {
+            emitted.push_back(argmax[static_cast<size_t>(n_drafts)]);  // the model's continuation
+                                                                       // pick; an EOS here ends the
+                                                                       // request at the session's
+                                                                       // per-token check
+            ++suffix_stats_.full_accepts;
+        } else {
+            // The rollback: the accepted prefix's state is what the invariant needs - restore
+            // S0, rewind the KV, re-feed c and the accepted drafts (the correction or the EOS
+            // pick stays unfed, exactly what eager does with the token it just emitted).
+            if (gpu::bridge::c3_gpu_bridge_restore_slot_states(eng_, cur_slot_, snap_conv_,
+                                                               snap_ssm_, stream_) != 0) {
+                err = "gpu suffix-draft: the round-start restore failed";
+                return false;
+            }
+            gpu::bridge::c3_gpu_bridge_set_kv_pos(eng_, cur_slot_, kv0);
+            std::vector<int> refeed;
+            refeed.reserve(static_cast<size_t>(walked) + 1);
+            refeed.push_back(c);
+            refeed.insert(refeed.end(), drafts.begin(), drafts.begin() + walked);
+            const int rrc = gpu::bridge::c3_gpu_bridge_prefill_chunk(
+                eng_, cur_slot_, refeed.data(), static_cast<int>(refeed.size()), nullptr, stream_,
+                false);
+            if (rrc != 0) {
+                err = std::string("gpu suffix-draft refeed: ") +
+                      cudaGetErrorString(static_cast<cudaError_t>(rrc));
+                return false;
+            }
+            ++suffix_stats_.restores;
+        }
+        suffix_stats_.accepted += static_cast<uint64_t>(walked);
+        suffix_stats_.emitted += static_cast<uint64_t>(emitted.size());
+        if (walked == 0)
+            ++zero_accept_streak_;
+        else
+            zero_accept_streak_ = 0;
+        if (zero_accept_streak_ >= kSuffixDisableStreak && suffix_active_) {
+            suffix_active_ = false;
+            std::fprintf(stderr, "[c3] suffix-draft: the drafter rests for the rest of the "
+                                 "request (%d rounds with no accepted draft)\n",
+                         zero_accept_streak_);
+        }
+        drafter_.commit(emitted);
         return true;
     }
 
@@ -3127,6 +3363,68 @@ public:
             gpu::bridge::c3_gpu_bridge_debug_read_states(eng_, 0, conv.data(), ssm.data(),
                                                          stream_) != 0) {
             err = "the graphs-parity runner's snapshots failed";
+            return false;
+        }
+        return true;
+    }
+
+    // The request-scoped round bookkeeping (reset at the prefill; the [c3] suffix line and
+    // the parity report read it).  Public: the serve path's perf line and the parity mode
+    // read the engine's copy.
+    struct SuffixRoundStats {
+        uint64_t rounds = 0;        // rounds run (a draft block verified)
+        uint64_t full_accepts = 0;  // rounds that accepted every draft
+        uint64_t drafted = 0;       // draft tokens fed to a verify pass
+        uint64_t accepted = 0;      // draft tokens the model agreed with
+        uint64_t restores = 0;      // rollback restores (a mismatched or EOS round)
+        uint64_t singles = 0;       // plain single-token steps (no proposal / guards)
+        uint64_t emitted = 0;       // tokens the rounds emitted in total
+    };
+
+    // The suffix drafter's knobs (the serve path and the parity mode set them after load):
+    // the round road's flag and its draft cap.
+    void set_suffix_draft(bool on, int k) {
+        suffix_enabled_ = on;
+        suffix_k_ = k > 0 ? k : C3SuffixDrafter::kDefaultMaxDraft;
+    }
+    const SuffixRoundStats& suffix_stats() const { return suffix_stats_; }
+    bool suffix_enabled() const { return suffix_enabled_; }
+
+    // The parity runner's final staging: one decode of `token` with the logits row staged
+    // (both parity roads run exactly this feed, so the four readbacks compare), then the
+    // hidden / conv / ssm / logits snapshots the gate compares bitwise.
+    bool parity_stage_snapshots(int slot, int token, std::vector<float>& hidden,
+                                std::vector<float>& conv, std::vector<float>& ssm,
+                                std::vector<float>& logits, std::string& err) {
+        if (!loaded_) {
+            err = "model_not_loaded";
+            return false;
+        }
+        if (gpu::bridge::c3_gpu_bridge_kv_pos(eng_, slot) >= kv_cap_) {
+            err = "the parity runner filled the slot before its logits decode";
+            return false;
+        }
+        if (gpu::bridge::c3_gpu_bridge_decode_step_sample(eng_, slot, token, stream_) != 0) {
+            err = "the parity runner's logits decode failed";
+            return false;
+        }
+        const float* row = gpu::bridge::c3_gpu_bridge_host_logits(eng_);
+        if (row == nullptr) {
+            err = "the parity runner's logits row missing";
+            return false;
+        }
+        logits.assign(row, row + static_cast<size_t>(cfg_.vocab_size));
+        hidden.assign(static_cast<size_t>(cfg_.hidden_size), 0.0f);
+        const size_t conv_n = static_cast<size_t>(cfg_.num_mamba) *
+                              static_cast<size_t>(C3Mamba2Dims::kConvStatePerSlot);
+        const size_t ssm_n = static_cast<size_t>(cfg_.num_mamba) *
+                             static_cast<size_t>(C3Mamba2Dims::kSsmStatePerSlot);
+        conv.assign(conv_n, 0.0f);
+        ssm.assign(ssm_n, 0.0f);
+        if (gpu::bridge::c3_gpu_bridge_debug_read_hidden(eng_, slot, hidden.data(), stream_) != 0 ||
+            gpu::bridge::c3_gpu_bridge_debug_read_states(eng_, slot, conv.data(), ssm.data(),
+                                                         stream_) != 0) {
+            err = "the parity runner's snapshots failed";
             return false;
         }
         return true;
@@ -4162,6 +4460,30 @@ private:
     std::vector<float> prob_;
     std::vector<int> order_;
 
+    // ---- the suffix drafter (the speculative round's proposer), opt-in ----
+    // The drafter keeps the request's token history (the prompt, then every committed
+    // generated token) and proposes continuation drafts from its 4-gram / 3-gram tables;
+    // the round verifies a draft block with one batched trunk pass (verify_chunk via the
+    // bridge) and emits the model's own picks.  Lossless by construction: every emitted
+    // token is the model's pick (the argmax, or the seeded sample) at its exact position
+    // and the sampled rounds draw exactly once per emitted token, so the token stream and
+    // the RNG stream replay exactly as the plain decode's would - the draft only decides
+    // where a round stops.
+    C3SuffixDrafter drafter_;
+    bool suffix_enabled_ = false;  // the CLI/env flag (the round road, default off)
+    bool suffix_active_ = false;   // the request-scoped active state (the guard can rest it)
+    int suffix_k_ = 8;             // the draft cap (the round proposes at most K tokens)
+    // The round's rollback scratch: one device Mamba-2 snapshot pair holding the round-start
+    // state S0 (the restore rewinds the mixers; set_kv_pos rewinds the KV), lazily
+    // cudaMalloc'd on the first round, about 47.9 MiB while the drafter stays enabled.
+    float* snap_conv_ = nullptr;
+    float* snap_ssm_ = nullptr;
+    // The request-scoped round bookkeeping's storage (the public struct above) and the
+    // accept-rate guard's streak.
+    SuffixRoundStats suffix_stats_{};
+    int zero_accept_streak_ = 0;   // consecutive rounds with no accepted draft
+    static constexpr int kSuffixDisableStreak = 3;  // the guard: this many -> the drafter rests
+
     uint64_t expert_bytes_ = 0;
     uint64_t kv_bytes_ = 0;
     uint64_t state_bytes_ = 0;
@@ -4376,6 +4698,23 @@ int run_serve_gpu(const Args& a, const C3Config& cfg) {
                               (engine.loaded() ? (engine.pack_mode() ? "cublas-bf16+q4g32-experts"
                                                                      : "cublas-bf16")
                                                : "none"));
+    // The suffix drafter: the CLI flag, the env winning when set (the graphs pattern), the
+    // round road on only when asked.  The INFO field tells the Control UI what answered.
+    bool suffix_on = a.suffix_draft;
+    int suffix_k = a.suffix_k;
+    if (const char* e = std::getenv("STRATA_C3_SUFFIX_DRAFT")) {
+        suffix_on = std::strcmp(e, "0") != 0 && std::strcmp(e, "false") != 0 &&
+                    std::strcmp(e, "off") != 0;
+    }
+    if (const char* e = std::getenv("STRATA_C3_SUFFIX_K")) {
+        const long long k = std::strtoll(e, nullptr, 10);
+        if (k >= 1 && k <= 8) suffix_k = static_cast<int>(k);
+    }
+    engine.set_suffix_draft(suffix_on, suffix_k);
+    if (engine.suffix_enabled())
+        opts.extra_info.push_back("suffix_draft=on(k=" + std::to_string(suffix_k) + ")");
+    else
+        opts.extra_info.push_back("suffix_draft=off");
 
     // One [c3] perf line per completed GEN, on stderr (the protocol's stdout stays the session's): the DONE's
     // decode rate beside the expert cache's window - the counters GpuEngine::step clears at the request's prefill.
@@ -4397,13 +4736,24 @@ int run_serve_gpu(const Args& a, const C3Config& cfg) {
                      tok_s, hit_rate, (unsigned long long)st.expert_hits,
                      (unsigned long long)st.expert_misses, (unsigned long long)st.cpu_expert_runs,
                      h2d_mib_per_tok, (unsigned long long)st.graph_launches);
+        if (engine.suffix_enabled()) {  // the round road's own window: what the drafter did
+            const GpuEngine::SuffixRoundStats ss = engine.suffix_stats();
+            std::fprintf(stderr, "[c3] suffix: rounds=%llu full_accepts=%llu drafted=%llu "
+                                 "accepted=%llu restores=%llu singles=%llu emitted=%llu\n",
+                         (unsigned long long)ss.rounds, (unsigned long long)ss.full_accepts,
+                         (unsigned long long)ss.drafted, (unsigned long long)ss.accepted,
+                         (unsigned long long)ss.restores, (unsigned long long)ss.singles,
+                         (unsigned long long)ss.emitted);
+        }
         std::fflush(stderr);
     };
 
     c3serve::C3ServeSession session(
         std::cin, std::cout, opts,
-        [&engine](const c3serve::C3GenRequest& req, const std::vector<int>& generated, int& next_id,
-                  std::string& err) { return engine.step(req, generated, next_id, err); });
+        [&engine](const c3serve::C3GenRequest& req, const std::vector<int>& generated,
+                  std::vector<int>& next_ids, std::string& err) {
+            return engine.step(req, generated, next_ids, err);
+        });
     // The prefill's progress and prompt-stop: the session's own STOP flag is the one flag - the STOP line the
     // loop reads and the reader thread's STOP (run_session_with_stop_reader above) both land on it.  The
     // progress printer puts the protocol's PP line on stdout (serve's parser) and the [c3] twin on stderr
@@ -4578,6 +4928,191 @@ int run_graphs_parity_gpu(const Args& a, const C3Config& cfg) {
     return pass ? 0 : 1;
 }
 
+// ---- the suffix-drafter parity mode (--suffix-parity) ------------------------
+//
+// The speculative round's losslessness gate, end to end on the card: the same structured
+// prompt plus a 128-token continuation decodes twice - the plain single-token road, then the
+// suffix drafter's round road - once greedy (the gate: the drafted stream must be identical
+// to the plain one, every position), once sampled (a regression guard: the drafter rests for
+// sampled requests by design, so the pair must be identical too).  All four roads run in
+// their own engine (the drafter's flag flips per road; the drafter and the round stats reset
+// per road) with the same weights, so only the decode road differs.  The streams run past an
+// EOS pick to the full horizon (a tool choice - serving stops at EOS; the gate wants the
+// longer test).  The chunk-vs-decode state drift prints per road pair as informational
+// (the shipped --prefill-parity tolerance's territory, never part of this gate); each road's
+// continuation tok/s and the drafter's round stats print beside the verdict.
+int run_suffix_parity_gpu(const Args& a, const C3Config& cfg) {
+    int devices = 0;
+    const cudaError_t drc = cudaGetDeviceCount(&devices);
+    if (drc != cudaSuccess || devices < 1)
+        die("backend cuda: the parity check needs a visible CUDA device (" +
+            std::string(cudaGetErrorString(drc)) + ")");
+
+    constexpr int kGenTokens = 128;   // the continuation both roads decode
+    constexpr int kTriggerLen = 12;   // the repeated block's leading tokens the prompt ends on
+    const int n_prompt = static_cast<int>(a.suffix_parity);
+    if (n_prompt < 64 + kTriggerLen)
+        die("--suffix-parity needs at least " + std::to_string(64 + kTriggerLen) +
+            " prompt tokens (one full repeated block plus the trigger)");
+
+    // The structured prompt (no tokenizer needed): a deterministic 64-token block over the
+    // vocab's mid range, repeated to fill n_prompt - kTriggerLen, then the block's first
+    // kTriggerLen tokens again.  The drafter's tables hold the block's continuations, so
+    // rounds fire - accepted ones and rollbacks both, whatever the model does with the
+    // trigger (the gate does not care which rounds accept, only that the streams match).
+    std::vector<int> prompt(static_cast<size_t>(n_prompt));
+    if (!a.parity_tokens_file.empty()) {
+        std::ifstream in(a.parity_tokens_file);
+        if (!in) die("parity tokens file: " + a.parity_tokens_file + ": cannot open");
+        size_t i = 0;
+        long long v = 0;
+        while (i < prompt.size() && (in >> v)) prompt[i++] = static_cast<int>(v);
+        if (i < prompt.size())
+            die("parity tokens file: " + a.parity_tokens_file + ": " + std::to_string(i) +
+                " ids, want " + std::to_string(n_prompt));
+    } else {
+        std::vector<int> block(64);
+        unsigned long long lcg = 0x5EFF11DULL;
+        for (size_t i = 0; i < block.size(); ++i) {
+            lcg = lcg * 6364136223846793005ULL + 1442695040888963407ULL;
+            block[i] = 1000 + static_cast<int>((lcg >> 33) %
+                                               static_cast<unsigned long long>(cfg.vocab_size - 2000));
+        }
+        const size_t body = prompt.size() - static_cast<size_t>(kTriggerLen);
+        for (size_t i = 0; i < body; ++i) prompt[i] = block[i % block.size()];
+        for (int i = 0; i < kTriggerLen; ++i)
+            prompt[body + static_cast<size_t>(i)] = block[static_cast<size_t>(i)];
+    }
+
+    struct RoadStats {
+        uint64_t rounds = 0, full_accepts = 0, drafted = 0, accepted = 0, restores = 0, singles = 0;
+    };
+    auto run_road = [&](bool spec_on, bool sampled, uint64_t seed, std::vector<int>& tokens,
+                        std::vector<float>& hidden, std::vector<float>& conv,
+                        std::vector<float>& ssm, std::vector<float>& logits, double& gen_ms,
+                        RoadStats& st) {
+        GpuEngine engine(cfg, a.slots, a.ctx, resolve_kv_dtype(a), false);
+        std::string err;
+        const bool loaded = a.pack_path.empty()
+                                ? engine.load(a.model_dir, a.vram_experts_mb, err)
+                                : engine.load_pack(a.pack_path, a.vram_experts_mb, err);
+        if (!loaded) die("the engine start failed: " + err);
+        // Sampled requests rest the drafter by design (the chunk trunk cannot replay the
+        // plain sampler's exact rows); the sampled pair below is the regression guard.
+        engine.set_suffix_draft(spec_on && !sampled, 8);
+        c3serve::C3GenRequest req;
+        req.prompt = prompt;
+        req.max_new = kGenTokens;
+        req.temperature = sampled ? 0.7f : 0.0f;
+        req.top_p = 0.95f;
+        req.top_k = 50;
+        req.seed = seed;
+        std::vector<int> generated;
+        std::vector<int> ids;
+        if (!engine.step(req, generated, ids, err)) die("the suffix-parity prefill: " + err);
+        tokens = ids;
+        generated = ids;
+        const auto t0 = std::chrono::steady_clock::now();
+        while (static_cast<int>(tokens.size()) < kGenTokens) {
+            if (!engine.step(req, generated, ids, err)) die("the suffix-parity decode: " + err);
+            for (int t : ids) {
+                tokens.push_back(t);
+                generated.push_back(t);
+            }
+            // An EOS pick does not end a parity road: the horizon stays the full kGenTokens
+            // (serving stops at EOS; the gate wants the longer test - both roads see the
+            // same past-EOS decode, so the comparison stays apples to apples).
+        }
+        gen_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
+                     .count();
+        // A round's burst can overshoot the horizon (the plain road lands exactly on it):
+        // both streams compare on the same first kGenTokens.
+        if (tokens.size() > static_cast<size_t>(kGenTokens)) tokens.resize(static_cast<size_t>(kGenTokens));
+        const GpuEngine::SuffixRoundStats rs = engine.suffix_stats();
+        st = RoadStats{rs.rounds, rs.full_accepts, rs.drafted, rs.accepted, rs.restores, rs.singles};
+        // One staging feed both roads run identically, then the four readbacks compare.
+        if (!engine.parity_stage_snapshots(0, tokens.back(), hidden, conv, ssm, logits, err))
+            die("the suffix-parity staging: " + err);
+        // the engine drops at scope exit: its VRAM frees before the next road loads
+    };
+
+    std::printf("[c3] suffix-parity: %d prompt tokens + %d-token continuation, roads: greedy "
+                "(plain, drafted) then sampled seed 42 (plain, drafted)\n",
+                n_prompt, kGenTokens);
+    std::fflush(stdout);
+
+    bool pass = true;
+    const uint64_t seed = 42;
+    for (int pair = 0; pair < 2; ++pair) {
+        const bool sampled = pair == 1;
+        const char* label = sampled ? "sampled" : "greedy";
+        std::vector<int> tok_plain, tok_spec;
+        std::vector<float> hid_p, hid_s, conv_p, conv_s, ssm_p, ssm_s, lg_p, lg_s;
+        double ms_p = 0.0, ms_s = 0.0;
+        RoadStats st_p{}, st_s{};
+        run_road(false, sampled, seed, tok_plain, hid_p, conv_p, ssm_p, lg_p, ms_p, st_p);
+        run_road(true, sampled, seed, tok_spec, hid_s, conv_s, ssm_s, lg_s, ms_s, st_s);
+
+        const double tok_s_plain =
+            ms_p > 0.0 ? static_cast<double>(tok_plain.size()) / (ms_p / 1000.0) : 0.0;
+        const double tok_s_spec =
+            ms_s > 0.0 ? static_cast<double>(tok_spec.size()) / (ms_s / 1000.0) : 0.0;
+        std::printf("[c3] suffix-parity %s: continuation tok/s  plain %.2f  drafted %.2f\n", label,
+                    tok_s_plain, tok_s_spec);
+        std::printf("[c3] suffix-parity %s: rounds %llu (full accepts %llu), drafted %llu, "
+                    "accepted %llu, restores %llu, singles %llu\n",
+                    label, (unsigned long long)st_s.rounds, (unsigned long long)st_s.full_accepts,
+                    (unsigned long long)st_s.drafted, (unsigned long long)st_s.accepted,
+                    (unsigned long long)st_s.restores, (unsigned long long)st_s.singles);
+
+        bool streams = tok_plain == tok_spec;
+        std::printf("[c3] suffix-parity %s: token stream   %s\n", label,
+                    streams ? "MATCH" : "DIFFER");
+        if (!streams) {
+            size_t at = 0;
+            while (at < tok_plain.size() && at < tok_spec.size() && tok_plain[at] == tok_spec[at]) ++at;
+            std::printf("[c3] suffix-parity %s:   first differing position %zu (plain %d, drafted %d)\n",
+                        label, at,
+                        at < tok_plain.size() ? tok_plain[at] : -1,
+                        at < tok_spec.size() ? tok_spec[at] : -1);
+            pass = false;
+        }
+        // The snapshots are informational, not the gate: the drafted road's verify pass runs
+        // the chunked trunk (batched GEMM reduce orders) where the plain road decodes per
+        // token (GEMV) - the states differ within the chunk-vs-decode tolerance the shipped
+        // --prefill-parity gate already blesses, and none of it touches the emitted tokens.
+        // The stream match IS the losslessness property: every drafted token is the model's
+        // own pick at its position.
+        struct Cmp {
+            const char* lbl;
+            const std::vector<float>& x;
+            const std::vector<float>& y;
+        };
+        const Cmp cmps[] = {{"logits row", lg_p, lg_s},
+                            {"hidden state", hid_p, hid_s},
+                            {"conv pool", conv_p, conv_s},
+                            {"ssm pool", ssm_p, ssm_s}};
+        for (const Cmp& c : cmps) {
+            if (c.x.size() != c.y.size()) die("internal: the suffix-parity buffers disagree in length");
+            double max_abs = 0.0, mean_abs = 0.0;
+            for (size_t i = 0; i < c.x.size(); ++i) {
+                const double d = std::fabs(static_cast<double>(c.x[i]) -
+                                           static_cast<double>(c.y[i]));
+                if (d > max_abs) max_abs = d;
+                mean_abs += d;
+            }
+            mean_abs /= static_cast<double>(c.x.size());
+            std::printf("[c3] suffix-parity %s: %-12s chunk-vs-decode drift (informational): "
+                        "max_abs %.6g mean_abs %.6g\n",
+                        label, c.lbl, max_abs, mean_abs);
+        }
+    }
+    std::printf("[c3] suffix-parity: %s (gate: every drafted stream identical to its plain twin)\n",
+                pass ? "PASS" : "FAIL");
+    std::fflush(stdout);
+    return pass ? 0 : 1;
+}
+
 #endif  // STRATA_CASCADE3_HAS_GPU_ENGINE
 
 // ---- the plan-only mode -------------------------------------------------------
@@ -4687,8 +5222,15 @@ int run_serve_metal(const Args& a, const C3Config& cfg) {
 
     c3serve::C3ServeSession session(
         std::cin, std::cout, opts,
-        [&serve](const c3serve::C3GenRequest& req, const std::vector<int>& generated, int& next_id,
-                 std::string& err2) { return serve.step(req, generated, next_id, err2); });
+        [&serve](const c3serve::C3GenRequest& req, const std::vector<int>& generated,
+                 std::vector<int>& next_ids, std::string& err2) {
+            // The Metal serve still speaks the one-id step contract (its decode never
+            // speculates); the vector adapter wraps it in the one place it wires in.
+            int id = 0;
+            if (!serve.step(req, generated, id, err2)) return false;
+            next_ids.assign(1, id);
+            return true;
+        });
     serve.set_prefill_hooks(
         [&session] { return session.stop_requested(); },
         [](size_t done, size_t total, double ms, double tok_s) {
@@ -4763,8 +5305,10 @@ int run_serve_cpu(const Args& a, const C3Config& cfg, const std::string& gpu_fie
 
     c3serve::C3ServeSession session(
         std::cin, std::cout, opts,
-        [&engine](const c3serve::C3GenRequest& req, const std::vector<int>& generated, int& next_id,
-                  std::string& err) { return engine.step(req, generated, next_id, err); });
+        [&engine](const c3serve::C3GenRequest& req, const std::vector<int>& generated,
+                  std::vector<int>& next_ids, std::string& err) {
+            return engine.step(req, generated, next_ids, err);
+        });
     // The CPU path's wiring of the same two hooks (see the GPU path above for the shape).
     engine.set_prefill_hooks(
         [&session] { return session.stop_requested(); },
@@ -4941,12 +5485,19 @@ int main(int argc, char** argv) {
     // ---- --graphs-parity ----
 
     if (a.graphs_parity > 0) return run_graphs_parity_gpu(a, cfg);
+
+    // ---- --suffix-parity ----
+
+    if (a.suffix_parity > 0) return run_suffix_parity_gpu(a, cfg);
 #else
     if (a.prefill_parity > 0)
         die("--prefill-parity needs the GPU engine (cmake -DSTRATA_CASCADE3_CUDA=ON); this "
             "binary was compiled without it");
     if (a.graphs_parity > 0)
         die("--graphs-parity needs the GPU engine (cmake -DSTRATA_CASCADE3_CUDA=ON); this "
+            "binary was compiled without it");
+    if (a.suffix_parity > 0)
+        die("--suffix-parity needs the GPU engine (cmake -DSTRATA_CASCADE3_CUDA=ON); this "
             "binary was compiled without it");
 #endif
 

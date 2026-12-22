@@ -71,12 +71,13 @@ struct StepRecord {
 
 // A step that hands out the script's tokens in order (the last repeats when the script runs out).
 static C3StepFn scripted_step(std::vector<int> script, StepRecord* rec) {
-    return [script, rec](const C3GenRequest& req, const std::vector<int>& generated, int& next, std::string&) {
+    return [script, rec](const C3GenRequest& req, const std::vector<int>& generated,
+                         std::vector<int>& next_ids, std::string&) {
         if (rec) {
             rec->reqs.push_back(req);
             rec->gen_sizes.push_back(generated.size());
         }
-        next = script.empty() ? 0 : script[(generated.size()) % script.size()];
+        next_ids.assign(1, script.empty() ? 0 : script[(generated.size()) % script.size()]);
         return true;
     };
 }
@@ -112,7 +113,7 @@ static void t_banner() {
     std::printf("c3_serve_proto_test: the INFO and READY banner\n");
     int rc = -1;
     const auto out = feed("QUIT\n", test_opts(),
-                          [](const C3GenRequest&, const std::vector<int>&, int&, std::string&) { return false; }, &rc);
+                          [](const C3GenRequest&, const std::vector<int>&, std::vector<int>&, std::string&) { return false; }, &rc);
     check(rc == 0, "QUIT ends the session with exit 0");
     check(out.size() == 2, "a QUIT-only session prints the banner and nothing else");
     check(out.size() == 2 && out[0] == "INFO engine=strata-cascade3-0 arch=nemotron_h_moe backend=cpu max_ctx=4096",
@@ -122,7 +123,7 @@ static void t_banner() {
     C3SessionOptions opts = test_opts();
     opts.extra_info = {"blocks=52", "vocab=131072"};
     const auto out2 = feed("QUIT\n", opts,
-                           [](const C3GenRequest&, const std::vector<int>&, int&, std::string&) { return false; });
+                           [](const C3GenRequest&, const std::vector<int>&, std::vector<int>&, std::string&) { return false; });
     check(out2.size() == 2 && out2[0] == "INFO engine=strata-cascade3-0 arch=nemotron_h_moe backend=cpu max_ctx=4096"
                                      " blocks=52 vocab=131072",
           "the INFO's extra fields follow max_ctx");
@@ -209,7 +210,7 @@ static void t_prompt_exceeds_ctx() {
     opts.max_ctx = 8;
     int rc = -1;
     const auto out = feed("GEN 2 1,2,3,4,5,6,7,8,9\nQUIT\n", opts,
-                          [](const C3GenRequest&, const std::vector<int>&, int&, std::string&) { return false; }, &rc);
+                          [](const C3GenRequest&, const std::vector<int>&, std::vector<int>&, std::string&) { return false; }, &rc);
     const std::string* err = find_line(out, "ERR ");
     check(err != nullptr && *err == "ERR prompt_exceeds_ctx", "a prompt longer than max_ctx is ERR prompt_exceeds_ctx");
     check(rc == 0, "the session stays alive after the ERR");
@@ -253,9 +254,10 @@ static void t_stop() {
     std::istringstream in("GEN 8 5,6,7\nQUIT\n");
     std::ostringstream out;
     C3ServeSession* sess = nullptr;
-    C3StepFn step = [&sess](const C3GenRequest&, const std::vector<int>& generated, int& next, std::string&) {
+    C3StepFn step = [&sess](const C3GenRequest&, const std::vector<int>& generated,
+                            std::vector<int>& next_ids, std::string&) {
         if (generated.size() >= 2 && sess != nullptr) sess->request_stop();
-        next = 90 + (int)generated.size();
+        next_ids.assign(1, 90 + (int)generated.size());
         return true;
     };
     C3ServeSession s(in, out, opts, step);
@@ -277,7 +279,7 @@ static void t_stop() {
     // A STOP then a QUIT: nothing to cancel, a clean end.
     int rc3 = -1;
     const auto out3 = feed("STOP\nQUIT\n", test_opts(),
-                           [](const C3GenRequest&, const std::vector<int>&, int&, std::string&) { return false; }, &rc3);
+                           [](const C3GenRequest&, const std::vector<int>&, std::vector<int>&, std::string&) { return false; }, &rc3);
     check(rc3 == 0 && out3.size() == 2, "STOP then QUIT ends with exit 0 and the banner only");
 }
 
@@ -318,11 +320,11 @@ static void t_exit_and_eof() {
     C3SessionOptions opts = test_opts();
     int rc = -1;
     const auto out = feed("EXIT\n", opts,
-                          [](const C3GenRequest&, const std::vector<int>&, int&, std::string&) { return false; }, &rc);
+                          [](const C3GenRequest&, const std::vector<int>&, std::vector<int>&, std::string&) { return false; }, &rc);
     check(rc == 0 && out.size() == 2, "EXIT is QUIT's alias");
 
     const auto oute = feed("", opts,
-                           [](const C3GenRequest&, const std::vector<int>&, int&, std::string&) { return false; }, &rc);
+                           [](const C3GenRequest&, const std::vector<int>&, std::vector<int>&, std::string&) { return false; }, &rc);
     check(rc == 0 && oute.size() == 2, "EOF ends the session cleanly (the banner, then exit 0)");
 
     const auto outr = feed("GEN 2 1,2\r\n\nQUIT\r\n", opts, scripted_step({70, 71}, nullptr), &rc);
@@ -388,7 +390,7 @@ static void t_gen_done_hook() {
     C3SessionOptions o5 = test_opts();
     o5.on_gen_done = [&none2](int, size_t, double) { ++none2.count; };
     const auto out5 = feed("GEN 2 5,6\nQUIT\n", o5,
-                           [](const C3GenRequest&, const std::vector<int>&, int&, std::string& err) {
+                           [](const C3GenRequest&, const std::vector<int>&, std::vector<int>&, std::string& err) {
                                err = "boom";
                                return false;
                            },
@@ -425,14 +427,15 @@ static void t_prompt_stop_and_progress() {
     int rc = -1;
     const auto out = feed(
         "GEN 4 " + long_ids + "\nGEN 2 1,2\nQUIT\n", opts,
-        [](const C3GenRequest& req, const std::vector<int>& generated, int& next, std::string& err) {
+        [](const C3GenRequest& req, const std::vector<int>& generated, std::vector<int>& next_ids,
+           std::string& err) {
             if (generated.empty()) {          // the prefill call: the long one's stop hook fired mid-prompt
                 if (req.prompt.size() > 4) {
                     err = kC3StoppedErr;
                     return false;
                 }
             }
-            next = 42;
+            next_ids.assign(1, 42);
             return true;
         },
         &rc);
@@ -462,8 +465,8 @@ static void t_prompt_stop_and_progress() {
     std::istringstream in2("GEN 4 1,2,3,4,5,6,7,8\nQUIT\n");
     std::ostringstream out2;
     C3ServeSession* sess = nullptr;
-    C3StepFn chunked_step = [&sess](const C3GenRequest& req, const std::vector<int>& generated, int& next,
-                                    std::string& err) {
+    C3StepFn chunked_step = [&sess](const C3GenRequest& req, const std::vector<int>& generated,
+                                    std::vector<int>& next_ids, std::string& err) {
         if (generated.empty()) {          // the prefill: chunk after chunk, polling the stop flag
             for (size_t i = 0; i < req.prompt.size(); ++i) {
                 if (sess != nullptr && sess->stop_requested()) {
@@ -472,10 +475,10 @@ static void t_prompt_stop_and_progress() {
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
-            next = 7;
+            next_ids.assign(1, 7);
             return true;
         }
-        next = 42;
+        next_ids.assign(1, 42);
         return true;
     };
     C3ServeSession s2(in2, out2, o2, chunked_step);
@@ -492,6 +495,78 @@ static void t_prompt_stop_and_progress() {
     check_done(lines2, "0", "8", "stopped", "the long prompt's read ends DONE-stopped promptly");
 }
 
+static void t_multi_token_round() {
+    std::printf("c3_serve_proto_test: the multi-token step contract (a speculative round's burst)\n");
+
+    // A step whose decode call returns a 3-id burst: the session emits all three in order and
+    // every one counts toward made (the request's cap lands exactly at the burst's end).
+    {
+        C3SessionOptions opts = test_opts();
+        int rc = -1;
+        const auto out = feed("GEN 4 5,6\nQUIT\n", opts,
+                              [](const C3GenRequest&, const std::vector<int>& generated,
+                                 std::vector<int>& next_ids, std::string&) {
+                                  if (generated.size() == 1)
+                                      next_ids = {10, 12, 13};  // the round's verified burst
+                                  else
+                                      next_ids.assign(1, 14);
+                                  return true;
+                              },
+                              &rc);
+        check(rc == 0, "the session ends cleanly after the burst");
+        check(out.size() == 7, "banner + first + the 3-id burst + DONE");
+        if (out.size() == 6) {
+            check(out[2] == "T 7" && out[3] == "T 10" && out[4] == "T 12" && out[5] == "T 13",
+                  "the burst's ids stream in order after the first");
+        }
+        check_done(out, "4", "2", "length", "the burst's ids all count toward made");
+    }
+
+    // An EOS inside the burst ends the request there; the ids after it are dropped.
+    {
+        C3SessionOptions opts = test_opts();  // the default eos ids include 11
+        int rc = -1;
+        const auto out = feed("GEN 8 5,6\nQUIT\n", opts,
+                              [](const C3GenRequest&, const std::vector<int>& generated,
+                                 std::vector<int>& next_ids, std::string&) {
+                                  if (generated.size() == 1)
+                                      next_ids = {20, 11, 22};  // the EOS rides mid-burst
+                                  else
+                                      next_ids.assign(1, 23);
+                                  return true;
+                              },
+                              &rc);
+        check(rc == 0, "the session ends cleanly after the mid-burst EOS");
+        check(out.size() == 6, "banner + first + 20 + the EOS + DONE");
+        if (out.size() == 6) {
+            check(out[3] == "T 20" && out[4] == "T 11", "the burst streams to the EOS and stops");
+        }
+        check_done(out, "3", "2", "stop", "the mid-burst EOS is the stop finish");
+    }
+
+    // The cap lands mid-burst: the ids past max_new are dropped, the finish is length.
+    {
+        C3SessionOptions opts = test_opts();
+        int rc = -1;
+        const auto out = feed("GEN 3 5,6\nQUIT\n", opts,
+                              [](const C3GenRequest&, const std::vector<int>& generated,
+                                 std::vector<int>& next_ids, std::string&) {
+                                  if (generated.size() == 1)
+                                      next_ids = {30, 31, 32, 33};  // two past the cap
+                                  else
+                                      next_ids.assign(1, 34);
+                                  return true;
+                              },
+                              &rc);
+        check(rc == 0, "the session ends cleanly after the capped burst");
+        check(out.size() == 6, "banner + first + 30 + 31 + DONE (the ids past the cap dropped)");
+        if (out.size() == 6) {
+            check(out[3] == "T 30" && out[4] == "T 31", "the burst streams to the cap exactly");
+        }
+        check_done(out, "3", "2", "length", "the cap ends the request mid-burst");
+    }
+}
+
 int main() {
     std::printf("c3_serve_proto_test\n");
     t_banner();
@@ -502,6 +577,7 @@ int main() {
     t_prompt_exceeds_ctx();
     t_malformed();
     t_stop();
+    t_multi_token_round();
     t_prefill_only();
     t_unknown_key();
     t_gen_done_hook();

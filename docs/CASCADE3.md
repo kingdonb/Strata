@@ -475,6 +475,88 @@ as CUDA Graphs and replays each with one `cudaGraphLaunch`:
   against 245.0 without (+12.6%), prefill 3245.9 vs 3267.5 tok/s (unchanged, the prefill path
   is not graphed). Published numbers still come from `chudmax`.
 
+## Serving it: the suffix drafter, a speculative round (2026-12-22)
+
+A CPU-side suffix/n-gram drafter (`c3_suffix_drafter.hpp`) proposes draft tokens from the
+conversation's own history - the prompt's 4-grams (Table A), the generated output's 4-grams
+(Table B) and a 3-gram fallback (Table B3), at most 16 occurrences per key and K = 8 drafts a
+round (`--suffix-k`). Repeated text proposes itself: JSON scaffolding, tool-call envelopes,
+repeated lines. No draft weights, no draft-model VRAM.
+
+The round: with `--suffix-draft` on a `--serve` request (greedy requests only), the engine
+snapshots the slot's Mamba-2 state (about 47.9 MiB device-to-device), feeds `[last token,
+d1..dL]` through one batched verify pass (`C3GpuEngine::verify_chunk` - the chunked prefill
+machinery plus the decode-shaped lm_head tail on every position), and walks the model's own
+argmaxes against the drafts: accepted drafts emit, the first disagreement emits the model's pick
+and rolls back (restore the snapshot, rewind the KV, re-feed the accepted prefix), a full match
+also emits the model's continuation pick. Every emitted token is the model's own argmax at its
+exact position - but the verify pass's argmax comes from the chunk trunk (batched GEMMs) while
+the plain decode's comes from `decode_step` (per-token GEMV), and those two paths sit inside the
+standing cuBLAS tolerance, which an argmax survives only most of the time. The correction pick
+the round emits is the chunk trunk's argmax, so when the two paths' argmaxes disagree at a
+position the drafted stream takes the chunk's pick and diverges from the plain decode from that
+token on. This is a measured property, not a guarantee: on six real chat prompts (below) the
+drafted stream matched the plain decode on 4 of 6, and the two prose answers diverged.
+Sampled requests always decode plain: the chunk trunk's batched GEMMs sit inside the standing
+cuBLAS tolerance, which an argmax survives but a seeded sample does not, so a seeded sampled
+request cannot replay its plain twin (a distribution-exact rejection-sampler road is a possible
+fast-follow; it would still not be seed-replay identical). An accept-rate guard rests the drafter
+for the rest of a request after 3 consecutive rounds with no accepted draft, so a workload the
+drafter cannot help never pays for it twice.
+
+- **Six real chat prompts, server path** (sandbox RTX 4000 SFF Ada, `sm_89`, CUDA 13.0.2, the
+  kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata pack; each request twice through
+  `/v1/chat/completions` - `temperature 0`, a fixed seed, `max_tokens 512` - once with the
+  drafter off, once on; 2 prose, 2 code prompts, one an edit of a pasted file, 2 asking for
+  JSON): two of the six answers differ -
+
+  | prompt | tokens off/on | identical | 1st diff char | tok/s off | tok/s on | rounds / drafted / accepted |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | prose_harbour | 415 / 358 | no | 0 | 31.2 | 30.2 | 11 / 88 / 59 |
+  | prose_apology | 511 / 430 | no | 45 | 34.8 | 32.0 | 10 / 80 / 16 |
+  | code_edit_pasted | 512 / 512 | yes | - | 32.2 | 30.6 | 3 / 24 / 0 |
+  | code_checksum | 475 / 476 | yes | - | 26.0 | 30.9 | 7 / 56 / 11 |
+  | json_tool_calls | 512 / 512 | yes | - | 25.2 | 24.3 | 47 / 373 / 134 |
+  | json_weather | 273 / 273 | yes | - | 26.5 | 29.9 | 5 / 37 / 3 |
+
+  `prose_harbour` opens a different sentence (the very first answer token is the chunk trunk's
+  argmax where the decode path's differs); `prose_apology` shares its first 45 characters and
+  then diverges mid-sentence. The mechanism is the chunk-vs-decode argmax drift above; once one
+  argmax flips, the streams are different texts and every later comparison is meaningless.
+  The four matching prompts include both JSON prompts and both code prompts, and the accept
+  rates there range 0/24 to 134/373 - matching is not the same as fast (identical-but-slower
+  is possible when accepts are rare and drafts are cheap). The speed claim lives on the
+  structured prompt below, which the model can copy.
+- **The burst cut.** A `max_tokens` cut inside a verified burst (or an EOS mid-burst) stops the
+  session at the client-visible token, while the engine has already fed the whole verified block
+  into its state; the fed-but-unseen tail stays in the session's token list and in any host
+  snapshot stash, which is sound: the stash's token list is exactly the tokens the engine fed,
+  so a later prompt can only hit it by containing those same tokens (measured: turn 1 with
+  `max_tokens 24` cut a 27-token burst, the stash held 103 = 76 prompt + 27 fed, turn 2 missed
+  it at lcp 72/91 and produced the same text as with the drafter off; a CPU test
+  `test_overread_stash` pins the stash-length-equals-KV-position contract).
+
+- **The gate.** `strata-cascade3 --suffix-parity N` runs the same structured prompt (a repeated
+  64-token block plus its 12-token trigger; or `--parity-tokens-file`) plus a 128-token
+  continuation twice - plain, then drafted - greedy, and PASSes only when the two token streams
+  are identical; a sampled pair runs as a regression guard (both roads plain, must match); the
+  state deltas print as informational (the chunk-vs-decode drift `--prefill-parity` already
+  tolerates for the argmax).
+- **Measured on the sandbox RTX 4000 SFF Ada** (`sm_89`, CUDA 13.0.2, the
+  kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata pack, `--suffix-parity 204 --ctx
+  32768`): greedy token stream MATCH over the full 128-token horizon on a repeated-block
+  prompt the model can copy - 29 rounds, 87 of 97 drafts accepted (89.7%), 27 full accepts,
+  2 rollbacks - continuation 47.63 tok/s drafted against 35.33 plain (**1.35x**; a second run
+  measured 53.32 against 35.86, 1.49x - run-to-run variance). The sampled pair matched with
+  zero state drift. `tools/check_no_ggml.py --sources` reports 0 problems. Published numbers
+  still come from `chudmax`.
+- **The economics, measured.** The verify pass's routed-expert reads do not amortize below the
+  per-token cost (a chunk streams about the same total expert bytes as K decode steps); the
+  savings are the launch and MoE-routing-sync amortization (44 syncs per pass serve K+1
+  tokens). A full-accept round emits K+1 tokens for about 2 plain step-times; the breakeven
+  accept rate lands near 45-50%, which is why the guard exists and why JSON-like repeat
+  workloads (where the model accepts most drafts) are the ones that speed up.
+
 ## Status
 
 | Step | State |
