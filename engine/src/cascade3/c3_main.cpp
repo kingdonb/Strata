@@ -5074,7 +5074,12 @@ int run_serve_metal(const Args& a, const C3Config& cfg) {
         std::cin, std::cout, opts,
         [&serve](const c3serve::C3GenRequest& req, const std::vector<int>& generated,
                  std::vector<int>& next_ids, std::string& err2) {
-            return serve.step(req, generated, next_ids, err2);
+            // The Metal serve still speaks the one-id step contract (its decode never
+            // speculates); the vector adapter wraps it in the one place it wires in.
+            int id = 0;
+            if (!serve.step(req, generated, id, err2)) return false;
+            next_ids.assign(1, id);
+            return true;
         });
     serve.set_prefill_hooks(
         [&session] { return session.stop_requested(); },
