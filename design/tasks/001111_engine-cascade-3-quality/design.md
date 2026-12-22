@@ -185,6 +185,14 @@ backend (timeout-wrapped; slice 1 measured ~0.12 tok/s on the real pack, so a ~3
 - **Reviewer additions landed as asked:** `NAME-short.ids` (first 64 ids incl. BOS) for all six
   prompts, the non-finite-row refusal (exit 1, "row i is not finite"), and the real-pack
   determinism run against `prose-01-short.ids`.
+- **Real-pack determinism run (the PR's headline evidence):** pack re-fetched to `.scratch/`
+  (19.51 GiB, sha256 verified `7078e81d…d6b09`, same bytes slice 1 used), CPU-only build of
+  `strata-cascade3 0.1.90.1` (34/34 targets, ~2 min), ctest on that build 15/15 (21.9 s). Two
+  dumps of `prose-01-short.ids` (64 ids): 549.0 s / 547.4 s (0.12 tok/s, matches slice 1's
+  number), weights load 18.7 s / 20.4 s, both dump files byte-identical (sha256
+  `116eedf45…e4ef5`), and the new tool reports mean KL 0.000000 / p99 0.000000 / max 0.000000 /
+  top-1 agreement 100.0% / exit 0. The `--json` path was checked on the real headers too
+  (backend/engine/provenance/tokens sha all populated).
 - **Local validation:** tool tests 20 passed + 12 subtests (2.5 s); the fork-check pytest line
   (now 9 files) 312 passed, 1 skipped, 381 subtests in 2:52 (sandbox i5-13500); cleanroom
   `check_no_ggml.py --sources` 0 problems.
