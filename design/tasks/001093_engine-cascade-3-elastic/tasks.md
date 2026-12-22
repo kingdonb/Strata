@@ -17,7 +17,7 @@
 
 ## Engine: dtype plumbing + kernels
 
-- [~] `gpu/c3_gpu_engine.hpp`: `C3GpuConfig` gains `kv_dtype` (default BF16) and `elastic_kv`
+- [x] `gpu/c3_gpu_engine.hpp`: `C3GpuConfig` gains `kv_dtype` (default BF16) and `elastic_kv`
       (default false); engine members `kv_tier_`, `kv_ceiling_`, `kv_rate_`; public getters
       (`kv_dtype()`, `kv_tier()`, `kv_bytes_per_token()`); init sizes KV at the initial tier,
       tracks totals via `alloc_dev_` bookkeeping.
@@ -34,14 +34,14 @@
       online-softmax and causal-cut shape as the bf16 twin; launcher dispatch.
 - [ ] Dtype-aware `save_slot_kv_prefix` / `restore_slot_kv_prefix` (data + scale regions,
       per-plane chunk walk); growth-on-restore for `kv_pos > kv_tier_`.
-- [ ] Bridge: `c3_gpu_bridge_kv_dtype`, `c3_gpu_bridge_kv_tier`, `c3_gpu_bridge_kv_bytes_per_token`.
+- [x] Bridge: `c3_gpu_bridge_kv_dtype`, `c3_gpu_bridge_kv_tier`, `c3_gpu_bridge_kv_bytes_per_token`.
 
 ## Snapshot cache + CLI
 
 - [x] `c3_host_snap_cache.hpp`: `C3HostSnap.kv_dtype`, rate-parameterized
       `c3_host_snap_kv_bytes` / `c3_host_snap_bytes`, save validation against the snap's own
       rate, lookup rejects dtype mismatches; extend `c3_host_snap_cache_test.cpp`.
-- [~] `c3_main.cpp`: `--kv-dtype bf16|q8|fp8` (default bf16; die on cpu backend or with
+- [x] `c3_main.cpp`: `--kv-dtype bf16|q8|fp8` (default bf16; die on cpu backend or with
       `--prefill-parity`), `--elastic-kv on|off|auto` (default auto = on at `--ctx ≥ 65536`),
       `--ctx` ceiling 524288 with the trained-context log note, `compute_resident_slots` at
       the initial tier, PLAN/startup log lines (tier, ceiling, pool delta).
