@@ -1,10 +1,10 @@
 # Implementation Tasks: Cascade-3 Parallel Pread Pack Loader With Overlapped Trunk Upload
 
-- [~] Add `engine/src/cascade3/loader/c3_parallel_read.hpp`: `C3ReadSegment`,
+- [x] Add `engine/src/cascade3/loader/c3_parallel_read.hpp`: `C3ReadSegment`,
       `c3_split_segments` (32 MiB default target), `c3_parallel_pread` (transient pool
       `min(hardware_concurrency, 8)`, ≥ 1 clamp, atomic-index dispatch, join before return,
       short-read errors), `c3_sequential_pread` fallback
-- [ ] Add `engine/src/cascade3/loader/c3_parallel_read_test.cpp` + register the target in
+- [~] Add `engine/src/cascade3/loader/c3_parallel_read_test.cpp` + register the target in
       `loader/CMakeLists.txt` (standalone) and `engine/src/cascade3/CMakeLists.txt` (the
       root CPU-only build, like `c3_gpu_sampling_test`): synthetic file, parallel vs
       sequential byte-identical, permuted segment layout, chunk invariants, truncated-file
