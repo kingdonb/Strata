@@ -416,7 +416,7 @@ void die_if(bool bad, const std::string& what) {
 
 // Token-by-token logits parity for one pack / KV element type.
 void parity_run(Gpu& g, const std::string& path, const Synth& sy, uint32_t kv_dtype, int n_tokens, bool full,
-                const std::string& tag) {
+                const std::string& tag, int attn_segment = 256) {
     std::string err;
     mt::C3MetalPack pack;
     mt::C3MetalModel model;
@@ -425,6 +425,7 @@ void parity_run(Gpu& g, const std::string& path, const Synth& sy, uint32_t kv_dt
     mt::C3MetalEngineOptions opts;
     opts.n_slots = 2;
     opts.kv_capacity = 48;
+    opts.attn_segment = attn_segment;
     opts.kv_dtype = kv_dtype;
     opts.count_cold = true;
     mt::C3MetalEngine eng;
@@ -786,6 +787,8 @@ int main() {
                     static_cast<double>(std::filesystem::file_size(path)) / 1e6, sy.cfg.hybrid_override_pattern.c_str());
         parity_run(g, path, sy, mt::kC3MetalKvBF16, 8, true, "BF16 trunk:");
         parity_run(g, path, sy, mt::kC3MetalKvF32, 3, false, "BF16 trunk, FP32 KV:");
+        // The long-context decode attention, forced on from the third token: segments of 2.
+        parity_run(g, path, sy, mt::kC3MetalKvBF16, 7, false, "BF16 trunk, attention in segments of 2:", 2);
         serve_run(g, path, sy);
         footprint_check(g, path, sy);
         loader_errors(g, path, sy);

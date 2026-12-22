@@ -153,6 +153,8 @@ struct C3MetalKernels {
     C3MetalKernel mamba2_gated_norm;
     C3MetalKernel attn_decode;
     C3MetalKernel attn_decode_chunk;
+    C3MetalKernel attn_decode_seg;
+    C3MetalKernel attn_decode_merge;
     C3MetalKernel attn_kv_append;
     C3MetalKernel moe_combine;
     C3MetalKernel argmax_stage1;
@@ -439,6 +441,29 @@ inline C3MetalDispatch c3_metal_attn_decode_chunk(const C3MetalKernels& k, C3Met
     d.grid[0] = static_cast<uint32_t>(n_heads);
     d.grid[1] = static_cast<uint32_t>(n_tokens);
     return d;
+}
+
+// The decode attention in segments of `seg` cached tokens (two dispatches, in this order).
+// pacc holds n_heads x ceil(n_cached / seg) x 128 floats, pml n_heads x ceil(n_cached / seg) x 2.
+inline void c3_metal_attn_decode_segmented(const C3MetalKernels& k, C3MetalArg q, C3MetalArg kv, C3MetalArg heads_out,
+                                           C3MetalArg pacc, C3MetalArg pml, const C3MetalKvPlanes& pl, int n_cached,
+                                           int seg, int n_heads, int q_per_kv, float scale, C3MetalDispatch out[2]) {
+    const uint32_t n_segs = c3_metal_ceil_div(static_cast<uint32_t>(n_cached), static_cast<uint32_t>(seg));
+    const C3MetalAttnParams p{static_cast<uint32_t>(n_cached), pl.k_base, pl.v_base, pl.kv_stride,
+                              static_cast<uint32_t>(q_per_kv), pl.dtype, scale, 0};
+    const uint32_t c[4] = {static_cast<uint32_t>(seg), n_segs, 0, 0};
+    C3MetalArg ca;
+    ca.val_len = sizeof c;
+    std::memcpy(ca.val, c, sizeof c);
+    out[0] = C3MetalDispatch();
+    out[0].kernel = &k.attn_decode_seg;
+    out[0].arg(q).arg(kv).arg(pacc).arg(pml).arg(C3MetalArg::V(p)).arg(ca);
+    out[0].grid[0] = static_cast<uint32_t>(n_heads);
+    out[0].grid[1] = n_segs;
+    out[1] = C3MetalDispatch();
+    out[1].kernel = &k.attn_decode_merge;
+    out[1].arg(pacc).arg(pml).arg(heads_out).arg(ca);
+    out[1].grid[0] = static_cast<uint32_t>(n_heads);
 }
 
 // k_new, v_new [n_kv_heads x 128] -> the cache planes at position `token`.
