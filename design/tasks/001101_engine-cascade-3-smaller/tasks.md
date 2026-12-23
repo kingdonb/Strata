@@ -65,6 +65,10 @@
       Q3G64A ≈ 0.203 / 0.195 worst-of-5888 (blocks 0.193-0.203); Q2G64A ≈ 0.567 / 0.509
       worst-of-5888. Full 23-row tables captured in `.scratch/quantize-q{3,2}.log` and pasted below
       in design.md
+- [~] **Second PR proposal written** (`prp_01mahr68...`, title "[Engine] Cascade-3 smaller routed
+      experts, slice 2: --expert-dtype q3g64a|q2g64a, the CPU read and the quality numbers") —
+      awaiting the reviewer's approval; the branch (fast-forward of main `ee831d34d`) carries
+      `05117898a` + `08fa1dfa7` and will receive the docs commit when the campaign lands
 - [~] 18 CPU dumps (3 packs x six `*-short.ids`, serial, one `--expert-cache-mb` on every run, each
       dump exactly 16,777,472 bytes) + the France token file on each pack — campaign relaunched
       16:15Z solo after a lesson: **three concurrent dump processes (~20 GB each: 16 GB expert
