@@ -36,14 +36,16 @@ jobs:
       # The v0.2.41 sync merge (80d52c66f) left an unclosed call in terminal/strata_cli/launch/catalog.py, no check
       # went red, and a person reading the pull request found it. compile() is what py_compile does, without the .pyc.
       # No path is left out: the only Python under engine/third_party is strata-gguf-py, which asks for Python 3.10 or
-      # newer, as Strata does. To leave a path out, add ":(exclude)the/path" after "*.py".
+      # newer, as Strata does. tools/check is Python with no extension, so it is named. To leave a path out, add
+      # ":(exclude)the/path" to spec.
       - name: Every tracked Python file compiles
         run: |
           python -I -B - <<'PY'
           import subprocess, sys, time, warnings
           warnings.simplefilter("ignore")     # a SyntaxWarning is not a file that does not compile
           start = time.monotonic()
-          listed = subprocess.run(["git", "ls-files", "-z", "--", "*.py"], check=True, capture_output=True).stdout
+          spec = ["*.py", "tools/check"]
+          listed = subprocess.run(["git", "ls-files", "-z", "--", *spec], check=True, capture_output=True).stdout
           names = [name for name in listed.decode("utf-8", "surrogateescape").split("\0") if name]
           bad = 0
           for name in names:
