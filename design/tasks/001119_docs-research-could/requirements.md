@@ -17,6 +17,15 @@ the shared expert (`n_shared_experts` 1, width 3712).
 This is a **reading and design-only ticket**: one new documentation file. No code, no GPU, no model
 downloads, no benchmarks.
 
+The owner asks that two ideas be kept apart throughout the note, because they were being mixed:
+
+- **Idea A — a memory table** (PLE / Engram style): rows **added to the hidden state**, so it
+  **changes the answer**, and it is **trained by backpropagation**. This note is about A.
+- **Idea B — a prediction table**: keyed by recent token ids, it only **guesses which experts to
+  fetch early**; it **never changes the answer** and is **filled by counting while serving**. B gets
+  one section of its own (see acceptance criteria); its measurement lives in the ticket "can the
+  last few token ids predict the experts", not here.
+
 ## User stories
 
 1. As the fork owner, I want one short doc that answers "could Cascade-3 take an n-gram memory
@@ -31,6 +40,12 @@ downloads, no benchmarks.
    with hardware, hours, data, and a result that would stop the idea — so the next decision is cheap.
 5. As a maintainer, I want the doc in the fork's plain-words docs style (short sentences,
    non-technical first), so it fits the rest of `docs/`.
+6. As the fork owner, I want NVIDIA's "Shortcut" covered in a short section — what it is as far as
+   is public, that it is not a lookup table, and whether Cascade-3's block order allows anything
+   similar without retraining — so the name stops being confused with idea A.
+7. As the fork owner, I want idea B (predict experts from recent token ids) in its own short
+   section, named apart from A everywhere in the note, with upstream's existing analogues named and
+   the measurement pointed at its own ticket, so the two ideas stop being mixed.
 
 ## Acceptance criteria (Done when)
 
@@ -55,6 +70,19 @@ downloads, no benchmarks.
     property vs LoRA); what such a table can and cannot learn when added to a model not trained
     with one (published results separated from forum claims); carrying a table to a newer model
     (keys/data/recipe carry, rows do not; any published mapping way marked unproven if so).
+- It has a short **"Shortcut" section** stating, as far as is public and marked as read from a
+  third-party article (the blog post reading the vLLM pull request "Add Nemotron Shortcut"; no
+  weights or model card released): the routed experts read the block's **input**, not the
+  post-mixer hidden state, so expert dispatch can start before the mixer finishes; it is an
+  architecture choice in a newer model (`model_type` `nemotron4`), **not a lookup table**; and
+  Cascade-3 does not have it. The section also answers whether Cascade-3's block order (MoE as its
+  own block after the Mamba block) allows anything similar **without retraining**.
+- It has one section for **idea B** (the prediction table): a table keyed by recent token ids that
+  only guesses which experts to fetch early, never changes the answer, and is filled by counting
+  while serving. It states whether upstream has anything like it (expert profiles, promotion
+  counters, the `--expert-profile` option), and points to the ticket "can the last few token ids
+  predict the experts" as its measurement. The note never describes a table as both answer-changing
+  (A) and a prefetch hint (B).
 - It has the comparison table "upstream PLE vs DeepSeek Engram vs what Cascade-3 would need".
 - It has a list of open questions.
 - It has a proposed first experiment (cheapest, most informative) with what it needs (hardware,
@@ -69,6 +97,9 @@ downloads, no benchmarks.
 ## Non-goals
 
 - No engine code change, no build, no GPU run, no model download, no benchmark.
+- Idea B is **one section and a pointer**, not a design: its measurement belongs to the ticket
+  "can the last few token ids predict the experts". No prototype, no profile tooling, no code for
+  A or B.
 - No edit to `engine/src/cascade3/metal/` (n/a anyway — no code in this PR).
 - No LoRA/training implementation; Part 3's training section is analysis on paper only.
 

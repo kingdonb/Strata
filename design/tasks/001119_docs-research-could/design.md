@@ -10,14 +10,21 @@ Section plan:
    1c the ten-line "minimum an engine must do at inference".
 3. **Part 2 — Cascade-3 as it is**: what is in the pack (tensor prefixes, config keys checked), the
    shared expert, candidate injection points, residual width 2688.
-4. **Part 3 — what bolting one on would take**: inference side (with the size/traffic table),
+4. **NVIDIA's "Shortcut", as far as it is public** (short section): what it is, why it is not a
+   lookup table, that Cascade-3 does not have it, and whether Cascade-3's block order allows
+   anything similar without retraining.
+5. **Part 3 — what bolting one on would take**: inference side (with the size/traffic table),
    training side (honest), what it can/cannot learn, carrying it to a newer model.
-5. **Table: upstream PLE vs DeepSeek Engram vs what Cascade-3 would need.**
-6. **First experiment** (cheapest, most informative; needs + stop condition).
-7. **Open questions.**
+6. **Idea B — predicting the experts, not remembering them** (one section): the prediction table
+   keyed by recent token ids; upstream's existing analogues; the pointer to the ticket "can the
+   last few token ids predict the experts" for its measurement.
+7. **Table: upstream PLE vs DeepSeek Engram vs what Cascade-3 would need.**
+8. **First experiment** (cheapest, most informative; needs + stop condition).
+9. **Open questions.**
 
 Label convention used throughout: `(code: path:Lnn)`, `(card: URL)`, `(paper: URL)`,
-`(inference)`. Nothing unlabeled.
+`(third-party: URL)` for the Shortcut article and vLLM PR (no official source exists — no weights,
+no model card), `(inference)`. Nothing unlabeled.
 
 ## Findings from planning-time reading (use these; verify before writing)
 
@@ -80,6 +87,43 @@ Label convention used throughout: `(code: path:Lnn)`, `(card: URL)`, `(paper: UR
   is still absent, read the named files from upstream's GitHub at the tag (raw URLs via web fetch),
   name that source in the doc, and label those statements accordingly. Do not invent file contents.
 
+### NVIDIA's "Shortcut" — what the fork can already say (verify the rest on the web)
+
+- **Nothing named "shortcut" exists in the fork's Cascade-3 work**: the planning-time grep over
+  `engine/src/cascade3/**` for `shortcut|engram|ngram|ple_` found no identifier, and a repo-wide
+  grep for `nemotron4` / "Nemotron Shortcut" finds nothing in docs either (2026-12-23). So the
+  doc's "Cascade-3 does not have it" claim is code-backed; the *description* of what Shortcut is
+  must come from the web (the vLLM pull request "Add Nemotron Shortcut" and the third-party blog
+  post reading it — find them by web search at implementation time; no weights or model card are
+  released, so everything in this section carries the `(third-party: …)` label).
+- The block-order assessment to write (planning-time inference, the doc must label it so and check
+  it against the article): Cascade-3's pattern gives M and E **separate blocks, each with its own
+  norm** (`docs/CASCADE3.md` L104-106), so inside an `E` block there is no mixer ahead of the
+  router — the router already reads the block's (normed) input, and expert dispatch can start as
+  soon as that norm finishes. The Shortcut shape therefore has **no within-block analogue to add**
+  in Cascade-3. The cross-block analogue — starting the `E` block's dispatch before the previous
+  `M` block finishes — has no routing input yet (it is the `M` block's output), so without
+  retraining the only way to get an early guess is a prediction from the recent token ids — which
+  is exactly idea B below, and a wrong guess there costs a prefetch miss, never a wrong answer.
+
+### Idea B — upstream analogues already in the fork (read; cite in the doc)
+
+- The **Qwen engine has expert profiles today**: `--expert-profile <file>` loads a profile into
+  the profile-filled VRAM expert tier (`app/host/tests/reserve-3750.test.mjs` L64-66: "needs the
+  profile-filled VRAM expert tier (--expert-profile and --expert-cache)"), and the run config keys
+  `expert_profile_save` / `expert_profile_save_every` write one (`app/host/server/run-config-check.mjs`
+  KNOWN_KEYS L26-28). The profile file is `expert-profile.bin` (e.g.
+  `app/host/scripts/agent-lost-e2e.mjs` L58-76).
+- **NemoChonk has a promotion counter**: setup writes `--promote 3` for the family's CUDA engine
+  (`app/host/tests/nemochonk-family.test.mjs` L30-35). The implementing agent reads the engine
+  side (`grep expert_profile` and `promote` under `engine/src/`) to state precisely what is
+  counted (which experts are hot, globally or per position) — and the doc's contrast point is that
+  **none of these is keyed by recent token ids**: upstream counts experts while serving and places
+  tiers; idea B keys a guess on the last few token ids per step.
+- Both upstream mechanisms **never change the answer** — they only decide where expert weights
+  live. That is the property that separates idea B from idea A, and the section says it in one
+  line.
+
 ### Cascade-3 as it is — Part 2 sources (all read; re-verify before publishing)
 
 - Architecture facts: `docs/CASCADE3.md` L52-83 — `nemotron_h`, `NemotronHForCausalLM`; **52
@@ -139,8 +183,15 @@ Label convention used throughout: `(code: path:Lnn)`, `(card: URL)`, `(paper: UR
 ## Decisions
 
 - **One file, no code**: the PR adds only `docs/CASCADE3_ENGRAM.md`; nothing else in the tree moves.
+- **Keep A and B apart everywhere**: A = rows added to the hidden state, changes the answer,
+  trained by backprop. B = guesses which experts to fetch early, never changes the answer, filled
+  by counting while serving. The note is about A; B gets one section that names upstream's
+  analogues (expert profiles, promotion counters, `--expert-profile`) and points to the ticket
+  "can the last few token ids predict the experts" for measurement. Any sentence in the draft that
+  lets a table do both gets rewritten before the PR.
 - **Label everything**; label scheme fixed above; "not measured" is the phrase for anything without
-  a number.
+  a number. The Shortcut section is the one place where the `(third-party: …)` label dominates —
+  say there plainly that no official weights or model card exist yet.
 - **DeepSeek section depends on tag availability** — the fallback (upstream GitHub at the tag) is
   planned, not improvised; if neither is reachable, the doc says so and Part 1.2 is written from
   the Hy4 Engram code (which is present locally) with the gap named. This is a scope fallback, not
