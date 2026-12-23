@@ -114,7 +114,19 @@ nothing. Release-all is smaller, faster, and lands the same end state the growth
 produces. The LRU's coldest-first ordering still shows up in the log: the release line reports
 how many slots the deficit *needed* vs how many were released.
 
-### 2. The planning arithmetic in the CPU-testable plan header
+### 2. Consume the sticky CUDA last-error on the failure path (found in the reproduction)
+
+The reproduction added a requirement the design did not have: after the failed
+cudaMalloc, `cudaErrorMemoryAllocation` stays as the CUDA **last error** until something
+reads it — the very next request's first `cudaGetLastError`-style check returns the stale
+error and fails instantly (run B: the 3 s retry errored in under 1 s with no new gate line
+and no PP lines — it never re-attempted the growth). Without consuming it, the
+"slot reusable / next request works" contract breaks exactly as the field saw. The fix:
+on every failure exit of `ensure_kv_capacity_`'s growth attempt (both the first alloc and
+the post-release retry), call `cudaGetLastError()` once to consume the stale error before
+returning the real rc.
+
+### 3. The planning arithmetic in the CPU-testable plan header
 
 New pure helpers in `plan/c3_memory_plan.hpp` (std-only, no GPU), used by the .cu fallback and
 the startup print, pinned by `plan/c3_memory_plan_test.cpp`:
@@ -137,7 +149,7 @@ Tests pin: the 16 GB field scenario (free 14,900 MiB after trunk, BF16, 1 slot �
 16K→32K, the 32K→64K numbers, largest holdable = 131,072), a constrained scenario where
 `fits_after_release` is false, and the quantized-dtype rates.
 
-### 3. The clear error line (step 3)
+### 4. The clear error line (step 3)
 
 The engine gains a `growth_note_` string (set on the growth's failure/release paths) exposed
 through a new bridge getter `c3_gpu_bridge_last_note()`; `prefill_chunk_` composes
@@ -154,7 +166,7 @@ Same treatment for `restore_slot_kv_prefix`'s growth failure (the note is engine
 flows out of both callers). The slot stays reusable (no state change on the failure path);
 the next request resets the slot and works — verified in the constrained repro.
 
-### 4. The startup print (step 4)
+### 5. The startup print (step 4)
 
 In the cuda serve startup, right after `compute_resident_slots` (which already holds the
 measured `free_b`), compute `largest_holdable_tokens(...)` with the same accounting constants
