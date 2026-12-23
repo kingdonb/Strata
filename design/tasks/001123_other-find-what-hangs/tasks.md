@@ -7,7 +7,8 @@
 
 ## Serve sweep (292 files, alphabetical, reviewer's batch rule)
 
-- [ ] Sweep in sequential foreground batches from `terminal/`: per batch, a `for` loop over `remaining.txt`, one pytest at a time `timeout 300 ../.venv/bin/python -m pytest -q -p no:cacheprovider -x serve/<file>`, TSV row appended after each, batch breaks before the next file once ~150 s elapsed (batch ≲4 min). Never background, never xdist. Repeat until `remaining.txt` is empty.
+- [~] Sweep in sequential foreground batches from `terminal/`: per batch, a `for` loop over `remaining.txt`, one pytest at a time `timeout 300 ../.venv/bin/python -m pytest -q -p no:cacheprovider -x serve/<file>`, TSV row appended after each, batch breaks before the next file once ~150 s elapsed (batch ≲4 min). Never background, never xdist. Repeat until `remaining.txt` is empty.
+  - Progress: 193/292 done (batches 1–4, ~11 min sweep wall). 189 pass, 4 fail-fast (test_dsv41_1214.py, test_expert_heat.py, test_monitor.py +1 pending recheck), 0 hangs so far.
 - [ ] After each ~3 batches (and at sweep end): push helix-specs progress; resume rule after any interruption = files already in the TSV are skipped.
 
 ## Named report (reviewer note 3)
