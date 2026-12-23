@@ -4205,6 +4205,22 @@ private:
         }
         resident = count;
         pool_bytes_ = static_cast<uint64_t>(count) * expert_bytes_;
+        // The largest prompt this plan can hold on this card (the steady-state bound: the
+        // pool gives way first, so the growth transient is strictly looser).  Printed when
+        // it is below --ctx: the field's failure mode, visible before the first long prompt.
+        if (elastic_kv_) {
+            const long long holdable = c3plan::largest_holdable_tokens(
+                free_b, state_bytes_, kGpuScratchBytes, kGpuVramReserveBytes,
+                c3_kv_bytes_per_token(kv_dtype_), n_slots_, kv_cap_);
+            if (holdable < static_cast<long long>(kv_cap_)) {
+                char buf[192];
+                std::snprintf(buf, sizeof buf,
+                              "gpu: this plan holds prompts to %lld tokens (--ctx %d; past it the "
+                              "KV ladder's next rung cannot fit and requests fail)",
+                              holdable, kv_cap_);
+                log_line(buf);
+            }
+        }
         return true;
     }
 
@@ -4642,6 +4658,8 @@ private:
             if (pool_slots() == 0)
                 err += " (the VRAM expert pool is empty: --vram-experts-mb 0 leaves no slot for a "
                        "routed expert)";
+            const char* note = gpu::bridge::c3_gpu_bridge_last_note(eng_);
+            if (note[0] != '\0') err += std::string(" (") + note + ")";
             return false;
         }
         return true;
@@ -4676,6 +4694,8 @@ private:
             if (pool_slots() == 0)
                 err += " (the VRAM expert pool is empty: --vram-experts-mb 0 leaves no slot for a "
                        "routed expert)";
+            const char* note = gpu::bridge::c3_gpu_bridge_last_note(eng_);
+            if (note[0] != '\0') err += std::string(" (") + note + ")";
             return false;
         }
         return true;

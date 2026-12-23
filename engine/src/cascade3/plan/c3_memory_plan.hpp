@@ -127,6 +127,67 @@ inline long long kv_next_tier(long long tier, long long ceiling) {
     return doubled;
 }
 
+// ---- the elastic growth's planning arithmetic (CPU-only) --------------------
+//
+// The engine's release fallback TRIGGERS ON THE FAILED ALLOCATION ITSELF, never on these
+// numbers: the new-tier cudaMalloc fails, the pool releases, the alloc is retried once.
+// These helpers compute what the release log line, the OOM error note and the startup
+// bound report - which is also what the CPU ctest pins (including the field run's
+// measured 768 MiB ask).
+
+// One tier's KV bytes at the active dtype's per-token rate: the whole allocation the growth
+// step asks for (slots x tier x rate), what the field run measured at 768 MiB
+// (2 slots x 65,536 tokens x 6,144 B/token).
+inline uint64_t kv_tier_bytes(uint64_t kv_bytes_per_token, int n_slots, long long tier) {
+    return kv_bytes_per_token * (uint64_t)n_slots * (uint64_t)tier;
+}
+
+struct C3KvGrowthPlan {
+    uint64_t new_kv_bytes = 0;       // the step's ask (the new tier's buffers)
+    uint64_t deficit_bytes = 0;      // the ask over the free bytes at the attempt (0 = fits as-is)
+    int slots_to_release = 0;        // experts whose bytes cover the deficit (ceil, clamped to resident)
+    bool fits_after_release = false; // free + the whole resident pool covers the ask (reporting only)
+};
+
+inline C3KvGrowthPlan plan_kv_growth(uint64_t new_kv_bytes, uint64_t free_bytes,
+                                     uint64_t expert_bytes, int resident_slots) {
+    C3KvGrowthPlan p;
+    p.new_kv_bytes = new_kv_bytes;
+    const int resident = resident_slots > 0 ? resident_slots : 0;
+    if (new_kv_bytes > free_bytes) {
+        p.deficit_bytes = new_kv_bytes - free_bytes;
+        const uint64_t need = expert_bytes > 0
+            ? (p.deficit_bytes + expert_bytes - 1) / expert_bytes
+            : (uint64_t)resident + 1;  // no expert size known: nothing covers the deficit
+        p.slots_to_release = need > (uint64_t)resident ? resident : (int)need;
+    }
+    p.fits_after_release = new_kv_bytes <= free_bytes + (uint64_t)resident * expert_bytes;
+    return p;
+}
+
+// The largest prompt the plan can hold on this card: the largest ladder tier whose steady
+// state fits the measured budget - KV at the tier + states + scratch + reserve <= free_bytes,
+// where free_bytes is the post-trunk free the pool sizing measured (the pool gives way
+// first, so the growth transient is strictly looser and one bound suffices).  At least the
+// initial tier: startup allocated it.
+inline long long largest_holdable_tokens(uint64_t free_bytes, uint64_t states_bytes,
+                                         uint64_t scratch_bytes, uint64_t reserve_bytes,
+                                         uint64_t kv_bytes_per_token, int n_slots,
+                                         long long ceiling) {
+    long long tier = kv_initial_tier(true, ceiling);
+    if (kv_bytes_per_token == 0 || n_slots <= 0) return tier;
+    const uint64_t fixed_other = states_bytes + scratch_bytes + reserve_bytes;
+    const uint64_t budget = free_bytes > fixed_other ? free_bytes - fixed_other : 0;
+    long long holdable = tier;
+    while (kv_tier_bytes(kv_bytes_per_token, n_slots, tier) <= budget) {
+        holdable = tier;
+        const long long next = kv_next_tier(tier, ceiling);
+        if (next <= tier) break;
+        tier = next;
+    }
+    return holdable;
+}
+
 // ---- the plan ----
 
 struct C3PlanInput {

@@ -286,6 +286,63 @@ static bool test_plan_line() {
     return true;
 }
 
+// The growth's planning arithmetic (001117): the numbers the release log line, the OOM error
+// note and the startup bound report.  The engine's fallback triggers on the failed
+// allocation itself - these never gate anything.  The field run's measured numbers pin the
+// shapes: the 768 MiB ask (2 slots x 65,536 tokens) against 493.75 MiB free with 1,986
+// Q4G32 slots live, the release covers the deficit, and the floor case (release cannot
+// cover) reports fits_after_release false.
+static bool test_kv_growth() {
+    std::printf("c3_memory_plan_test: the KV growth's release arithmetic\n");
+    const uint64_t rate = KV_BYTES_PER_TOKEN;
+    const uint64_t expert = bits_to_bytes(9'977'856LL, 4.5);  // one Q4G32 slot: 5,612,544 B
+    check(expert == 5'612'544ULL, "one Q4G32 expert slot: 9,977,856 params at 4.5 bpw");
+
+    // The tier bytes: the whole new allocation the step asks for.
+    check(kv_tier_bytes(rate, 1, 16384) == 100'663'296ULL, "16K tier at 1 slot: 96 MiB");
+    check(kv_tier_bytes(rate, 1, 32768) == 201'326'592ULL, "32K tier at 1 slot: 192 MiB");
+    check(kv_tier_bytes(rate, 2, 65536) == 805'306'368ULL,
+          "64K tier at 2 slots: 768 MiB - the run-B failing alloc's measured ask");
+
+    // The run-B shape: the ask misses the free bytes by 274.25 MiB; 52 experts cover it.
+    const C3KvGrowthPlan runb = plan_kv_growth(805'306'368ULL, 517'734'400ULL, expert, 1'986);
+    check(runb.deficit_bytes == 287'571'968ULL, "the deficit: 805,306,368 - 517,734,400");
+    check(runb.slots_to_release == 52, "52 experts cover the 274.25 MiB deficit");
+    check(runb.fits_after_release, "the 1,986-slot pool covers the ask after the release");
+
+    // The run-A shape: the ask fits the free bytes as-is - nothing to release.
+    const C3KvGrowthPlan runa = plan_kv_growth(402'653'184ULL, 474'939'392ULL, expert, 2'031);
+    check(runa.deficit_bytes == 0 && runa.slots_to_release == 0,
+          "a 384 MiB ask against 453 MiB free: deficit 0, release 0");
+
+    // A deficit the pool covers, and one it cannot (the clear-error shape).
+    const C3KvGrowthPlan mid = plan_kv_growth(209'715'200ULL, 104'857'600ULL, expert, 100);
+    check(mid.slots_to_release == 19 && mid.fits_after_release,
+          "100 MiB short: 19 experts cover it, the pool covers the ask");
+    const C3KvGrowthPlan floor_case =
+        plan_kv_growth(805'306'368ULL, 104'857'600ULL, expert, 10);
+    check(floor_case.slots_to_release == 10 && !floor_case.fits_after_release,
+          "the floor case: all 10 slots go and the ask still does not fit");
+    const C3KvGrowthPlan empty_pool = plan_kv_growth(805'306'368ULL, 104'857'600ULL, expert, 0);
+    check(empty_pool.slots_to_release == 0 && !empty_pool.fits_after_release,
+          "an empty pool: nothing to release, the ask cannot fit");
+
+    // The startup bound: the field card (free 14,900 MiB after the trunk, 1 slot) holds the
+    // whole 131,072 ceiling; a constrained card reports the honest rung below --ctx.
+    const uint64_t states2 = MAMBA2_STATE_BYTES_PER_SLOT * 2;
+    check(largest_holdable_tokens((uint64_t)14'900 << 20, MAMBA2_STATE_BYTES_PER_SLOT,
+                                  (uint64_t)240 << 20, (uint64_t)512 << 20, rate, 1, 131072) ==
+              131072,
+          "the field card's bound: the whole 131,072 ceiling holds");
+    check(largest_holdable_tokens((uint64_t)1'100 << 20, states2, (uint64_t)240 << 20,
+                                  (uint64_t)512 << 20, rate, 2, 131072) == 16384,
+          "a constrained card: the ladder stops at the 16K rung (--ctx 131072 not held)");
+    check(largest_holdable_tokens((uint64_t)64 << 20, states2, (uint64_t)240 << 20,
+                                  (uint64_t)512 << 20, rate, 2, 131072) == 16384,
+          "even the first rung over the budget: the bound stays the initial tier");
+    return true;
+}
+
 int main() {
     std::printf("c3_memory_plan_test\n");
     test_buckets();
@@ -294,6 +351,7 @@ int main() {
     test_failures();
     test_tiers();
     test_plan_line();
+    test_kv_growth();
     std::printf("c3_memory_plan_test: %s (%d failure(s))\n", g_failures ? "FAIL" : "all checks passed", g_failures);
     return g_failures ? 1 : 0;
 }
