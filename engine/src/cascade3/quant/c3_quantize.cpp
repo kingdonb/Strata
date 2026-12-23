@@ -725,8 +725,9 @@ int main(int argc, char** argv) {
         std::printf("  %s reconstruction (relative RMS, dequantized vs source), worst 10 of %zu:\n",
                     dtype_name(opt.expert_code), g_expert_rms.size());
         for (size_t i = 0; i < g_expert_rms.size() && i < 10; ++i)
-            std::printf("    %.3e  %s (%s B)\n", g_expert_rms[i].rms, g_expert_rms[i].name.c_str(),
-                        gib(g_expert_rms[i].bytes).c_str());
+            std::printf("    %.3e  %s (%llu B)\n", g_expert_rms[i].rms,
+                        g_expert_rms[i].name.c_str(),
+                        static_cast<unsigned long long>(g_expert_rms[i].bytes));
         if (!g_layer_ids.empty()) {
             std::printf("  per MoE block (%zu MoE blocks), up_proj vs down_proj:\n",
                         g_layer_ids.size());
