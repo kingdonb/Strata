@@ -161,6 +161,10 @@ today's existing failure mode, not this option's.
 - The forced fallback demo: `vram_hog 0 13312` → pool 512-plan 138 slots, 1024-plan 107 < 90%
   → the line fires, startup survives, a full GEN completes on the 107-slot pool. The 90% floor
   trips at pool_512 < 310 slots on this card (scratch delta 165.4 MiB ≈ 31 slots).
+- Gotcha: the `helix-specs` push chains must run with `cd /home/retro/work/helix-specs` — run
+  from Strata, the same chain fetches the fork's stray `helix-specs` ref and rebases the feature
+  branch onto it (stopped on conflicts mid-replay). `git rebase --abort` restores the branch
+  cleanly; verify with `git --no-pager log --oneline -2` before continuing.
 - `.scratch/` tooling for the next ticket: `gen_ids.py` (the LCG recipe), `run_speed.sh` (the
   serve driver: nvidia-smi gate, hog, GEN 200), `cmp_rows.cpp/.cmp_rows` (dump compare),
   `cudalibs/` (branch + main binaries + CUDA 13 runtime libs), `results.md` (the raw numbers).
