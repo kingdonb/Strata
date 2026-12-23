@@ -961,6 +961,74 @@ Not ranked, because nothing here sizes it: a look at the full-attention prefill 
 
 Not run: RTX 5060 Ti, Metal.
 
+## Serving prefill in 1,024-token chunks, opt-in (2026-12-23)
+
+The chunk knob from the ranked list above is now a real option: `strata-cascade3 --serve
+--prefill-chunk N` (env `STRATA_C3_PREFILL_CHUNK`), `N` is 512 (the default — with no flag the
+serving path is byte-for-byte what it was) or 1024. The engine sizes its row scratch from the
+ask at init (165.4 MiB of chunk scratch at 512, 330.9 MiB at 1024, plus the step scratch and
+the cuBLAS workspace), and the pool sizing and the `[c3] PLAN` line subtract the same number
+(one source: `plan::c3_serve_scratch_bytes`; static_asserts pin both sums), so the printed slot
+count is the truth. The `[c3] PLAN` line now subtracts the scratch at the default too — 16 GiB
+nominal scenario: experts 2,717 (main) → 2,672 (this build, no flag) → 2,641 (`--prefill-chunk
+1024`). The 1,024-token checkpoint grid is untouched; with chunk 1024 every full chunk ends on
+a grid point anyway.
+
+Fallback: when the plan says 1024 would push the expert pool below 90% of the 512 plan's pool,
+the serve falls back to 512 with one line and never fails startup:
+`gpu: --prefill-chunk 1024 would leave the expert pool at 107 slots (512's plan holds 138);
+serving with 512` — shown live with a 13 GiB `vram_hog` holding VRAM (the serve then completed
+a full GEN on the 107-slot pool). Why 90: the measured cost of the bigger scratch on this card
+class is about 2-3% of the pool (1,860 → 1,829 slots room-limited), so three times the measured
+loss is the guard; a card that would lose a tenth of its pool to a scratch resize is starved
+for the knob.
+
+Machine: the Helix sandbox RTX 4000 SFF Ada 20 GB (`sm_89`, CUDA 13.0.2), pack sha256
+`7078e81d…d6b09`. Commands: the serve as in the section above plus `--prefill-chunk 1024` (or
+not), stdin `GEN 200 <ids>` (the decode is the first 200 tokens after the prefill);
+`vram_hog 0 4096 3600` for the room-limited 16 GB shape. Fresh process per run; `STRATA_CPU_EXPERTS=0
+STRATA_CPU_PREFILL_MAX_TOKENS=0`; every run reported, none picked.
+
+Prefill ms, three fresh runs per cell (median in parens):
+
+| prompt, shape | chunk 512 | chunk 1024 | median Δ |
+| --- | --- | --- | --- |
+| 4,608, stock | 5569 / 5339 / 5374 (5374) | 4610 / 4532 / 4608 (4608) | **+16.6%** |
+| 4,608, room-limited | 6745 / 6572 / 6572 (6572) | 5206 / 5197 / 5169 (5197) | **+26.5%** |
+| 32,768, stock | 71493 / 71993 / 72682 (71993) | 62913 / 63120 / 62829 (62913) | **+14.4%** |
+| 32,768, room-limited | 80267 / 80770 / 81619 (80770) | 68643 / 67868 / 67920 (67920) | **+18.9%** |
+
+Decode tok/s over the same runs (first 200 tokens; 512 then 1024): 39.13/39.10/38.97 vs
+38.06/38.95/38.89 (4,608 stock), 38.37/38.48/38.59 vs 38.62/37.96/38.80 (4,608 room-limited),
+31.25/31.18/31.20 vs 30.63/30.69/30.64 (32,768 stock), 31.67/31.58/31.63 vs 31.15/31.18/31.13
+(32,768 room-limited). Decode is 0.5-1.8% slower at 1024 — the pool is ~31 slots smaller (hit
+rate 93.3 → 92.3% and 84.1 → 85.6% at 4,608, 93.7 → 90.6% and 75.7 → 73.6% at 32,768).
+
+Parity (`--path-parity --pack … --parity-tokens-file ids --parity-dump-dir D`, rows compared
+with a small host tool; max abs / mean abs / top-1 agreement of the per-position next-token
+logits):
+
+- No flag vs `main` at 4,608: all 4,609 rows byte-identical on both paths (rows_prefill and
+  rows_decode) — max abs 0, top-1 agreement 1.0. The default path is exactly main's.
+- Chunk 1024 vs 512, 4,608: max abs 8.107, mean abs 0.0755, top-1 agreement 93.0% (322 of
+  4,609 rows pick a different argmax). Chunk 1024 vs 512, 8,192: 7.574 / 0.0821 / 91.6%.
+  The difference does not accumulate along the prompt (per-half means 0.073 and 0.078) and is
+  the same order as the chunked-vs-sequential path delta the engine already tolerates (the
+  within-run `--path-parity` reports: 6.3-7.8 max abs at 512, 7.6-8.6 at 1024). Greedy
+  generation after the prefill: the first token agrees at 32,768 in both shapes (stock and
+  room-limited), and the 200-token continuations match tok/s to noise.
+- 32,768: the full-rows dump does not fit this sandbox (the dump vectors plus the 15.4 GiB
+  pinned store need ~89 GB of host RAM; the OOM killer stops the run). What ran: the
+  within-run reports at both chunks (above) and the first-token agreement.
+
+Plain answer: on this card, 1,024 chunks prefill faster in every shape measured — bigger gains
+where the pool is tighter (the 16 GB-like shape) — and pay 0.5-1.8% on decode. Whether 1,024
+should become the default waits for the same runs on the RTX 5060 Ti (`chudmax`); the default
+stays 512 in this PR.
+
+Not run: RTX 5060 Ti, Metal, the 32,768 full-rows dump compare (RAM; the within-run pair plus
+the first-token agreement stand in).
+
 ## Status
 
 | Step | State |
