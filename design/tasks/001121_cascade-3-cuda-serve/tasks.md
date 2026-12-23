@@ -93,7 +93,11 @@
       after "Where prefill time goes" — tables (speed all runs, decode, parity, plan-line
       before/after), machine + commands, the fallback demo + why-90, the plain default sentence
       (no default change here), the not-run list (commit `0fc38757c`).
-- [ ] Push the branch, merge `main` (say which commit), propose the PR titled
+- [~] Push the branch, merge `main` (say which commit), propose the PR titled
       `[Engine] Cascade-3 CUDA: serve prefill in 1,024-token chunks (opt-in)`; body uses
       `.github/pull_request_template.md` verbatim with the run/no-run lists (not run: RTX 5060
-      Ti, Metal).
+      Ti, Metal). **Done: merged `origin/main` @ `186f13ee8` (PR #178) as `969aa906d` (docs
+      conflict kept both sections), rebuilt (ctest 18/18, cleanroom 0, Docker sm_89 rc=0),
+      re-verified default parity vs the NEW main byte-identical, re-ran one speed cell
+      post-merge (+18.4% prefill, decode −1.3% — story holds). Branch pushed; PR proposal
+      `prp_01majh245n0q54n9mpqfz8wa8t` awaiting approval.**
