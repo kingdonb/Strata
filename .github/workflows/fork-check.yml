@@ -32,6 +32,33 @@ jobs:
           python-version: '3.12'
       - name: Cleanroom (check_no_ggml)
         run: python tools/check_no_ggml.py --sources
+      # A syntax gate, before anything is installed: a file that a merge left half-joined is named here in seconds.
+      # The v0.2.41 sync merge (80d52c66f) left an unclosed call in terminal/strata_cli/launch/catalog.py, no check
+      # went red, and a person reading the pull request found it. compile() is what py_compile does, without the .pyc.
+      # No path is left out: the only Python under engine/third_party is strata-gguf-py, which asks for Python 3.10 or
+      # newer, as Strata does. To leave a path out, add ":(exclude)the/path" after "*.py".
+      - name: Every tracked Python file compiles
+        run: |
+          python -I -B - <<'PY'
+          import subprocess, sys, time, warnings
+          warnings.simplefilter("ignore")     # a SyntaxWarning is not a file that does not compile
+          start = time.monotonic()
+          listed = subprocess.run(["git", "ls-files", "-z", "--", "*.py"], check=True, capture_output=True).stdout
+          names = [name for name in listed.decode("utf-8", "surrogateescape").split("\0") if name]
+          bad = 0
+          for name in names:
+              try:
+                  with open(name, "rb") as stream:
+                      compile(stream.read(), name, "exec", dont_inherit=True)
+              except Exception as error:      # a SyntaxError, and anything else that keeps the file from compiling
+                  bad += 1
+                  line = getattr(error, "lineno", None) or 1
+                  print(f"::error file={name},line={line}::{name}:{line}: {type(error).__name__}: {getattr(error, 'msg', error)}")
+                  if getattr(error, "text", None):
+                      print("    " + error.text.strip())
+          print(f"{len(names)} tracked Python files, {bad} did not compile (Python {sys.version.split()[0]}, {time.monotonic() - start:.1f} s)")
+          sys.exit(1 if bad or not names else 0)
+          PY
       - name: Python packages for the tests
         run: python -m pip install -r terminal/requirements.txt -r terminal/requirements-dev.txt
       - name: The fork's own tests (Cascade-3 control and serving, the Wolf train, the fork's run configs)
