@@ -791,6 +791,52 @@ residency-invariance goal, weaker than fixing the order itself. Neither is imple
 dot products across warp-lane and AVX2-chunk orders is a design change needing its own ticket,
 measurements and review.
 
+## Host syncs in prefill (2026-12-23)
+
+How much of a prefill's wall time the host spends blocked in the sync call sites of
+`c3_gpu_engine.cu`, measured with a local profiler patch (not committed; default off) that wraps
+each of the 20 sync call sites with `CLOCK_MONOTONIC` under `STRATA_C3_SYNC_PROF=1`. One cold
+greedy prefill of a 4,608-token LCG prompt (the parity-prompt LCG shape, seed `0x5eedc0de`), a
+fresh process per run, `STRATA_CPU_EXPERTS=0 STRATA_CPU_PREFILL_MAX_TOKENS=0`, chunk 512 (9
+chunks). Engine at `main` `78b1b5539`; sandbox RTX 4000 SFF Ada 20 GB (`sm_89`, driver
+580.126.09, CUDA runtime 13.0.2). The command:
+
+    STRATA_CPU_EXPERTS=0 STRATA_CPU_PREFILL_MAX_TOKENS=0 STRATA_C3_SYNC_PROF=1 \
+      strata-cascade3 --serve --pack cascade3-q4g32-bf16trunk.c3q
+    # stdin: GEN 1 seed=77 <the 4,608 ids>; the window runs from READY to the final "PP 4608 4608"
+
+Five runs: prefill 5133, 5144, 5149, 5133, 5142 ms; blocked in syncs 4808, 4837, 4851, 4829,
+4838 ms — a 93.7-94.2% share. The sites that fired:
+
+| site | calls per prefill | ms each | share of blocked |
+| --- | --- | --- | --- |
+| the MoE routing-ids readback (prefill_chunk, one per block per chunk) | 207 | ~23.2 | 99.6% |
+| the greedy tail's argmax readback (prefill_chunk, last chunk only) | 1 | 14-15 | 0.3% |
+| the interior checkpoint's state save (save_slot_states, grid 4096) | 1 | 11.3-11.6 | 0.2% |
+
+`ensure_kv_capacity` never fired (the KV tier is sized at load) and the checkpoints save states
+only, so `save_slot_kv_prefix` did not fire either; the end-of-prompt save (0.35 ms) lands after
+the final PP line. Chunk 1's blocks block 44-66 ms each (the cold-expert streaming drain); later
+chunks settle at ~12-23 ms with a growing share (the attention prefill's KV cost grows with
+position).
+
+**The blocked time is drain, not idle.** `nvidia-smi` sampled at 200 ms during run 5: 24
+consecutive samples at 98-99% SM utilization = the ~4.8 s prefill window, while the request
+streamed 17.5 GiB of cold experts (3,276 misses, 85.1% hit rate, 3.81 MiB/token). The removable
+part — sync/wake overhead and the host's post-copy bucketing gap — is bounded at ~1-2% of
+prefill, under the 3% gate: no engine change.
+
+Upstream `421e3dc85`'s two prefill-sync fixes have no target here: the greedy argmax already
+rides its one sync (copy and sync in one round trip; intermediate chunks skip the tail entirely —
+the serve passes `need_logits` only on the last chunk), and the between-chunk host syncs are the
+two checkpoint saves (11.5 + 0.35 ms). The 207 routing readbacks are required by the host-side
+bucketing. The one idea worth a future ticket, with no number promised: keep the GPU fed across
+each routing sync by enqueuing the id-independent shared-expert chain before the readback.
+
+Not run: RTX 5060 Ti (`chudmax`, the official-benchmark card), Metal build, sm_120 hardware,
+sampled requests. Pack: `kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata`
+`cascade3-q4g32-bf16trunk.c3q`, sha256 `7078e81d…d6b09`.
+
 ## Status
 
 | Step | State |
