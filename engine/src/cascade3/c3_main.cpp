@@ -323,8 +323,8 @@ void usage() {
         "                       (default: on from --ctx 65536)\n"
         "  --prefill-chunk N    the cuda serve's prefill chunk, in prompt tokens: 512 (the\n"
         "                       default) or 1024.  1024 batches the prefill into fewer, larger\n"
-        "                       chunks (measured +9.6% / +12.4% prefill on the sandbox RTX\n"
-        "                       4000, docs/CASCADE3.md) and costs expert-pool slots for the\n"
+        "                       chunks (measured prefill gains on the sandbox RTX 4000 are in\n"
+        "                       docs/CASCADE3.md) and costs expert-pool slots for the\n"
         "                       bigger row scratch; when the plan says the pool would shrink\n"
         "                       past its floor the serve falls back to 512 and says so in one\n"
         "                       line (STRATA_C3_PREFILL_CHUNK sets the same thing; the flag\n"
@@ -4234,10 +4234,11 @@ private:
                 char buf[256];
                 std::snprintf(buf, sizeof buf,
                               "gpu: --prefill-chunk %d would leave the expert pool at %d slots "
-                              "(512's plan holds %d); serving with 512",
-                              prefill_chunk_ask_, count, pool_def);
+                              "(512's plan holds %d); serving with 512 (%d slots)",
+                              prefill_chunk_ask_, count, pool_def, pool_def);
                 log_line(buf);
                 prefill_chunk_serve_ = c3plan::kC3PrefillChunkDefault;
+                count = pool_def;  // serve on the 512 plan's pool: the bigger scratch's VRAM goes back
             }
         }
         if (vram_experts_mb >= 0.0) {
