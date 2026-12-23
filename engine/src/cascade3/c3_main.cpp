@@ -147,7 +147,8 @@
 #include "loader/c3_safetensors.hpp"
 #include "loader/c3_parallel_read.hpp"  // the pack's parallel chunked pread reader
 #include "quant/c3_q4g32.hpp"  // the .c3q container and its Q4G32 math (PackSource below, the dump mode's CPU road)
-#include "quant/c3_q8g32.hpp"  // the v2 trunk format (dtype 3): PackSource's dequant-at-load read
+#include "quant/c3_q8g32.hpp"   // the v2 trunk format (dtype 3): PackSource's dequant-at-load read
+#include "quant/c3_qg64a.hpp"  // the affine expert formats (dtypes 4/5): the same read road
 #include "runtime/c3_forward.hpp"
 #include "mamba2/c3_mamba2_ref.hpp"
 #include "attn/c3_attn_ref.hpp"
@@ -740,10 +741,11 @@ public:
         entries_.reserve(static_cast<size_t>(h.n_tensors));
         for (uint32_t i = 0; i < h.n_tensors; ++i) {
             quant::C3Q4PackEntry e;
-            // The Q8G32-aware parse: this build knows dtype 3.  A v1-only reader keeps the
-            // strict parse and refuses such a pack with the dtype line.
-            if (!quant::c3_q4g32_pack_entry_parse_q8(head_table.data(), head_table.size(), i, e,
-                                                     err)) {
+            // The affine-expert-aware parse: this build knows dtypes 4 (Q3G64A) and 5 (Q2G64A)
+            // as well.  A v1-only or Q8-only reader keeps its own parse and refuses such a pack
+            // with the dtype line.
+            if (!quant::c3_q4g32_pack_entry_parse_expert(head_table.data(), head_table.size(), i,
+                                                         e, err)) {
                 err = "tensor entry " + std::to_string(i) + ": " + err;
                 return false;
             }
@@ -779,6 +781,8 @@ public:
         case quant::kC3Q4DtypeBF16: return "BF16";
         case quant::kC3Q4DtypeQ4G32: return "Q4G32";
         case quant::kC3Q4DtypeQ8G32: return "Q8G32";
+        case quant::kC3Q4DtypeQ3G64A: return "Q3G64A";
+        case quant::kC3Q4DtypeQ2G64A: return "Q2G64A";
         default: return "unknown";
         }
     }
@@ -803,6 +807,12 @@ public:
             err = "'" + name +
                   "' is Q8G32; this build's CUDA trunk upload reads BF16, FP32 and Q4G32 (the "
                   "CUDA Q8G32 loader is the next ticket)";
+            return false;
+        }
+        if (e->dtype == quant::kC3Q4DtypeQ3G64A || e->dtype == quant::kC3Q4DtypeQ2G64A) {
+            err = "'" + name + "' is " + dtype_name(e->dtype) +
+                  "; the CUDA trunk upload reads BF16, FP32 and Q4G32 (no affine kernel in this "
+                  "build)";
             return false;
         }
         const int cols = static_cast<int>(e->cols);
@@ -849,6 +859,23 @@ public:
                 e->data_bytes != static_cast<uint64_t>(e->rows) * row_b ||
                 numel != static_cast<uint64_t>(e->rows) * static_cast<uint64_t>(e->cols)) {
                 err = "'" + name + "': a Q8G32 tensor needs rows x row_bytes(" +
+                      std::to_string(cols) + ") bytes, has " + std::to_string(e->data_bytes);
+                return false;
+            }
+            out_bytes = numel * 4u;
+            return true;
+        }
+        if (e->dtype == quant::kC3Q4DtypeQ3G64A || e->dtype == quant::kC3Q4DtypeQ2G64A) {
+            // The affine expert formats, as the Q8G32 road above: rows of row_bytes(cols) bytes,
+            // dequantized one row at a time into the FP32 the CPU reference consumes.
+            const int cols = static_cast<int>(e->cols);
+            const size_t row_b = e->dtype == quant::kC3Q4DtypeQ3G64A
+                                     ? quant::c3_q3g64a_row_bytes(cols)
+                                     : quant::c3_q2g64a_row_bytes(cols);
+            if (e->rows == 0 || row_b == 0 ||
+                e->data_bytes != static_cast<uint64_t>(e->rows) * row_b ||
+                numel != static_cast<uint64_t>(e->rows) * static_cast<uint64_t>(e->cols)) {
+                err = "'" + name + "': an affine tensor needs rows x row_bytes(" +
                       std::to_string(cols) + ") bytes, has " + std::to_string(e->data_bytes);
                 return false;
             }
@@ -904,6 +931,12 @@ public:
             err = "'" + name +
                   "' is Q8G32; the BF16 trunk upload does not read it (the CUDA Q8G32 loader "
                   "is the next ticket)";
+            return false;
+        }
+        if (e.dtype == quant::kC3Q4DtypeQ3G64A || e.dtype == quant::kC3Q4DtypeQ2G64A) {
+            // Unreachable through the plan (bf16_plan refuses the affine formats); kept loud.
+            err = "'" + name + "' is " + dtype_name(e.dtype) +
+                  "; the BF16 trunk upload does not read it";
             return false;
         }
         // Q4G32: the rows sit back to back, c3_q4g32_row_bytes(cols) each; dequantize one
@@ -973,6 +1006,29 @@ public:
                 quant::c3_q8g32_dequant_row(
                     raw.data() + static_cast<size_t>(r) * row_b, cols,
                     out.data() + static_cast<size_t>(r) * static_cast<size_t>(cols));
+            trunk_dequant_ = true;
+            return true;
+        }
+        if (e.dtype == quant::kC3Q4DtypeQ3G64A || e.dtype == quant::kC3Q4DtypeQ2G64A) {
+            // The affine expert formats, as the Q4G32 road below: rows of row_bytes(cols) bytes,
+            // dequantized one row at a time into the FP32 the CPU reference consumes (dequantize
+            // at load; no new CPU kernel anywhere).
+            const int cols = static_cast<int>(e.cols);
+            const size_t row_b = e.dtype == quant::kC3Q4DtypeQ3G64A
+                                     ? quant::c3_q3g64a_row_bytes(cols)
+                                     : quant::c3_q2g64a_row_bytes(cols);
+            std::vector<uint8_t> raw;
+            if (!bytes(name, raw, err)) return false;
+            out.resize(static_cast<size_t>(numel));
+            for (uint32_t r = 0; r < e.rows; ++r) {
+                float* dst = out.data() + static_cast<size_t>(r) * static_cast<size_t>(cols);
+                if (e.dtype == quant::kC3Q4DtypeQ3G64A)
+                    quant::c3_q3g64a_dequant_row(raw.data() + static_cast<size_t>(r) * row_b, cols,
+                                                 dst);
+                else
+                    quant::c3_q2g64a_dequant_row(raw.data() + static_cast<size_t>(r) * row_b, cols,
+                                                 dst);
+            }
             trunk_dequant_ = true;
             return true;
         }
@@ -3666,7 +3722,8 @@ private:
                 }
                 if (up->dtype != quant::kC3Q4DtypeQ4G32) {
                     err = "'" + up_name + "' is " + PackSource::dtype_name(up->dtype) +
-                          "; the routed experts are Q4G32 in a .c3q pack";
+                          "; the routed experts are Q4G32 in a .c3q pack (no affine kernel in "
+                          "this build)";
                     return false;
                 }
                 if (up->rows != ii || up->cols != dd) {
@@ -3688,7 +3745,8 @@ private:
                 }
                 if (down->dtype != quant::kC3Q4DtypeQ4G32) {
                     err = "'" + down_name + "' is " + PackSource::dtype_name(down->dtype) +
-                          "; the routed experts are Q4G32 in a .c3q pack";
+                          "; the routed experts are Q4G32 in a .c3q pack (no affine kernel in "
+                          "this build)";
                     return false;
                 }
                 if (down->rows != dd || down->cols != ii) {

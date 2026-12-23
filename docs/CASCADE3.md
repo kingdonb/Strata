@@ -1029,6 +1029,121 @@ stays 512 in this PR.
 Not run: RTX 5060 Ti, Metal, the 32,768 full-rows dump compare (RAM; the within-run pair plus
 the first-token agreement stand in).
 
+## Smaller routed experts: the quality cost (2026-12-23)
+
+The routed experts are 15.39 GiB of the 19.51 GiB v1 pack (2,944 experts x 5,612,544 B at Q4G32's
+4.5 bpw). This section measures what two smaller **affine** expert formats cost in output quality.
+Part 2 (the Lloyd-Max table format and the mixed-by-role packs) is its own ticket and will use the
+per-block table below. No GPU kernels were written, and no speed or VRAM-fit number exists for a
+smaller-expert pack: this work measured bytes and output quality only.
+
+The two formats (container dtype 4 and 5): groups of 64 weights, unsigned 3-bit (Q3G64A) or 2-bit
+(Q2G64A) codes, affine `w = min + q * scale` with the group's FP16 min and scale — 28 bytes per
+group (3.5 bpw) and 20 bytes (2.5 bpw). The quantizer computes `q` against the stored FP16 pair
+(dequant-exact), a deliberate departure from Q4G32/Q8G32's q-from-float-scale. Rows are fixed
+strides a GPU kernel could read in place; each expert's two matrices stay back to back.
+
+Build commands (the trunk stays BF16 in every pack, so the comparison isolates the experts):
+
+```
+c3_quantize <model-dir> --keep-bf16-trunk --expert-dtype q3g64a --out cascade3-q3g64a.c3q
+c3_quantize <model-dir> --keep-bf16-trunk --expert-dtype q2g64a --out cascade3-q2g64a.c3q
+```
+
+Pack bytes, measured (the v1 pack's numbers beside them):
+
+| pack | pack bytes | routed-expert bytes | expert bpw | pack GiB |
+| --- | --- | --- | --- | --- |
+| v1 (Q4G32 experts) | 20,948,321,024 | 16,523,329,536 | 4.5 | 19.51 |
+| Q3G64A experts | 17,276,470,016 | 12,851,478,528 | 3.5 | 16.09 |
+| Q2G64A experts | 13,604,619,008 | 9,179,627,520 | 2.5 | 12.67 |
+
+All three exactly match the byte arithmetic (a Q3G64A expert slot is 2 x 2,182,656 B, a Q2G64A one
+2 x 1,559,040 B).
+
+Reconstruction, per MoE block — relative RMS (dequantized vs source, the block's 128 matrices
+pooled per role), the `c3_quantize` summary over the three expert formats:
+
+| block | Q4G32 up | Q4G32 down | Q3G64A up | Q3G64A down | Q2G64A up | Q2G64A down |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | 1.0046e-01 | 9.7506e-02 | 2.0272e-01 | 1.9343e-01 | 4.8301e-01 | 4.5347e-01 |
+| 1 | 9.8117e-02 | 9.7149e-02 | 1.9423e-01 | 1.9543e-01 | 4.5499e-01 | 4.6125e-01 |
+| 2 | 9.7765e-02 | 9.7734e-02 | 1.9352e-01 | 1.9459e-01 | 4.5309e-01 | 4.5708e-01 |
+| 3 | 9.7750e-02 | 9.7653e-02 | 1.9352e-01 | 1.9334e-01 | 4.5315e-01 | 4.5323e-01 |
+| 4 | 9.7745e-02 | 9.7774e-02 | 1.9353e-01 | 1.9306e-01 | 4.5313e-01 | 4.5233e-01 |
+| 5 | 9.7992e-02 | 9.7957e-02 | 1.9393e-01 | 1.9343e-01 | 4.5404e-01 | 4.5300e-01 |
+| 6 | 9.7861e-02 | 9.8038e-02 | 1.9365e-01 | 1.9349e-01 | 4.5338e-01 | 4.5307e-01 |
+| 7 | 9.8211e-02 | 9.8058e-02 | 1.9429e-01 | 1.9374e-01 | 4.5488e-01 | 4.5365e-01 |
+| 8 | 9.8229e-02 | 9.7948e-02 | 1.9433e-01 | 1.9357e-01 | 4.5496e-01 | 4.5319e-01 |
+| 9 | 9.8844e-02 | 9.8233e-02 | 1.9538e-01 | 1.9419e-01 | 4.5743e-01 | 4.5463e-01 |
+| 10 | 9.8082e-02 | 9.7943e-02 | 1.9405e-01 | 1.9356e-01 | 4.5431e-01 | 4.5318e-01 |
+| 11 | 9.8312e-02 | 9.7883e-02 | 1.9444e-01 | 1.9358e-01 | 4.5522e-01 | 4.5322e-01 |
+| 12 | 9.8687e-02 | 9.8075e-02 | 1.9511e-01 | 1.9393e-01 | 4.5675e-01 | 4.5402e-01 |
+| 13 | 9.8205e-02 | 9.7925e-02 | 1.9426e-01 | 1.9367e-01 | 4.5476e-01 | 4.5340e-01 |
+| 14 | 9.8052e-02 | 9.7752e-02 | 1.9398e-01 | 1.9341e-01 | 4.5410e-01 | 4.5281e-01 |
+| 15 | 9.7841e-02 | 9.7645e-02 | 1.9362e-01 | 1.9323e-01 | 4.5327e-01 | 4.5241e-01 |
+| 16 | 9.7610e-02 | 9.7548e-02 | 1.9320e-01 | 1.9304e-01 | 4.5231e-01 | 4.5195e-01 |
+| 17 | 9.7584e-02 | 9.7522e-02 | 1.9316e-01 | 1.9300e-01 | 4.5220e-01 | 4.5185e-01 |
+| 18 | 9.7551e-02 | 9.7419e-02 | 1.9309e-01 | 1.9284e-01 | 4.5203e-01 | 4.5148e-01 |
+| 19 | 9.7505e-02 | 9.7365e-02 | 1.9301e-01 | 1.9275e-01 | 4.5185e-01 | 4.5127e-01 |
+| 20 | 9.7597e-02 | 9.7425e-02 | 1.9316e-01 | 1.9285e-01 | 4.5219e-01 | 4.5153e-01 |
+| 21 | 9.7519e-02 | 9.7535e-02 | 1.9303e-01 | 1.9306e-01 | 4.5189e-01 | 4.5204e-01 |
+| 22 | 9.7490e-02 | 9.8127e-02 | 1.9298e-01 | 1.9409e-01 | 4.5178e-01 | 4.5455e-01 |
+
+The two roles sit at nearly the same error in every format (the worst-10 tensors: Q4G32 all
+up_proj at 1.02-1.04e-1, Q3G64A's worst 2.271e-1 and Q2G64A's worst 5.665e-1, both block 3
+down_proj), so the mixed-by-role choice in part 2 will rest on the logits-level numbers below more
+than on a per-role reconstruction gap.
+
+Quality, on the fixed prompt set (`tools/cascade3_prompts/`, the prose-01, prose-02, code-01 and
+json-01 `-short` files, 4 x 64 = 256 teacher-forced positions per pair, CPU backend, every
+candidate measured against the Q4G32-experts v1 pack with `tools/cascade3_pack_compare.py`):
+
+| prompt file | mean KL | p99 KL | max KL | top-1 agreement |
+| --- | --- | --- | --- | --- |
+| prose-01 | 0.2986 (q3) / 1.1582 (q2) | 1.2758 / 4.8126 | 1.3380 / 4.9832 | 76.6% (q3) / 53.1% (q2) |
+| prose-02 | 0.1816 (q3) / 0.5943 (q2) | 1.4755 / 3.3010 | 2.6650 / 4.2190 | 71.9% (q3) / 56.2% (q2) |
+| code-01 | 0.1287 (q3) / 0.5057 (q2) | 0.6947 / 3.4660 | 0.7722 / 5.1536 | 82.8% (q3) / 57.8% (q2) |
+| json-01 | 0.1897 (q3) / 0.7456 (q2) | 1.6832 / 4.6837 | 1.7365 / 4.8202 | 81.2% (q3) / 56.2% (q2) |
+
+Every row is Q4G32-experts v1 -> the affine pack on the same teacher-forced ids. For scale: the
+**Q8G32 trunk** change (a trunk-only quant, the same harness and prompt set, 384 positions,
+`docs/CASCADE3.md`, "The Q8G32 trunk pack") measured mean KL 0.0186 and **96.6%** top-1 agreement
+(371 of 384). Against that scale, even the best affine row (code-01, Q3G64A, 82.8%) disagrees on
+3-5x more positions, and Q2G64A disagrees on more positions than it agrees on.
+
+The France check: "The capital of France is" teacher-forced, the next-token argmax is id 6993 =
+" Paris" on all three packs (v1's from the Q8G32 section's measurement above; the Q3G64A and
+Q2G64A packs' measured here, top-2 1261 and 2880). One strong-prior token is not sensitive
+evidence against a large KL — the table above is the evidence.
+
+Machine and commands: the sandbox (i5-13500, 62 GB RAM, CPU backend only), 2026-12-23. Packs built
+from `nvidia/Nemotron-Labs-Cascade-3-30B-A3B` BF16 shards; the v1 pack is the shipped
+`cascade3-q4g32-bf16trunk.c3q` (SHA-256 `7078e81d36ad1aa97a2ae45118bafc42b06de1417c5dbf21fd0acae4960d6b09`).
+Per position row:
+
+```
+strata-cascade3 --logits-dump <out>.c3logits --pack <pack> \
+    --parity-tokens-file tools/cascade3_prompts/<name>-short.ids --backend cpu --expert-cache-mb 16384
+python3 tools/cascade3_pack_compare.py <v1-dump> <cand-dump> --json
+```
+
+The dumps ran one at a time (three concurrent dump processes OOM-killed a first attempt at the
+62 GB host RAM); 523-714 s per 64-position dump (0.09-0.12 tok/s). The compare is streaming and
+deterministic; the same two dumps byte-compare identical.
+
+Not run: the code-02 and json-02 dumps for all three packs (six more) and the v1 France dump.
+The first four prompts' answer was already clear when the plan was cut down (the prose, code and
+JSON pairs agree with each other within the same 72-83% / 53-58% bands), so the remaining two
+prompt pairs were dropped as unlikely to change the verdict; the v1 France answer comes from the
+Q8G32 section's measurement above.
+
+On these numbers the two affine formats do not earn GPU kernels: even the 3.5-bpw format moves
+17-28% of top-1 picks and the 2.5-bpw one 42-47%, against 3.4% for the Q8G32 trunk change. What
+would have to change before trying again is the code assignment, not the machinery: a format whose
+codes fit these weight distributions better (the Lloyd-Max table format, part 2's experiment) and
+- if that lands close - a mixed-by-role split judged on part 2's own numbers. No promise.
+
 ## Status
 
 | Step | State |
