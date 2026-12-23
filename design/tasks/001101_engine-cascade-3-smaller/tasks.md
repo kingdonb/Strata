@@ -4,7 +4,11 @@
 
 - [x] Create a feature branch from current `main`; note the commit it starts from
       (branch `feature/001101-cascade-3-smaller-routed` at main `9b6932ba2`); BF16-shard + v1-pack
-      download started detached first (`.scratch/download_model.sh` -> `.scratch/download.log`)
+      download started detached first (`.scratch/download_model.sh` -> `.scratch/download.log`).
+      **Slice 1 merged as PR #175 (main `ee831d34d`, which also carries PR #173's c3_main.cpp
+      path-parity dump work); slice-2 commits rebased onto that main (`05117898a` + `08fa1dfa7`),
+      re-verified (full 18/18, quant 5/5, cleanroom 0, CUDA sm_89 + sm_120 both clean), and pushed
+      to the branch as a fast-forward for the reviewer's second PR**
 - [x] `quant/c3_q4g32.hpp`: dtype codes `kC3Q4DtypeQ3G64A = 4` / `kC3Q4DtypeQ2G64A = 5`, the two
       footprint cases in `c3_q4g32_entry_data_bytes`, container constants `kC3Q4Q3GroupBytes = 28` /
       `kC3Q4Q2GroupBytes = 20`, `c3_q4g32_pack_entry_append` accepts 4/5, the new
