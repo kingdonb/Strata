@@ -233,8 +233,8 @@ class TestCascade3LaunchWiring(unittest.TestCase):
 
     def test_check_context_cascade3_wording(self):
         notices = S.check_context(S.LaunchSettings(family="cascade-3", context=524288))
-        self.assertTrue(any("trained context" in n.line() for n in notices))
-        self.assertFalse(any("rope" in n.line() for n in notices))       # NoPE + the Mamba-2 recurrence: no rope scaling involved
+        self.assertTrue(any("more than the model was trained on" in n.line() for n in notices))   # upstream's generic wording (the fork's "trained context" wording is gone; the declared number is Cascade-3's own)
+        self.assertFalse(any("rope" in n.line() for n in notices))       # NoPE + the Mamba-2 recurrence: no rope scaling involved (the tail only comes when the family declares no maximum)
         self.assertEqual(S.check_context(S.LaunchSettings(family="cascade-3", context=131072)), [])
 
     def test_install_cascade3_writes_dtype_and_env(self):
