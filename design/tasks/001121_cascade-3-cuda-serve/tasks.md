@@ -2,15 +2,20 @@
 
 ## Setup
 
-- [ ] Read `docs/FORK.md` ("Carrying a fix across engines") and the 001118 artifacts: PR #182's
+- [x] Read `docs/FORK.md` ("Carrying a fix across engines") and the 001118 artifacts: PR #182's
       docs branch (`831c10e08`) and `helix-specs/design/tasks/001118_benchmark-cascade-3-cuda/`.
-- [ ] Create the feature branch from a fresh `main`; push it empty so early steps land.
+      PR #182 has merged (`main` = `d99c81fa8`); branch created from it.
+- [x] Grep for plan-line parsers (reviewer note 1): nothing in `terminal/`, `tools/`,
+      `strata_cli/`, `strata_control/`, `app/` parses the `[c3] PLAN` or "largest prompt"
+      lines — only `cascade3_host_snap_parity.py` parses the unrelated `host_snap hit` line.
+      Default plan line may start subtracting scratch; before/after numbers go in the PR body.
+- [~] Create the feature branch from a fresh `main`; push it empty so early steps land.
 - [ ] Recreate the scratch tooling under `.scratch/` (LCG id generator for 4,608 and 32,768
       ids, the serve driver, `vram_hog`); record every command in a `.scratch/` log as it runs.
 
 ## Engine (`gpu/c3_gpu_engine.{hpp,cu}`)
 
-- [ ] Raise `kC3GpuPrefillMaxTokens` 512 → 1024 with a comment naming it the largest allowed
+- [~] Raise `kC3GpuPrefillMaxTokens` 512 → 1024 with a comment naming it the largest allowed
       ask (the parse validates 512/1024; this clamp is the engine's guard).
 - [ ] Retire `kC3GpuPrefillScratchBudget` (192 MiB) and its cap logic; add
       `kC3GpuServeFixedScratchBytes` (78,198,784 B) and `c3_gpu_serve_scratch_bytes(int chunk)`
