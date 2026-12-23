@@ -439,15 +439,14 @@ Context::Context() : impl_(new Impl) {
         std::exit(2);
     }
     impl_->q = [impl_->dev newCommandQueue];
+    if (const char* e = std::getenv("STRATA_Q36M_DISPATCH_LOG"))      // kingdonb fork: the Qwen3.6 dispatch tally, on every runtime
+        impl_->tally_on = *e && std::atoi(e) != 0;
 #if defined(STRATA_DS4_RUNTIME)
     if (ds4_gpu_residency_set && !std::getenv("DS4_NO_RESIDENCY")) {
         id<MTLResidencySet> rs = (__bridge id<MTLResidencySet>)ds4_gpu_residency_set();
         if (rs) [impl_->q addResidencySet:rs];
     }
 #else
-    if (const char* e = std::getenv("STRATA_Q36M_DISPATCH_LOG"))
-        impl_->tally_on = *e && std::atoi(e) != 0;
-#endif
     impl_->touch();
     impl_->start_keepalive();
 #endif
