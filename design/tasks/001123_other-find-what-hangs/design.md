@@ -1,0 +1,52 @@
+# Design: Measure Serve Test Suite Hangs on Main After the v0.2.41 Sync
+
+## Approach
+
+No product code is redesigned. The work is a scripted measurement pass over `terminal/serve/` (292 files), a classification pass over whatever hangs, and — only if a hang is fork-caused — a minimal fix. The deliverable is one PR: the table, the causes, a docs/FORK.md section, and (if needed) the fix with its regression test.
+
+## Key Decisions
+
+### D1 — Invocation, pinned
+- Cwd `terminal/` (as `tools/check` does), paths `serve/<file>`. Verified: passing bare `test_<name>.py` from `terminal/` collects **nothing**; `serve/test_parser_stub.py` collects 2 tests + 66 subtests. Root-cause: files import `from serve.frontend import ...` and expect `terminal/` as the import root.
+- Interpreter: `/home/retro/work/Strata/.venv/bin/python` (3.13.7, pytest 9.1.1 — `faulthandler_timeout` is core, no plugin needed).
+- Per-file: `timeout 300 ../.venv/bin/python -m pytest -q -p no:cacheprovider -x serve/<file>` (from `terminal/`), matching the ticket. `-x` stops a file at its first failure; failures end fast, timeouts cost exactly 300 s.
+- Environment: plain shell is enough (calibration passed without it); set `PYTHONDONTWRITEBYTECODE=1 PYTHONUTF8=1` to match the Fork check's env. Never set `STRATA_TEST_ALLOW_NETWORK`.
+- No xdist, no `-n`, no background, no `&`. GPU untouched: `terminal/conftest.py` stubs `nvidia-smi`, so serve tests behave as on a runner regardless of the sandbox card.
+
+### D2 — Progress file and batching
+- `.scratch/serve_hang/progress.tsv`, columns `file\tseconds\texit\tlast_line`; one `printf >> ` append per run. Created before the first run; nothing else lives there except faulthandler dumps (`<file>.stack.txt`).
+- Terminal tool `timeout_ms` set above the command timeout (330000 / 430000) so the tool never kills a run before `timeout` does.
+- Default: one pytest per terminal call (strict reading of "ONE command at a time"). Permitted when a stretch of files is fast: a sequential `for` loop that runs pytest one at a time, appends the TSV row after each, and stops after ~4–5 min wall — same foreground semantics, fewer calls. Loops never parallelize.
+- Turn budget (~25 calls): ~10–20 fast files per turn strictly, far fewer if hangs appear. End every turn with one line naming the next step.
+
+### D3 — Timeout handling (exit 124)
+Rerun the file with `timeout 400 ../.venv/bin/python -X faulthandler -m pytest -q -p no:cacheprovider -x -o faulthandler_timeout=120 serve/<file>`, stdout/stderr to `.scratch/serve_hang/<file>.stack.txt`. `faulthandler_timeout=120` dumps every test stuck >120 s (pytest core feature) but does not kill it; `timeout 400` ends the process. Extract: the test name + the innermost non-stdlib frame (accept/read, join, wait, lock). Distinguish a file that is merely slow (e.g. `test_server.py` at 150.66 s would dump but finish) from one truly stuck (dump at 120 s, still running at 400 s).
+
+### D4 — Classification, with evidence rules
+- **(a) sandbox lacks something** — the stack waits on a resource this sandbox does not have (a Windows-only API as in `test_winjob*.py`, a browser/Node tool, a locale, a port policy, a GPU the test expects). Evidence: quote the stack line and name the missing thing. Note: a missing resource usually fails fast in this suite because the conftest network guard raises immediately; a true (a) hang means the code retried instead of giving up.
+- **(b) upstream hangs too** — `git fetch origin --tags` first (mirror may lack tags; if so use second parents: v0.2.41 = `b931c3063`, v0.2.40 = `715c2c3b1`), then `git worktree add .scratch/upstream-v0241 b931c3063`, and run only the hanging file there from its `terminal/` dir with the main repo's absolute venv python (same command shape, same timeout). Same hang ⇒ upstream's, not ours; record it and move on. Remove the worktree when done.
+- **(c) fork-only** — passes (or is absent) upstream, hangs here. Find the fork change: `git diff b931c3063 6286538a8 -- terminal/serve/<file> terminal/serve/<module-under-test>`, plus `git log --oneline b931c3063..6286538a8 -- <paths>` for the commits. Fix smallest, add a regression test, keep it hermetic (no network, no real GPU). Also spend one short look for the same class of fix in upstream's other engines (`git log --oneline -i --grep=<word> -- engine/src`) and name what was found, per the owner's rule 6a.
+- Order of checking: (c) is only claimed after (b) is disproven in the worktree. (a) is claimed only with the named missing resource.
+
+### D5 — Deliverable PR structure
+- Branch off `main` (`6286538a8`); rebase onto `main` before opening; say which commit.
+- PR title: `[Other] measure the serve suite on main (v0.2.41): per-file table + hang causes` (adjust to findings).
+- Contents: full 292-row table (PR body, collapsed `<details>`; if the body chokes, a committed `docs/` table file — decide when writing the PR, both satisfy "the PR holds the table"), per-hang causes, the fix + test if (c), and the "Not run" list. Every count in the form command + machine + number (e.g. `pytest 292/292 files, 0 hung, 3 h 12 m, Helix sandbox i5-13500, Python 3.13.7`).
+- docs/FORK.md: short section under "CI in the fork" — measured date/commit/Python, the under-60 s fast set (count + compact list, exceptions named), phrased as a candidate list for the Fork check. `fork-check.yml` itself is NOT touched (another engineer owns it now).
+- Validation before push: `python tools/check_no_ggml.py --sources` (cheap, expected 0 problems); if any code changed, also the fork's own pytest files exactly as the Fork check runs them and the Cascade-3 CPU CMake+CTest (insurance; the CI runs them regardless). Full `tools/check` is skipped per guidelines §3 (10–13 min, hang-prone in this sandbox).
+
+## Risks and Notes
+
+- **Sandbox ≠ runner speed.** This box (i5-13500-class, 12 cores) differs from ubuntu-24.04 runners on Python 3.12; the table is a this-sandbox measurement by design, labelled as such. Timing claims name machine + commit; no estimates.
+- **`-x` changes per-file counts** vs the full-suite run (a file stops at first failure). The table records what was run; if a (c) fix changes a file, rerun that one file without `-x` to show its full green count.
+- **Known slow files** (from upstream history): `test_server.py` 150.66 s here; e2e/startup files (`*_serve_e2e.py`, `test_crash_loop_restart.py`, `test_fatal_gpu_restart.py`, `test_faulthandler.py`, `test_keepawake.py`) start fake engines via subprocess — the likeliest hang suspects; run them early rather than strictly alphabetically? No — keep alphabetical order per the ticket so the table is reproducible; just expect them.
+- **Worktree reuse of the venv**: upstream v0.2.41 uses the same `terminal/requirements.txt` shape; if an import differs, record it in "Not run"/caveats rather than building a second venv.
+- If the sandbox stops mid-sweep, the TSV preserves everything; the restart resumes at the first file not in the TSV (`comm -13 <(cut -f1 progress.tsv | sort) <(ls serve/test_*.py | sort)` from `terminal/`).
+
+## Learnings for Future Agents
+
+- `tools/check` steps live in `STEP_FUNCS` (tools/check ~L414, L584); py-serve = `pytest terminal/serve` with cwd `terminal/`, timeout 1800 s, and `--shard I/N` exists for short-job machines — a widening of the Fork check could reuse that mechanism instead of listing files.
+- The suite is hermetic by construction (`terminal/conftest.py`): network guard fails fast (raises `ConnectionRefusedError`/`gaierror`), `nvidia-smi` stubbed off, config/state in a temp home, `PSModulePath` scrubbed on Windows. A hang therefore cannot be "waiting for the network" — the guard raises. It can only be loopback sockets, threads, subprocesses or locks.
+- Serve tests are unittest-style with heavy `subTest` use; a "0.26 s" file can hold 66 subtests. Judge time by running, not by line count — but `test_server.py` at 9,318 lines / 546 tests / 150.66 s here is the tail.
+- The Helix git mirror carries no upstream tags; reach upstream states through merge second parents (`80d52c66f^2` = v0.2.41 = `b931c3063`, `b107b4cdd^2` = v0.2.40 = `715c2c3b1`).
+- pytest from the venv must be invoked with `serve/...` paths from `terminal/`; bare filenames collect nothing (import-root mismatch).
