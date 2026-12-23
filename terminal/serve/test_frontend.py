@@ -739,3 +739,17 @@ class InvisibleToolNameNormalization(unittest.TestCase):
         evs = p.feed(raw) + p.finish("stop")
         calls = [e.call for e in evs if e.kind == "tool_call"]
         self.assertEqual([(c.name, c.arguments) for c in calls], [("write", {"x": '{"k": 1}'})])
+
+
+class PerRoundThinkingIsCarriedOntoTheRedesign(unittest.TestCase):
+    """The fork's per-round thinking (the thinking between tool calls, drawn in its own box below the call) is kept on
+    upstream's v0.2.41 paint layout (owner decision 2026-12-23): the empty shell is rendered by answerHtml,
+    paintAnswer keeps the box by its shell (its body's text is written after the paint), and fillRoundThinking writes
+    that text.  Fails if any of the three goes missing from the served page."""
+
+    def test_the_three_pieces_are_on_the_served_page(self):
+        src = (Path(__file__).with_name("web") / "app.js").read_text(encoding="utf-8")
+        self.assertIn("roundThinkingHtml(m, k, streaming)", src)          # the shell is part of the answer HTML
+        self.assertIn('classList?.contains("think-round")', src)          # paintAnswer keeps the box by its shell
+        self.assertIn("fillRoundThinking(bubble, m);", src)               # the body is written after the paint
+        self.assertIn("function fillRoundThinking", src)

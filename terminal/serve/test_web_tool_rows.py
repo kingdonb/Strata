@@ -28,10 +28,13 @@ DOM = r"""
 let made = 0;
 function mkNode(part) {
   const isRow = Array.isArray(part);
-  const html = isRow ? part[1] : part;
+  const isRound = isRow && part.length === 3;                      // ["round", k, title]: a per-round thinking shell
+  const html = isRow ? part[isRound ? 2 : 1] : part;
+  const round = isRound ? String(part[1]) : null;
   const n = {html, id: ++made, tagName: isRow ? "DETAILS" : "P", nodeType: 1, attributes: isRow ? [{name: "class"}] : [],
-             classList: {contains: (c) => isRow && c === "tool-call"},
-             querySelector: () => null,
+             classList: {contains: (c) => isRow && c === (isRound ? "think-round" : "tool-call")},
+             dataset: {round},
+             querySelector: (s) => (isRow && s === ".think-title") ? {textContent: html} : null,
              isEqualNode(o) { return o.html === this.html; },
              childNodes: [], textContent: html, parent: null, nextSibling: null,
              replaceWith(o) { const p = this.parent; p.childNodes.splice(p.childNodes.indexOf(this), 1, o); p.link(); },
@@ -40,6 +43,9 @@ function mkNode(part) {
     const text = {nodeType: 3, data: html, textContent: html, appendData(x) { this.data += x; this.textContent = this.data; n.textContent = this.data; }};
     n.childNodes = [text];
     n.firstChild = text;
+  } else {
+    n.querySelector = (s) => (s === ".think-title") ? {textContent: html} : (s === ".thinking") ? n.body : null;
+    n.body = {textContent: "", scrollTop: 0, scrollHeight: 0, clientHeight: 0};
   }
   return n;
 }
@@ -112,6 +118,31 @@ class ToolRows(unittest.TestCase):
             console.log(JSON.stringify([one, show(b)]));""")
         self.assertEqual([t for t, _ in a], ["<row 1>"])
         self.assertEqual(b, [])
+
+    def test_a_think_round_box_is_kept_alone_while_its_shell_is_the_same(self):
+        # (this fork, owner 2026-12-23): the body's text is written after the paint, so the box is matched by its shell
+        res = self.run_js("""
+            const b = box();
+            b.innerHTML = template(JSON.stringify([["tool", "<row 0 done>"], ["round", 0, "<think 0>"]])).innerHTML;
+            paintAnswer(b, template(JSON.stringify([["tool", "<row 0 done>"], ["round", 0, "<think 0>"]])).innerHTML);
+            const kept = show(b);
+            b.childNodes[1].body.textContent = "ROUND THINKING";      // what fillRoundThinking writes after the paint
+            paintAnswer(b, template(JSON.stringify([["tool", "<row 0 done>"], ["round", 0, "<think 0>"]])).innerHTML);
+            console.log(JSON.stringify([kept, show(b), b.childNodes[1].body.textContent]));""")
+        kept, shown, body_text = res
+        self.assertEqual([t for t, _ in shown], ["<row 0 done>", "<think 0>"])
+        self.assertEqual(kept[1][1], shown[1][1], "the think-round box is the element it was, body text and scroll kept")
+        self.assertEqual(body_text, "ROUND THINKING", "the filled body is not emptied by the repaint")
+
+    def test_a_think_round_box_is_replaced_when_its_title_changes(self):
+        a, b = self.run_js("""
+            const b = box();
+            b.innerHTML = template(JSON.stringify([["round", 0, "Thinking\u2026"]])).innerHTML;
+            const first = show(b);
+            paintAnswer(b, template(JSON.stringify([["round", 0, "Thoughts"]])).innerHTML);
+            console.log(JSON.stringify([first, show(b)]));""")
+        self.assertEqual([t for t, _ in b], ["Thoughts"])
+        self.assertNotEqual(a[0][1], b[0][1], "Thinking\u2026 \u2192 Thoughts replaces the box once")
 
     def test_the_fork_replacement_is_dropped_and_the_round_thinking_fill_is_carried(self):
         # the owner's rule (2026-12-23): fork code goes where upstream now does the job

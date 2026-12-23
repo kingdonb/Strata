@@ -1622,6 +1622,12 @@ function paintAnswer(bubble, html) {
     const current = previous;
     previous = current.nextSibling;
     if (current.isEqualNode(next)) continue;
+    // (this fork) a per-round thinking box is matched by its shell - summary title and data-round - not by its body:
+    // the body's text is written by fillRoundThinking after the paint, so an equality check would replace the box, and
+    // lose its scroll and open state, on every frame.  When the title changes (Thinking… → Thoughts) it is replaced.
+    if (current.classList?.contains("think-round") && next.classList?.contains("think-round") &&
+        current.dataset.round === next.dataset.round &&
+        current.querySelector(".think-title").textContent === next.querySelector(".think-title").textContent) continue;
     if (current.classList?.contains("tool-image") && next.classList?.contains("tool-image") &&
         current.querySelector("img")?.dataset.toolImage === next.querySelector("img")?.dataset.toolImage) continue;
     if (current.classList?.contains("st-code") && next.classList?.contains("st-code") &&
