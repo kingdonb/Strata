@@ -70,13 +70,18 @@
       awaiting the reviewer's approval; the branch (fast-forward of main `ee831d34d`) carries
       `05117898a` + `08fa1dfa7` and will receive the docs commit when the campaign lands
 - [~] 18 CPU dumps (3 packs x six `*-short.ids`, serial, one `--expert-cache-mb` on every run, each
-      dump exactly 16,777,472 bytes) + the France token file on each pack — campaign relaunched
-      16:15Z solo after a lesson: **three concurrent dump processes (~20 GB each: 16 GB expert
-      cache + trunk + working) OOM-killed the first attempt at 62 GB RAM** — the France smoke
-      dumps for q3/q2 ran alongside the campaign and the v1 dump died with "Killed". The campaign
-      is resumable (complete right-sized dumps are skipped). The France dumps are already done and
-      valid (1,573,120 B each): **both new packs answer " Paris" (id 6993) as top-1 at the last
-      position** (q3: top2 1261; q2: top2 2880)
+      dump exactly 16,777,472 bytes) + the France token file on each pack — campaign running solo
+      since 16:15Z; **measured rate 0.05 tok/s (v1-prose-01: 1,174 s / 64 rows) — ETA ~6 h**
+      (half the 0.10-0.11 the 001091 sandbox runs saw; recorded, not chased). Draft PR #178 open
+      (reviewer: Mac build ok, ctest 21/21); merged when the KL table lands on the branch.
+      OOM lesson stands: three ~20 GB dump processes killed the first attempt — the campaign runs
+      strictly solo now. **France check already done and valid on all three packs** (1,573,120 B
+      dumps): " Paris" (id 6993) is top-1 at the last position on v1, q3 (top2 1261) and q2
+      (top2 2880)
+- [~] **Q4G32 per-block RMS table (the reviewer's addition):** a `--expert-dtype q4g32` quantize
+      run (default format) launched detached 16:4xZ to `.scratch/cascade3-q4g32-rms.c3q`
+      (`.scratch/quantize-q4rms.log`) — its 23-row table goes beside the two new ones in the docs
+      section; the written file is deleted after the table is extracted
 - [x] `tools/cascade3_prompts`-style France token file made with the repo tokenizer path
       (`.scratch/france.ids` = [1, 1784, 8961, 1307, 5498, 1395]; tokenizer.json sha256 matches the
       README's)
