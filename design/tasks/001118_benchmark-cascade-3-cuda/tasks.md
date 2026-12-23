@@ -2,15 +2,16 @@
 
 ## Preflight
 
-- [ ] Read `docs/CASCADE3.md` ("Host syncs in prefill", "Prefill path vs decode path") and the
-      merged KV fix (`94d5514bf`); `git fetch origin --tags`; note the rebase target commit.
+- [~] Read `docs/CASCADE3.md` ("Host syncs in prefill", "Prefill path vs decode path") and the
+      merged KV fix (`94d5514bf`); fetch only what is needed from the fork (no tags); note the
+      rebase target commit.
 - [ ] `nvidia-smi` gate (shared GPU: if busy, wait 5 min ×6; never kill a foreign process).
 - [ ] Locate or download the Q4G32 pack (`cascade3-q4g32-bf16trunk.c3q`, 19.51 GiB, sha256
       `7078e81d…d6b09`); record RAM/disk headroom.
 - [ ] Build the stock engine in the CUDA container
       (`.venv/bin/cmake -S engine/src/cascade3 -B .scratch/build-c3 -G Ninja
       -DSTRATA_CASCADE3_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89`), stage binary + libs in
-      `.scratch/cudalibs/`, one smoke run of the 4,608 prompt (`timeout 120`).
+      `.scratch/cudalibs/`, one smoke run of the 4,608 prompt (timeout sized from the smoke).
 
 ## Harness
 
