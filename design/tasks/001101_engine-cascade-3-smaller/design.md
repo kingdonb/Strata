@@ -242,6 +242,62 @@ cleaned before the PR.
   sit at ~0.45-0.46, up again marginally worse. The two roles' errors are nearly identical, so
   the mixed-by-role format choice (part 2) will rest on the logits-level KL numbers more than on
   the per-role reconstruction gap.
+
+- **Q4G32 per-block relative RMS (the reviewer's requested third table, run 2026-12-23 16:42Z
+  finished 16:58Z, `.scratch/quantize-q4rms.log`, `.scratch/cascade3-q4g32-rms.c3q` deleted after
+  extraction):**
+
+  ```
+    block  up_proj      down_proj
+     0     1.0046e-01   9.7506e-02
+     1     9.8117e-02   9.7149e-02
+     2     9.7765e-02   9.7734e-02
+     3     9.7750e-02   9.7653e-02
+     4     9.7745e-02   9.7774e-02
+     5     9.7992e-02   9.7957e-02
+     6     9.7861e-02   9.8038e-02
+     7     9.8211e-02   9.8058e-02
+     8     9.8229e-02   9.7948e-02
+     9     9.8844e-02   9.8233e-02
+    10     9.8082e-02   9.7943e-02
+    11     9.8312e-02   9.7883e-02
+    12     9.8687e-02   9.8075e-02
+    13     9.8205e-02   9.7925e-02
+    14     9.8052e-02   9.7752e-02
+    15     9.7841e-02   9.7645e-02
+    16     9.7610e-02   9.7548e-02
+    17     9.7584e-02   9.7522e-02
+    18     9.7551e-02   9.7419e-02
+    19     9.7505e-02   9.7365e-02
+    20     9.7597e-02   9.7425e-02
+    21     9.7519e-02   9.7535e-02
+    22     9.7490e-02   9.8127e-02
+  ```
+
+  Read: Q4G32 sits at ~0.098 per block both roles — half Q3G64A's error and a quarter of Q2G64A's,
+  tracking the bit rates; the worst-10 Q4G32 tensors are all up_proj at 1.02-1.04e-1 (the fixed
+  bytes column prints 2,806,272 B per matrix). The affine formats' step is set by the group's
+  actual min/max range (a uniform grid over the real weights), so their error is roughly 2x/4.6x
+  Q4G32's — which is what the KL rows below then pay for.
+
+- **First KL rows (teacher-forced CPU dumps, 64 positions each; baseline = the v1 Q4G32-experts
+  pack; `tools/cascade3_pack_compare.py --json`; sandbox, 2026-12-23):**
+
+  | pair | mean KL | p99 KL | max KL | top-1 agreement |
+  | --- | --- | --- | --- | --- |
+  | v1 -> q3, prose-01 | 0.2986 | 1.2758 | 1.3380 | 76.6% |
+  | v1 -> q3, prose-02 | 0.1816 | 1.4755 | 2.6650 | 71.9% |
+  | v1 -> q2, prose-01 | 1.1582 | 4.8126 | 4.9832 | 53.1% |
+  | v1 -> q2, prose-02 | 0.5943 | 3.3010 | 4.2190 | 56.2% |
+
+  **Early read (4 of 12 pairs, to be replaced by the full table):** both affine formats cost far
+  more than the Q8G32 trunk did (mean 0.0186, top-1 96.6%): Q3G64A lands at mean 0.18-0.30 with
+  72-77% top-1, and Q2G64A at mean 0.59-1.16 with 53-56% — the 2.5-bpw affine grid badly damages
+  the routed experts. The reconstruction RMS ratio (0.098 -> 0.19 -> 0.45) tracks it. This is the
+  honest answer the ticket was built to produce: the affine min/max grid is a crude 3-bit/2-bit
+  codebook for these weight distributions, which is exactly the case part 2's Lloyd-Max format
+  addresses. The France check still passes on both (one strong-prior token is not sensitive
+  evidence against a large KL).
 - **c3_quantize stdout is block-buffered when redirected** — a detached run shows nothing until
   exit; monitor by output-file size. The Q3+Q2 pair ran concurrently in ~22 min (the shard loader
   streams; two processes share the 59 GB page cache fine) — the "hours each" estimate was wrong

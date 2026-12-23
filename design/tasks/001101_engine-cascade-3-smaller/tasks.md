@@ -69,15 +69,16 @@
       experts, slice 2: --expert-dtype q3g64a|q2g64a, the CPU read and the quality numbers") —
       awaiting the reviewer's approval; the branch (fast-forward of main `ee831d34d`) carries
       `05117898a` + `08fa1dfa7` and will receive the docs commit when the campaign lands
-- [~] 18 CPU dumps (3 packs x six `*-short.ids`, serial, one `--expert-cache-mb` on every run, each
-      dump exactly 16,777,472 bytes) + the France token file on each pack — campaign running solo
-      since 16:15Z; **measured rate 0.05 tok/s (v1-prose-01: 1,174 s / 64 rows) — ETA ~6 h**
-      (half the 0.10-0.11 the 001091 sandbox runs saw; recorded, not chased). Draft PR #178 open
-      (reviewer: Mac build ok, ctest 21/21); merged when the KL table lands on the branch.
-      OOM lesson stands: three ~20 GB dump processes killed the first attempt — the campaign runs
-      strictly solo now. **France check already done and valid on all three packs** (1,573,120 B
-      dumps): " Paris" (id 6993) is top-1 at the last position on v1, q3 (top2 1261) and q2
-      (top2 2880)
+- [~] 18 CPU dumps — **7 of 18 done** (v1-prose-01, v1-prose-02, v1-code-01, q3-prose-01,
+      q3-prose-02, q2-prose-01, q2-prose-02; sizes verified), foreground one per `timeout 1500` per
+      the reviewer's instruction after the sandbox stop killed the background campaign; progress
+      file `.scratch/kl-progress.txt`. Solo rate recovered to 0.09-0.12 tok/s (528-712 s/dump).
+      Remaining 11: v1 code-02/json-01/json-02, q3 code-01/code-02/json-01/json-02, q2 code-01/
+      code-02/json-01/json-02 + the v1 France dump
+- [x] **Q4G32 per-block RMS table (the reviewer's addition):** the `--expert-dtype q4g32` run
+      FINISHED before the sandbox stop (16:42-16:58Z, full 20,948,321,024 B pack, log has the
+      table); table extracted into design.md and kept; `.scratch/cascade3-q4g32-rms.c3q` to delete
+      after the docs section lands
 - [~] **Q4G32 per-block RMS table (the reviewer's addition):** a `--expert-dtype q4g32` quantize
       run (default format) launched detached 16:4xZ to `.scratch/cascade3-q4g32-rms.c3q`
       (`.scratch/quantize-q4rms.log`) — its 23-row table goes beside the two new ones in the docs
@@ -88,7 +89,9 @@
 - [ ] 18 CPU dumps (3 packs x six `*-short.ids`, serial, one `--expert-cache-mb` on every run, each
       dump exactly 16,777,472 bytes) + the France token file on each pack
 - [ ] 12 `cascade3_pack_compare.py --json` comparisons + overall rows (the `.scratch/overall.py`
-      pattern); the France check (argmax 6993 = " Paris") on each pack
+      pattern); the France check (argmax 6993 = " Paris") on each pack — **4 of 12 computed and
+      recorded in design.md** (prose-01/02 x q3/q2; the early read: q3 mean 0.18-0.30 / 72-77%
+      top-1, q2 mean 0.59-1.16 / 53-56% — both far above the Q8G32 trunk's 0.0186 / 96.6%)
 - [ ] Collect the 23-row per-block RMS tables per format from the quantize logs
 
 ## Docs and PR
