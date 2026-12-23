@@ -16,7 +16,7 @@
 - [x] Dump both packs over the six `-short` prompt files: 12 runs complete, every file exactly 16,777,472 bytes (256 + 64 × 262,144); the 3-way batch thrashed I/O (killed, redone serial with `--expert-cache-mb 16384` — same math, faster misses)
 - [x] Compare per pair + overall: mean KL 0.0186, p99 0.1139, max 0.3373 (json-02 @ 4), top-1 96.6% over **384 positions**; per-pair JSONs in `.scratch/compare-*.json`, aggregates in `.scratch/compare_results.json`; France argmax = 6993 = " Paris" on both packs
 - [x] Write the short Q8G32 section in `docs/CASCADE3.md` (format, dtype 3, flags, measured sizes and the 384-position KL table, "CUDA loader is the next ticket"; no speed or VRAM-fit claims anywhere)
-- [x] Fork check steps: cleanroom 0 problems; fork pytest line 292 passed + 1 skipped + 369 subtests (+ the compare tool's 20 + 12 subtests); cascade3 CPU build + ctest 16/16; Docker CUDA compile 57/57, 0 errors (same C++ content pre-rebase)
-- [~] PR 2 (slice 2): rebase onto `main`, fill the template in order, propose with the run/not-run lists
+- [x] Fork check steps: cleanroom 0 problems; fork pytest line 292 passed + 1 skipped + 369 subtests (+ the compare tool's 20 + 12 subtests); cascade3 CPU build + ctest 17/17 (main gained a test via PR #170); Docker CUDA compile 57/57, 0 errors (same C++ content pre-rebase)
+- [x] PR 2 proposed (slice 2: branch `feature/001091-cascade-3-q8g32-cpu-read` @ `d2b1544fb`, base `17cf5a019`, 3 files / 228 insertions, awaiting approval; pushed once approved)
 - [ ] Rebase onto `main` (say which commit), fill the PR template in order with the run/not-run lists (exact command, machine, count per check; Not run: Metal build, GPU run of any kind, `tools/check`), open the `[Engine]` PR against kingdonb/Strata only
 - [~] PR 1 proposed (slice 1: format + container dtype + tests, branch `feature/001091-cascade-3-q8g32-trunk` @ `2bdebee46`, awaiting approval); PR 2 (slice 2) proposed after the measurements land

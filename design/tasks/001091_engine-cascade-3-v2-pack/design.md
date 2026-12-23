@@ -166,6 +166,20 @@ Long runs go detached (`nohup … > .scratch/<name>.log 2>&1 &`), logs and artif
   disk; `--q8-trunk-no-embed` → BF16 table; conflict refused; RMS table right) and both packs
   through the real binary's pack reader (both parse, both fail at the same clear shape line —
   the tiny synth model cannot satisfy the real 52-block config).
+- **The real-pack dump runs:** 3-way concurrent dumps thrash the shared pack file (load 10.7,
+  ~40% CPU each, rows crawl) — serial runs with `--expert-cache-mb 16384` (up from 4096) hold
+  ~0.10 tok/s per run and finish a 64-token dump in ~11-15 min. Same math either way (the
+  dequant is per-read deterministic), so the KL numbers are unaffected by the cache size.
+  Every `-short` dump is exactly 16,777,472 bytes; check sizes before comparing.
+- **Rebase collisions on docs/CASCADE3.md are common** (main moves often; several tickets add
+  sections near the end). When resolving, keep both sections in order and re-grep for conflict
+  markers after the fact — a `git add` during a conflicted rebase can commit leftover markers
+  (caught here by a post-commit grep and fixed with an amend before pushing).
+- The measured KL table (v1 vs Q8G32-trunk, 384 positions): overall mean 0.0186, p99 0.1139,
+  max 0.3373 (json-02 pos 4), top-1 96.6%; per-pair worst mean KL 0.0314 (json-02), best
+  0.0055 (code-01). The compare tool exposes aggregates + 5 worst only — the overall row needs
+  a small driver that reuses the module's own `log_softmax`/`read_rows` (see
+  `.scratch/overall.py`).
 
 ## Learnings for the next agent
 
