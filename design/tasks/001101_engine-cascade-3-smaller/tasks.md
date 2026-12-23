@@ -2,8 +2,10 @@
 
 ## Code (slice 1 — container, formats, tests)
 
-- [ ] Create a feature branch from current `main`; note the commit it starts from
-- [ ] `quant/c3_q4g32.hpp`: dtype codes `kC3Q4DtypeQ3G64A = 4` / `kC3Q4DtypeQ2G64A = 5`, the two
+- [x] Create a feature branch from current `main`; note the commit it starts from
+      (branch `feature/001101-cascade-3-smaller-routed` at main `9b6932ba2`); BF16-shard + v1-pack
+      download started detached first (`.scratch/download_model.sh` -> `.scratch/download.log`)
+- [~] `quant/c3_q4g32.hpp`: dtype codes `kC3Q4DtypeQ3G64A = 4` / `kC3Q4DtypeQ2G64A = 5`, the two
       footprint cases in `c3_q4g32_entry_data_bytes`, container constants `kC3Q4Q3GroupBytes = 28` /
       `kC3Q4Q2GroupBytes = 20`, `c3_q4g32_pack_entry_append` accepts 4/5, the new
       `c3_q4g32_pack_entry_parse_expert` (max dtype 5) beside the untouched strict and `_q8` parses,
