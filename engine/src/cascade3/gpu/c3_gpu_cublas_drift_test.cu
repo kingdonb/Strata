@@ -36,7 +36,7 @@ using strata::cascade3::gpu::C3GpuBlas;
 using D = C3Mamba2Dims;
 using A = C3AttnDims;
 
-constexpr int kTokens = 16;  // --prefill-parity 16's single chunk (kC3ServePrefillChunk > 16)
+constexpr int kTokens = 16;  // --prefill-parity 16's single chunk (the serve's 512-token default chunk > 16)
 constexpr int kTail = 3;     // the conv state's words per channel (kDConv - 1)
 constexpr int kCols = A::kDModel;  // the in_proj input's width
 constexpr int kTop = 8;      // the printed top offenders per run

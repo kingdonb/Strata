@@ -5985,13 +5985,13 @@
    "reads": [
     {
      "file": "engine/src/cascade3/c3_main.cpp",
-     "line": 4931,
+     "line": 4980,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
     {
      "file": "engine/src/cascade3/gpu/c3_gpu_engine.cu",
-     "line": 2429,
+     "line": 2430,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -6002,11 +6002,11 @@
    "engine_sets": [
     {
      "file": "engine/src/cascade3/c3_main.cpp",
-     "line": 5036
+     "line": 5085
     },
     {
      "file": "engine/src/cascade3/c3_main.cpp",
-     "line": 5038
+     "line": 5087
     }
    ],
    "engine_defaults": [],
@@ -6016,7 +6016,7 @@
    "doc_mentions": [
     "docs/CASCADE3.md:479",
     "docs/CASCADE3.md:661",
-    "docs/CASCADE3.md:1090"
+    "docs/CASCADE3.md:1163"
    ],
    "first_commit": "fb06df0c43",
    "first_date": "2026-12-21",
@@ -6037,7 +6037,7 @@
    "reads": [
     {
      "file": "engine/src/cascade3/c3_main.cpp",
-     "line": 4768,
+     "line": 4816,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -6137,6 +6137,41 @@
    "since": null,
    "last_commit": "8c0625acce",
    "last_date": "2026-12-21",
+   "status": "",
+   "owner": "",
+   "note": "",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_C3_PREFILL_CHUNK",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/cascade3/c3_main.cpp",
+     "line": 405,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/CASCADE3.md:967"
+   ],
+   "first_commit": "8c1302796c",
+   "first_date": "2026-12-23",
+   "since": null,
+   "last_commit": "8c1302796c",
+   "last_date": "2026-12-23",
    "status": "",
    "owner": "",
    "note": "",
@@ -7543,6 +7578,7 @@
     "docs/CASCADE3.md:800",
     "docs/CASCADE3.md:804",
     "docs/CASCADE3.md:846",
+    "docs/CASCADE3.md:989",
     "docs/chudmax-sessions/2026-12-21.md:37",
     "docs/chudmax-sessions/2026-12-23.md:65"
    ],
@@ -7664,7 +7700,7 @@
    "reads": [
     {
      "file": "engine/src/cascade3/gpu/c3_gpu_engine.cu",
-     "line": 2353,
+     "line": 2354,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -7683,6 +7719,7 @@
     "docs/CASCADE3.md:800",
     "docs/CASCADE3.md:804",
     "docs/CASCADE3.md:846",
+    "docs/CASCADE3.md:990",
     "docs/chudmax-sessions/2026-12-21.md:43",
     "docs/chudmax-sessions/2026-12-23.md:65"
    ],

@@ -165,6 +165,46 @@ inline C3KvGrowthPlan plan_kv_growth(uint64_t new_kv_bytes, uint64_t free_bytes,
     return p;
 }
 
+// ---- the serve's prefill-chunk scratch (the pool sizing's shared estimate) ----
+//
+// The chunked prefill's row scratch, per chunk token: the exact sum of the GPU engine's
+// init-time chunk buffers (d_model 2688, q_dim 4096, kv_dim 256, top_k 6,
+// moe_intermediate 1856, shared_intermediate 3712; moe_h holds 6*1856 = 11136 floats a
+// token, the shared expert's 3712 rides inside it).  The engine allocates chunk x this
+// once at init and the pool sizing subtracts the same number - one source, so the printed
+// pool stays the truth and the two sides cannot drift apart.
+inline constexpr uint64_t kC3PrefillChunkScratchPerToken = 338788;
+
+// The estimate's fixed part: the decode step scratch, the cuBLAS workspace and the margin
+// that do not scale with the chunk.  512 x per-token + this is exactly the 240 MiB the
+// pool sizing always subtracted (kGpuScratchBytes), so the default plan is unchanged.
+inline constexpr uint64_t kC3ServeFixedScratchBytes = 78198784;  // 240 MiB - 512 x 338788
+
+// The serve's prefill chunk asks: 512 (the default) and 1024 (opt-in; the measured +9.6%
+// / +12.4% prefill at a pool cost the plan accounts for - docs/CASCADE3.md).
+inline constexpr int kC3PrefillChunkDefault = 512;
+inline constexpr int kC3PrefillChunkMax = 1024;
+
+// The serve's scratch estimate for a chosen chunk (what c3_main subtracts from free VRAM
+// before sizing the expert pool, and what the engine really allocates for the chunk rows).
+// constexpr: the gpu header's static_asserts evaluate it (nvcc's note is explicit about it).
+constexpr uint64_t c3_serve_scratch_bytes(int chunk) {
+    const int c = chunk > 0 ? chunk : kC3PrefillChunkDefault;
+    return static_cast<uint64_t>(c) * kC3PrefillChunkScratchPerToken + kC3ServeFixedScratchBytes;
+}
+
+// The --prefill-chunk fallback: 1024 keeps serving only when its pool holds at least
+// floor_pct of the 512 plan's pool.  90 because the measured cost of the bigger scratch on
+// this card class is about 3% of the pool (2,592 -> 2,510 slots on the sandbox's 20 GB) -
+// three times that measured loss is the guard, and a card that would lose a tenth of its
+// pool to a scratch resize is starved for the knob and serves on with 512.
+inline int pick_prefill_chunk(int pool_512, int pool_1024, int floor_pct = 90) {
+    if (pool_512 <= 0) return kC3PrefillChunkDefault;  // nothing to compare: stay with 512
+    return static_cast<long long>(pool_1024) * 100 >= static_cast<long long>(pool_512) * floor_pct
+               ? kC3PrefillChunkMax
+               : kC3PrefillChunkDefault;
+}
+
 // The largest prompt the plan can hold on this card: the largest ladder tier whose steady
 // state fits the measured budget - KV at the tier + states + scratch + reserve <= free_bytes,
 // where free_bytes is the post-trunk free the pool sizing measured (the pool gives way
@@ -207,6 +247,11 @@ struct C3PlanInput {
     // scratch the engine must not touch; the host budget is what may be pinned for the overflow experts.
     uint64_t vram_bytes = (uint64_t)16 << 30;
     uint64_t vram_reserve_bytes = (uint64_t)512 << 20;
+    // The serve's scratch estimate (c3_serve_scratch_bytes of the chosen prefill chunk):
+    // subtracted beside the reserve, so the printed resident count matches the engine's
+    // real pool sizing.  0 (the default) keeps the historical print - the plan subtracts
+    // the scratch only when the caller names the chunk it serves with.
+    uint64_t scratch_bytes = 0;
     uint64_t host_ram_bytes = 0;
     // The parameter buckets.  The defaults are this arch's numbers; a caller may restate them (a sibling
     // config), but then the KV / state rates above no longer describe it.
@@ -252,6 +297,8 @@ inline C3MemoryPlan plan_c3_memory(const C3PlanInput& in) {
     // A reserve at or above the card leaves nothing; a negative ctx or slot count is a caller bug - treat it as
     // 0 rather than let it wrap.
     p.vram_budget_bytes = in.vram_bytes > in.vram_reserve_bytes ? in.vram_bytes - in.vram_reserve_bytes : 0;
+    if (p.vram_budget_bytes > in.scratch_bytes) p.vram_budget_bytes -= in.scratch_bytes;
+    else p.vram_budget_bytes = 0;
     const long long ctx = in.max_ctx > 0 ? in.max_ctx : 0;
     const long long slots = in.n_slots > 0 ? in.n_slots : 0;
 

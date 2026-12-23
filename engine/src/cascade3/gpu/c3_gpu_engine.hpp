@@ -59,6 +59,7 @@
 #include "../moe/c3_moe_ref.hpp"        // C3MoeDims (the MoE tensor layout)
 #include "../quant/c3_q4g32.hpp"        // the .c3q row format and the Q4G32 expert byte sizes
 #include "../quant/c3_kv_quant.hpp"     // C3KvDtype: the KV planes' storage dtype + byte rates
+#include "../plan/c3_memory_plan.hpp"   // the prefill-chunk scratch model and the chunk asks
 #include "c3_gpu_sampling.hpp"          // C3SampleParams (the shared sampling knobs; plain C++)
 
 #include <cctype>
@@ -106,6 +107,10 @@ struct C3GpuConfig {
     C3GpuExpertDtype expert_dtype = C3GpuExpertDtype::BF16;  // the routed experts' storage (see the enum)
     C3KvDtype kv_dtype = C3KvDtype::BF16;  // the KV planes' storage: bf16 (exact), q8 or fp8
     bool elastic_kv = false;             // the KV tier ladder: init at the 16K tier, grow on demand
+    // The serve's prefill chunk ask (the parsed --prefill-chunk / STRATA_C3_PREFILL_CHUNK):
+    // init sizes the chunk scratch for exactly this many tokens, and the caller's pool
+    // sizing subtracted the same bytes (plan::c3_serve_scratch_bytes), so the two agree.
+    int prefill_chunk_tokens = plan::kC3PrefillChunkDefault;
 
     // The real Cascade-3-30B-A3B shape: one slot, full context, DEFAULT_PATTERN parsed.
     static C3GpuConfig cascade3_default();
@@ -556,29 +561,26 @@ enum class C3DecodeTail { Argmax, LogitsHost, SampleGpu };
 
 // ---- the chunked prefill's shape ----
 
-// prefill_chunk's token ceiling: the largest chunk the scratch is sized for.  The caller
-// asks for its own chunk size (the serve loop's default is 128) and the engine clamps it
-// to this - the scratch is allocated once in init for exactly this many tokens, so a
-// larger ask has nowhere to land.
-inline constexpr int kC3GpuPrefillMaxTokens = 512;
+// prefill_chunk's token ceiling: the largest chunk ask the engine accepts (the serve's
+// --prefill-chunk validates 512 and 1024; this clamp is the engine's own guard).  The
+// caller asks for its chunk size and the engine clamps it to this - the scratch is
+// allocated once in init for exactly the ask's tokens, so a larger ask has nowhere to
+// land.  The default ask (512) and the per-token scratch live in the plan header
+// (plan::kC3PrefillChunkDefault, plan::kC3PrefillChunkScratchPerToken): one source for
+// the engine's allocation and the pool sizing's subtraction.
+inline constexpr int kC3GpuPrefillMaxTokens = plan::kC3PrefillChunkMax;
 
-// One chunk token's share of the device scratch, the exact sum of the per-token buffer
-// sizes in init's chunk allocation:
-//   tok 4 + x 10752 + x_norm 10752 + x_bf16 5376 + ip 41216 + conv_out 24576
-//   + dt 256 + decay 256 + y 16384 + vec_bf16 8192 + m_out 10752
-//   + q 16384 + k 1024 + v 1024 + heads 16384
-//   + gate_logits 512 + gate_scores 512 + ids 24 + weights 24
-//   + obuf 64512 + moe_h 44544 + moe_h_bf16 22272 + xg 32256 + perm 24 + perm_inv 24
-//   + shared 10752 = 338788 bytes (d_model 2688, q_dim 4096, kv_dim 256, top_k 6,
-//   moe_intermediate 1856, shared_intermediate 3712; moe_h holds 6*1856 = 11136 floats
-//   a token, the shared expert's 3712 rides inside it).
-inline constexpr size_t kC3GpuPrefillPerTokenScratch = 338788;
-
-// The scratch budget max_chunk_ derives from: the largest chunk whose buffers fit it.
-// 96 MiB / 338,788 B = 297, so the cap above is what binds (the allocation is
-// kC3GpuPrefillMaxTokens * kC3GpuPrefillPerTokenScratch = 86.7 MiB; c3_main.cpp's
-// kGpuScratchBytes reserves for it beside the step scratch and the cuBLAS workspace).
-inline constexpr size_t kC3GpuPrefillScratchBudget = (size_t)192 << 20;
+// The drift guards (the reviewer's ask): the default chunk's scratch estimate must stay
+// the historical 240 MiB the pool sizing always subtracted, and the 1024 ask's estimate
+// must be exactly the default plus the extra half-chunk's per-token scratch - so the plan
+// the pool sizing assumes and the scratch the engine allocates move together or break
+// the build.
+static_assert(plan::c3_serve_scratch_bytes(plan::kC3PrefillChunkDefault) == (uint64_t)240 << 20,
+              "the default chunk's scratch estimate must stay the historical 240 MiB");
+static_assert(plan::c3_serve_scratch_bytes(kC3GpuPrefillMaxTokens) ==
+                  ((uint64_t)240 << 20) +
+                  (uint64_t)512 * plan::kC3PrefillChunkScratchPerToken,
+              "the 1024 ask's scratch estimate must be the default plus the extra half-chunk");
 
 // ---- the kernels this engine adds (definitions in c3_gpu_engine.cu) ----
 
