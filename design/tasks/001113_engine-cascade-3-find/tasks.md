@@ -1,5 +1,15 @@
 # Implementation Tasks: Cascade-3: find why chunked prefill does not repeat run to run, and where it departs from decode
 
+> Resume check (after an interrupted turn): all experiments below are DONE and verified —
+> nothing was redone. The branch is pushed (`85304d886` = the branch tip, origin/main
+> `17cf5a019` merged), the docs section is in, and the PR proposal is pending approval.
+> Part A established: no run-to-run drift in 45+ runs (both binaries, 64/263/4,608 ids,
+> pool on/off/miss-heavy, graphs on/off, dump-perturbed); in-process pass 2 exact ×20;
+> single-expert A/B: pool vs card DIFFER (max abs 1.37e-2, mean 2.9e-3, bitwise), pool
+> 8T == 1T bitwise; five suspects ruled out. Part B established: divergence from block 0
+> (3.7e-5), first past 1e-3 at block 2, MoE jump at block 4, mean 0.376 by block 51
+> (short file; 0.49 full file).
+
 ## Set up
 
 - [x] Create the feature branch from a fresh `main`; confirm the knobs exist
