@@ -62,8 +62,13 @@
       worst-of-5888. Full 23-row tables captured in `.scratch/quantize-q{3,2}.log` and pasted below
       in design.md
 - [~] 18 CPU dumps (3 packs x six `*-short.ids`, serial, one `--expert-cache-mb` on every run, each
-      dump exactly 16,777,472 bytes) + the France token file on each pack — campaign launched
-      detached 16:03Z (`.scratch/run_dumps.sh` -> `.scratch/dumps.log`, ~4-5 h for 21 runs)
+      dump exactly 16,777,472 bytes) + the France token file on each pack — campaign relaunched
+      16:15Z solo after a lesson: **three concurrent dump processes (~20 GB each: 16 GB expert
+      cache + trunk + working) OOM-killed the first attempt at 62 GB RAM** — the France smoke
+      dumps for q3/q2 ran alongside the campaign and the v1 dump died with "Killed". The campaign
+      is resumable (complete right-sized dumps are skipped). The France dumps are already done and
+      valid (1,573,120 B each): **both new packs answer " Paris" (id 6993) as top-1 at the last
+      position** (q3: top2 1261; q2: top2 2880)
 - [x] `tools/cascade3_prompts`-style France token file made with the repo tokenizer path
       (`.scratch/france.ids` = [1, 1784, 8961, 1307, 5498, 1395]; tokenizer.json sha256 matches the
       README's)
