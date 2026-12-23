@@ -208,6 +208,11 @@ int c3_gpu_bridge_prefill_chunk(C3GpuBridge engine, int slot, const int* tokens,
 // The largest token count the chunked prefill accepts (init's chunk-scratch sizing).
 int c3_gpu_bridge_prefill_chunk_max(C3GpuBridge engine);
 
+// The last failed KV growth's one-line note (empty when none): the tier step, the ask vs
+// the measured free bytes, the pool release and the token count reached - what the
+// caller's error line carries in parens.  C3GpuEngine::last_growth_note.
+const char* c3_gpu_bridge_last_note(C3GpuBridge engine);
+
 // The --path-parity mode's chunked-prefill readout (the parity check's machinery): the same
 // chunked prefill trunk c3_gpu_bridge_prefill_chunk runs (the slot's states and KV advance
 // exactly as its do), then the decode-shaped lm_head tail on EVERY position - the full

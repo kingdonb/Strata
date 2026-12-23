@@ -945,6 +945,11 @@ public:
     // The largest token count prefill_chunk accepts (init's chunk-scratch sizing).
     int prefill_chunk_max() const { return max_chunk_; }
 
+    // The last failed KV growth's one-line note (empty when none): the tier step, the ask
+    // vs the measured free bytes, the pool release and the token count reached - what the
+    // caller's error line carries in parens.  Cleared at every growth attempt.
+    const std::string& last_growth_note() const { return growth_note_; }
+
     // Debug readbacks for the chunked-vs-sequential parity check only - not part of the
     // serving path.  Each copies on `stream` and synchronizes so the host bytes are ready.
     // debug_read_hidden: d_x_'s d_model floats - both entry points leave the last token's
@@ -1033,6 +1038,7 @@ private:
     C3GpuBlas blas_;
     C3GpuExpertLru lru_;
     C3GpuPerfStats perf_;
+    std::string growth_note_;  // the failed KV growth's note; the OOM error line's parens
 
     // The decode-side CPU-miss MoE (Part 2): dormant unless c3_cpu_miss_active says
     // otherwise at init; when active, each MoE block dispatches its 0..6 missed experts
