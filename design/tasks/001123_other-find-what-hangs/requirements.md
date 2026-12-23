@@ -28,12 +28,16 @@ This is a **measure-first** ticket: the deliverable is a table and a cause; a co
 All in one PR from `main` (branch may be docs-only if no code change is needed). Title starts with `[Other]`.
 
 - [ ] A progress file `.scratch/serve_hang/progress.tsv` (columns: file, seconds, exit code, pytest's last line) has one row per pytest run, appended as each run finishes, so a restart loses nothing.
-- [ ] Every file in `ls terminal/serve/test_*.py` (292 of them) ran once, one at a time, in the foreground, as `timeout 300 .venv/bin/python -m pytest -q -p no:cacheprovider -x serve/<file>` from `terminal/`. No file was skipped because an earlier one failed.
+- [ ] Every file in `ls terminal/serve/test_*.py` (292 of them) ran once, in the foreground, in sequential batches (one pytest at a time, each batch ≲4 min), as `timeout 300 .venv/bin/python -m pytest -q -p no:cacheprovider -x serve/<file>` from `terminal/`. No file was skipped because an earlier one failed.
 - [ ] Every file that hit the timeout (exit 124) was rerun with `timeout 400 .venv/bin/python -X faulthandler -m pytest -q -p no:cacheprovider -x -o faulthandler_timeout=120 serve/<file>` and the stack dump was kept under `.scratch/serve_hang/`.
 - [ ] For every hang: the test name, the stack line it is stuck on, and the classification — (a) what the sandbox lacks, or (b) "also hangs on upstream v0.2.41" proven by running that test in a second worktree at `b931c3063`, or (c) "fork-only", proven by a diff against `b931c3063` for the code under test.
 - [ ] If any hang is (c): a fix, the smallest that removes the cause, plus a test that would have caught it. No test is "fixed" by skipping it.
-- [ ] The PR holds the full table — every serve test file, time, result — with the Python version (3.13.7), commit `6286538a8`, machine description and date.
-- [ ] docs/FORK.md gains a short section under "CI in the fork": which serve test files pass in this sandbox in under 60 s each (the candidate list for the Fork check), explicitly not a change to `fork-check.yml`.
+- [ ] Every file that FAILED (not hung) is listed in the PR with pytest's last line, and each was run on upstream `b931c3063` the same way to say whether it fails there too. Failures are not fixed unless the cause is a fork change of a few lines.
+- [ ] The PR's first answer is the sum of the per-file times and whether it is above 1,500 s.
+- [ ] `serve/test_web_tool_rows.py` and `serve/test_frontend.py` are reported by name: whole-file time, and for `test_frontend.py` also the time of `-k PerRoundThinkingIsCarriedOntoTheRedesign`.
+- [ ] The full table — every serve test file, time, result — with the Python version (3.13.7), commit `6286538a8`, machine description and date, is in the PR body inside a collapsed details block. No new docs/ file for the table.
+- [ ] docs/FORK.md gains a short section under "CI in the fork": date, commit, Python, machine, total time, how many files pass in under 60 s each, and the names of the ones that do not — a candidate list for the Fork check, explicitly not a change to `fork-check.yml`.
+- [ ] The four `terminal/tests/terminal/test_fork_*.py` files ran with a **900 s** cap (Wolf files take minutes on GitHub's runner), after the serve sweep, with rows in the same TSV.
 - [ ] The PR body lists every check that was run (exact command, machine, count, e.g. `pytest 292 files, N hung`) and a "Not run" list (e.g. Metal build, other sandboxes, upstream runners).
 - [ ] If nothing hangs on `6286538a8`: the PR says so plainly and gives the total wall time of the sweep.
 - [ ] Not done: no edits to `.github/workflows/fork-check.yml`; no xdist or background runs; no engine changes; no repo files outside docs/ plus (if (c)) the fixed test file(s).
@@ -45,8 +49,17 @@ All in one PR from `main` (branch may be docs-only if no code change is needed).
 - Any engine work (`engine/src/`, including `engine/src/cascade3/`).
 - Windows/macOS runner verification of the table.
 
+## Reviewer decisions (2026-12-23, approval)
+
+- Open question 1 resolved: **use the batch rule from the start** — sequential foreground `for` loop, one pytest at a time, TSV row after each, each batch ending within about 4 minutes. Never background, never xdist.
+- Open question 2 resolved: docs/FORK.md section stays short — date, commit, Python, machine, total time, how many files pass under 60 s, and the names of the ones that do not. No long lists.
+- Open question 3 resolved: the full table goes in the PR body inside a collapsed `<details>` block; **no new file under docs/** for it (the docs checks index some folders). The fix, if any, stays in this one PR.
+- New scope: the four `test_fork_*.py` files are **in scope, not "if time allows"** — run them last with a **900 s** cap (the Wolf files take minutes on GitHub's runner).
+- New finding class: a file that **fails (not hangs)** on main is a finding — list every failing file with pytest's last line and whether it also fails on upstream `b931c3063` (run only the failing files there). Do not fix failures in this ticket unless the cause is a fork change of a few lines; say which they are and stop.
+- New named report (another engineer is adding these to the Fork check right now): `serve/test_web_tool_rows.py` and `serve/test_frontend.py` — whole-file time, and for frontend also the time of `-k PerRoundThinkingIsCarriedOntoTheRedesign`.
+- First question the PR answers: the **sum of the per-file times**, and plainly whether it is above 1,500 s (the longest the earlier run waited).
+- Branch policy: once the feature branch is pushed, **merge `main` into it instead of rebasing**.
+
 ## Open Questions
 
-- The ticket says "ONE command at a time". Read strictly, that is one pytest invocation per terminal call (~292 calls, roughly 12–15 turns at the ~25-call turn limit; fine). Read loosely, short sequential foreground batches (a shell `for` loop, one pytest at a time, TSV appended per file, batch ≤ ~5 min wall) cut the call count with identical semantics. Default plan is the strict reading; is batching acceptable?
-- If the under-60 s fast set turns out to be most of the directory (likely, from the calibration), should the docs/FORK.md section list every fast file (long comma list) or list the count plus the exceptions (slow/hanging files)? Default plan: count + full fast list, compact.
-- If a (c) fix is needed, it lands in the same PR as the table and docs per the ticket's "Done when"; confirm one PR is wanted even if the fix is meaningful on its own.
+None — all resolved at review.
