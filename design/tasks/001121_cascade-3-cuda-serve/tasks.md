@@ -64,19 +64,35 @@
       CMake's `-Wall -Wextra`), both rc=0; binary + cudart/cublas/cublasLt/libstdc++ staged in
       `.scratch/cudalibs/`. One fix on the way: `c3_serve_scratch_bytes` had to be `constexpr`
       for the header's static_asserts under nvcc (commit `78ca0e1b9`).
-- [~] Default parity: `--path-parity --parity-dump-dir` on `main` and on the branch,
+- [x] Default parity: `--path-parity --parity-dump-dir` on `main` and on the branch,
       4,608-token LCG ids; byte-compare the dumps, report the command and max abs (expect 0).
-- [ ] 1024 parity: 512 vs 1024 dumps at 4,608 and 32,768; report max abs, mean abs, top-1
-      agreement.
-- [ ] Speed matrix: 3 fresh runs per cell (512/1024 × 4,608/32,768 × stock/room-limited),
+      **All 4,609 rows byte-identical on both paths (max abs 0, top-1 agreement 1.0).**
+- [x] 1024 parity: 512 vs 1024 dumps at 4,608 and 32,768; report max abs, mean abs, top-1
+      agreement. **4,608: 8.107 / 0.0755 / 93.0%. 8,192 (the sandbox RAM ceiling for dumps): 7.574 /
+      0.0821 / 91.6%. 32,768 full-rows dumps do NOT fit (host vectors + 15.4 GiB store ≈ 89 GB > 62 GB
+      RAM; OOM SIGKILL at ~45 s, twice reproducible) — the 32,768 story is the within-run pair (512:
+      7.772/0.1386; 1024: 8.641/0.09426, same envelope) + the first-token argmax agreement (1758 =
+      1758, stock and room-limited) from the serve runs. Cross-chunk diff does not accumulate along
+      the prompt and is the same order as the within-run chunked-vs-sequential delta (6.3-8.6).**
+- [x] Speed matrix: 3 fresh runs per cell (512/1024 × 4,608/32,768 × stock/room-limited),
       prefill + decode (first 200 tokens); `nvidia-smi` gate before each, `timeout` on
-      everything, model loaded only while measuring. Report every run; reconcile printed pool
-      slots against the scratch delta.
+      everything, model loaded only while measuring. Every run reported. **Prefill medians:
+      4,608 stock 5,374 → 4,608 ms (+16.6%); 4,608 room-limited 6,572 → 5,197 (+26.5%); 32,768 stock
+      71,993 → 62,913 (+14.4%); 32,768 room-limited 80,770 → 67,920 (+18.9%). Decode 0.5-1.8%
+      slower at 1024 (pool 31 slots smaller). 1024 faster on prefill in all four cells.**
+- [x] Reviewer note 3: the fallback line shown firing live (`vram_hog 0 13312`: "--prefill-chunk
+      1024 would leave the expert pool at 107 slots (512's plan holds 138); serving with 512") —
+      startup survived and the serve completed a full GEN on the 107-slot pool. Why 90 stated in
+      the docs (measured cost ~2-3% of the pool; 3× headroom).
+- [x] Reviewer note 4: room-limited rows measured — 1024 is FASTER there (+26.5% / +18.9%),
+      not slower; said plainly in the docs.
 
 ## Docs and PR
 
-- [ ] `docs/CASCADE3.md`: short section after "Where prefill time goes" — tables (speed,
-      parity, pool), machine + commands, the plain default sentence (no default change here).
+- [x] `docs/CASCADE3.md`: section "Serving prefill in 1,024-token chunks, opt-in (2026-12-23)"
+      after "Where prefill time goes" — tables (speed all runs, decode, parity, plan-line
+      before/after), machine + commands, the fallback demo + why-90, the plain default sentence
+      (no default change here), the not-run list (commit `0fc38757c`).
 - [ ] Push the branch, merge `main` (say which commit), propose the PR titled
       `[Engine] Cascade-3 CUDA: serve prefill in 1,024-token chunks (opt-in)`; body uses
       `.github/pull_request_template.md` verbatim with the run/no-run lists (not run: RTX 5060
