@@ -96,6 +96,11 @@ second card arrives. With two cards each gets 8 lanes, which is all the RTX 5060
 | **Pick** | 9700X + TUF X870-PLUS + RM750e | **$585** |
 | Two-card ready | 9700X + X870E Taichi Lite + RM750e | $655 |
 
+**The owner's lean, after reading this list: the Ryzen 5.** The reasoning is sound. The board and the
+DDR5 are what unlock the card; the processor is the part that can be swapped later without touching
+anything else, and Zen 6 will fit the same socket. With the TUF X870-PLUS and the RM750e that build is
+about $495. These are the items handed to the Hermes price monitor.
+
 Not in these totals: a processor cooler (check whether the box includes one), and anything already on
 the shelf: the DDR5 kit, NVMe drives, a case.
 
