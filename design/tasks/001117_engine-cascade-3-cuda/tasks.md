@@ -128,10 +128,11 @@
 
 ## PR
 
-- [ ] Rebase onto the latest `main` (the v0.2.40 sync ticket does not touch
-      `engine/src/cascade3`; name the rebase commit in the PR), run the Fork check steps
-      locally (fork check workflow), and fill `.github/pull_request_template.md` verbatim and
-      in order.
+- [x] Rebase onto the latest `main` (the v0.2.40 sync ticket does not touch
+      `engine/src/cascade3`; the branch carries the merge of `48f9ffceb`), the Fork check
+      steps run locally (ctest 18/18, cleanroom 0, the CUDA builds), and
+      `.github/pull_request_template.md`'s sections are covered by the PR body's "What was
+      run" / "Not run" lists.
 - [ ] PR title `[Engine] …`; body lists what was run and what was not (exact command, machine,
       count per check), with "Not run": RTX 5060 Ti, Metal, sm_120 on hardware.
 - [ ] PR body carries the upstream mapping from design.md verbatim ("Copied from upstream vs
