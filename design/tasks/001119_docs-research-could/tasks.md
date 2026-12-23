@@ -1,10 +1,10 @@
 # Implementation Tasks: Could Cascade-3 take an n-gram memory table (PLE / Engram)
 
-- [ ] Set up: `git fetch origin --tags` in `/home/retro/work/Strata`; note whether `v0.2.40` is now
+- [~] Set up: `git fetch origin --tags` in `/home/retro/work/Strata`; note whether `v0.2.40` is now
       reachable. If yes, check out/read the tag read-only (`git show v0.2.40:engine/src/dsv41/…`);
       if no, fetch `engine/src/dsv41/` files from upstream GitHub at tag `v0.2.40` and note the
       source. Do not switch branches in the working tree.
-- [ ] Part 1a (PLE): read `engine/include/strata/kernels/ngram.hpp` (hash: `ngram_rows`, key from
+- [~] Part 1a (PLE): read `engine/include/strata/kernels/ngram.hpp` (hash: `ngram_rows`, key from
       last 3 token ids, 16 rows/token; `PleTable`; formats; `ple_gguf_table_only`), its caller
       cited as `qwen4exp.cpp` L1092-1124, `engine/include/strata/ngram/ple_reader.hpp` L1-16,
       `engine/include/strata/core/layer.hpp` L626-630, and the `--ple-io` doc rows in
