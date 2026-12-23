@@ -67,6 +67,18 @@ CUDA VMM 2 MiB granules (`borrow_expert_chunk` unmaps tail expert chunks, remaps
 Cascade-3 has no VMM; its analog of "borrow from the pool" is releasing pool slots before
 failing the growth.
 
+### Copied from upstream vs did not fit (this table goes into the PR body)
+
+| Upstream choice (commit) | Copied into this fix? |
+|---|---|
+| The expert pool is the shock absorber: grow KV out of the pool, not out of the reserve; check free VRAM and borrow from the pool BEFORE draining free VRAM to zero (`92c0ac50f`) | **Copied in spirit, inverted in mechanism.** Cascade-3 has no VMM and cannot borrow a granule: the pool is one flat cudaMalloc block, so the analog is releasing the pool (relabel to empty) when the growth alloc fails, then retrying. The reserve stays untouched for cuBLAS/runtime, same as upstream's intent. |
+| Measured free bytes at the growth attempt, not inferred from the tier (`92c0ac50f`'s in-callback `cudaMemGetInfo`) | **Copied.** The fallback measures free bytes at the failed alloc and the error/log lines carry them. |
+| Runtime growth OOM must be non-fatal to the process; only the failing request ends, serving continues (`3d8ea1927`) | **Copied.** The request errors with the clear line; the engine keeps serving at the old tier; the slot is left reusable. Cascade-3's single-request-per-slot serve already gives the per-request shape upstream had to build for batch slots. |
+| Drop the failing slot's KV back to the init tier on OOM (`3d8ea1927`'s `shrink_slot_kv`) | **Not copied — does not fit.** Upstream drops the slot so the next request can start over inside the same batch loop. Cascade-3's failed request already leaves the slot untouched and reusable (the gate returns before any state change); shrinking would destroy a prefix the snap cache can replay. |
+| Reserve elastic-growth headroom in the expert-cache auto sizing (`3d8ea1927`'s `late_mib += batch * 128`) | **Not copied — sizing alone is not the fix.** Cascade-3 already reserves 512 MiB + 240 MiB scratch at pool sizing, and the field card failed anyway with ~657 MiB slack — something unaccounted was live. The fix must not lean on slack arithmetic; it releases the pool when the ask fails. The startup largest-holdable print (step 4) covers the visibility upstream's headroom bought. |
+| Per-region `bytes_needed()` so one covered region cannot mask another's growth (`22d2c44fc`) | **Not copied — no regions.** Cascade-3's KV is one tier of planes, not per-region arenas; `plan_kv_growth` computes the whole step's bytes exactly, which is the same discipline at Cascade-3's shape. |
+| VMM 2 MiB granule borrow/return (fork's NemoChonk `nc_elastic.hpp`) | **Not copied — wrong allocator model.** Porting VMM to Cascade-3 is a new subsystem, not a fix shape; the flat-pool release lands the same user-visible outcome. |
+
 ## Chosen design
 
 ### 1. The fallback branch inside `ensure_kv_capacity_` (the fix, step 2)
@@ -193,6 +205,10 @@ you did not start). Record everything in `.scratch/evidence-001117.md` as it lan
 7. Sanity: a 19.7K-token prompt must pass (it did in the field) — it crosses only 16K→32K.
 
 ## Validation recipe (per project guidelines section 6)
+
+Release context: the fix ships in the fork's next release, cut from upstream v0.2.40; the
+upstream sync ticket does not touch `engine/src/cascade3`, so no conflicts are expected —
+rebase onto the latest `main` right before the PR anyway (the sync may have landed by then).
 
 - Standalone CPU build + ctest: `.venv/bin/cmake -S engine/src/cascade3 -B .scratch/build-c3
   -G Ninja && .venv/bin/cmake --build .scratch/build-c3 -j && .venv/bin/ctest --test-dir

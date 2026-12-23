@@ -7,7 +7,8 @@
       short).
 - [ ] Read `git fetch https://github.com/Niko1221/Strata.git --tags main` then the three
       upstream precedents (`92c0ac50f`, `22d2c44fc`, `3d8ea1927`) and the fork's
-      `engine/src/nemochonk/nc_elastic.hpp` — confirm the design.md reading, do not merge.
+      `engine/src/nemochonk/nc_elastic.hpp` — confirm the design.md reading (and its
+      copied/not-copied table), do not merge.
 - [ ] Re-read the growth pipeline: `ensure_kv_capacity_` (`gpu/c3_gpu_engine.cu` L2842–2970),
       `compute_resident_slots` (`c3_main.cpp` L4114), `prefill_chunk_` error composition
       (`c3_main.cpp` L4595), `stash_host_snaps_` / prefix-cache restore (the 3 s retry path).
@@ -47,6 +48,10 @@
       until post-startup free < ~400 MiB; record the exact holder and free bytes. If it still
       will not fail, record the measurements and report (Open Question 3) before touching the
       fix.
+- [ ] **HARD GATE (owner directive):** the moment the failing allocation is captured, STOP
+      fix work and post the finding to the task thread in a short turn: the failing
+      allocation's name and bytes, the token count where it fails, the measured free bytes at
+      the attempt, and the exact VRAM-constraint recipe. Only then start Step 2.
 
 ## Step 2 — the fix
 
@@ -108,8 +113,15 @@
 
 ## PR
 
-- [ ] Rebase onto `main` (name the commit in the PR), run the Fork check steps locally (fork
-      check workflow), and fill `.github/pull_request_template.md` verbatim and in order.
+- [ ] Rebase onto the latest `main` (the v0.2.40 sync ticket does not touch
+      `engine/src/cascade3`; name the rebase commit in the PR), run the Fork check steps
+      locally (fork check workflow), and fill `.github/pull_request_template.md` verbatim and
+      in order.
 - [ ] PR title `[Engine] …`; body lists what was run and what was not (exact command, machine,
       count per check), with "Not run": RTX 5060 Ti, Metal, sm_120 on hardware.
+- [ ] PR body carries the upstream mapping from design.md verbatim ("Copied from upstream vs
+      did not fit"): which NemoChonk elastic-KV choices were copied (pool-as-shock-absorber
+      release, measured free bytes at the attempt, non-fatal per-request OOM) and which did
+      not fit (VMM granules, slot-KV shrink, sizing-only headroom, per-region accounting) —
+      one line each on why.
 - [ ] Propose the pull request (the only way it opens), then `mark_task_complete`.

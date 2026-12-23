@@ -68,8 +68,22 @@ Plus the task's four steps, which the checklist in `tasks.md` expands:
       reached and the flag to change; the slot left reusable; the next request works.
 - [ ] Step 4 — at startup, print the largest prompt the plan can hold on this card, if it is
       below `--ctx`.
+- [ ] **Order of work (owner directive):** the reproduction is a hard gate — the failing
+      allocation (name, bytes, token count) is posted to the task thread in a short turn as
+      soon as it is captured, BEFORE any fix work begins.
+- [ ] **Upstream shape (owner directive):** the NemoChonk elastic-KV commits named in the
+      ticket are read before the fix is written, and the PR body states which of their choices
+      were copied and which did not fit (the mapping lives in `design.md`).
 - [ ] Under 600 changed lines. If step 2 needs more, stop after steps 1, 3 and 4 and say so in
       the task.
+
+## Release context
+
+This fix must ship in the fork's next release, which will be cut from upstream v0.2.40. The
+upstream sync ticket (`spt_01mahp7pbdpb2k6ct4hfzsknf6`) has started and does not touch
+`engine/src/cascade3`, so this ticket lands independently with no expected file conflicts —
+but `main` moves with the sync, so rebase onto the latest `main` right before opening the PR
+and name the commit.
 
 ## Scope and non-goals
 
