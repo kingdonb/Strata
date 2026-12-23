@@ -253,6 +253,11 @@ int c3_gpu_bridge_debug_read_states(C3GpuBridge engine, int slot, float* conv_ho
         slot, conv_host, ssm_host, static_cast<cudaStream_t>(stream)));
 }
 
+void c3_gpu_bridge_arm_block_capture(C3GpuBridge engine, C3BlockCapture* cap) {
+    if (engine == nullptr) return;
+    impl(engine).arm_block_capture(cap);
+}
+
 int c3_gpu_bridge_decode_step_sample(C3GpuBridge engine, int slot, int token, void* stream) {
     if (engine == nullptr) return cudaErrorInvalidValue;
     int unused = 0;  // the sampled path carries no pick out; the caller samples on the host

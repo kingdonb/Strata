@@ -420,6 +420,28 @@ inline int c3_parse_cpu_prefill_max_env(const char* env) noexcept {
     return (int)val;
 }
 
+// The parity block capture's arm: the --path-parity dump mode's per-block residual readout
+// (the parity check's machinery, not part of the serving path).  CPU-visible on purpose:
+// the c3_main side sizes and owns the buffers and arms it through the bridge.  The caller
+// owns every buffer and keeps them valid until the armed call returns; the engine copies
+// into them stream-ordered (the values are ready at the call's own syncs).  Points are the
+// same 53 on both roads, same meaning per index: 0 = the embedding row (the trunk's
+// input), 1 + b = the residual stream after block b's output (b = 0..51) - on the decode
+// road the fused pre-norm materializes s_out(b) in d_x_ at block b+1's start, so the hook
+// fires there (and in the tail for b = 51); on the prefill road after each block's
+// residual add.  rows: [total_points][rows_per_point][d_model] floats, where total_points
+// counts every armed call's points (decode: steps * 53, the caller bumps point_base by 53
+// per step; prefill: 53, rows_per_point = the chunk's token count).  route_ids (prefill
+// only, may be null): [23][rows_per_point][kTopK] ints, the routing top-k ids as read back
+// per MoE block.  captured_points reports how far the last armed call filled (diagnostic).
+struct C3BlockCapture {
+    float* rows = nullptr;
+    int* route_ids = nullptr;
+    int point_base = 0;     // the first point index this call writes (decode: the step's)
+    int rows_per_point = 1; // decode: 1; prefill: the chunk's token count
+    int captured_points = 0;
+};
+
 #if defined(__CUDACC__)
 
 // Error check: an erroring cuda call returns its code from the enclosing function.
@@ -892,6 +914,14 @@ public:
     cudaError_t prefill_chunk_rows(int slot, const int* tokens, int n_tokens, float* out_rows,
                                    cudaStream_t stream);
 
+    // Arms (cap != nullptr) or disarms (nullptr) the parity block capture: the armed
+    // prefill_chunk / decode-step walks copy the 53 residual-stream points (and the
+    // prefill MoE routing ids) into the caller's C3BlockCapture buffers, stream-ordered.
+    // Serving never arms; a null check per block is the whole serving-path cost.  The
+    // decode walk's capture requires the direct road (STRATA_C3_CUDA_GRAPHS=0): a copy
+    // inside a captured segment would be illegal, so arm only graphs-off engines.
+    void arm_block_capture(C3BlockCapture* cap) { blk_cap_ = cap; }
+
     // What init allocated (the plan check's numbers).
     size_t vram_bytes_allocated() const { return vram_bytes_; }
     size_t pinned_bytes_allocated() const { return pinned_bytes_; }
@@ -941,6 +971,10 @@ public:
 
 private:
     static int kExpertsPerBlock() { return C3MoeDims::kNExperts; }
+
+    // The parity block capture's one D2H copy (blk_cap_ armed; the parity paths only).
+    cudaError_t capture_block_rows_(int point, const float* dev_src, cudaStream_t stream);
+    C3BlockCapture* blk_cap_ = nullptr;
 
     // One cudaMalloc tracked into vram_bytes_; a 0-byte request lands as nullptr.
     cudaError_t alloc_dev_(void** dst, size_t bytes);

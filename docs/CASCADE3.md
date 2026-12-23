@@ -655,6 +655,142 @@ Measured on the sandbox (i5-13500, 62 GB RAM, CPU backend only; pack built from
 No speed number and no VRAM-fit number exists for a Q8G32-trunk pack: this work measured bytes and output
 quality only.
 
+The follow-up ticket (PR 170's review thread, 2026-12-23) chased both effects. Its capture lives behind
+`--path-parity` (`--parity-dump-dir DIR` writes the rows, the 53-point per-block residual streams and the
+MoE routing ids as raw binaries; `--parity-prefill-twice` reruns the prefill pass in-process; the mode forces
+`STRATA_C3_CUDA_GRAPHS=0` for the decode-side capture, which the graphs-parity mode shows is bitwise the
+same road). `tools/cascade3_block_compare.py` does the comparisons. The experiments ran on the same sandbox
+Ada and pack as the table above; 45+ fresh-process runs in total.
+
+**Run to run: the spread did not come back.** Prose-02-short (64 ids), prose-02 (263 ids) and a 4,608-id
+nine-chunk prompt tiled from prose-02 each ran five times in fresh processes with the default env and five
+times with `STRATA_CPU_EXPERTS=0 STRATA_CPU_PREFILL_MAX_TOKENS=0` (the switches PR 170 used): every setting's
+prefill rows came back bitwise identical across processes, and the in-process second prefill (from a
+`reset_slot`) was bitwise identical to the first in every run. The pre-170 binary (the tree this section's
+table was measured on, `4f55c250f`) also ran five fresh processes on prose-02 — all five identical (flips 8,
+max_abs 4.018, mean_abs 0.1613), inside the band the original two runs spanned (flips 9 then 8, max_abs 3.213
+then 3.532). Miss-heavy pool pressure (`--vram-experts-mb 200`, hit rate ~0.1%) and the dump capture's extra
+device-to-host copies (a deliberate timing perturbation) changed neither the values nor the run-to-run
+behaviour. Graphs on or off, pool on or off, one chunk or nine: no drift. What differs between settings is
+deterministic: pool on vs pool off give different rows (see the single-expert A/B below), and the default
+pool's flips/max_abs sit elsewhere in the same near-tie band (263 ids: pool on 7 flips / max_abs 4.075 /
+mean_abs 0.1609; pool off 11 / 3.301 / 0.1641).
+
+So the measured spread (flips 9 then 8) is not reproduced by this harness on a quiet card, in either
+binary. The five named suspects:
+
+| suspect | experiment | outcome |
+| --- | --- | --- |
+| CPU-miss pool thread order | the single-expert A/B below, pool at 8 threads vs 1 (bitwise equal); the default-env runs vs the both-switches runs (different rows, each stable) | **ruled out** as a run-to-run carrier |
+| expert cache eviction / promotion order | the in-process double prefill (state that survives `reset_slot` rides pass 2) — bitwise identical; routing ids identical in all 23 MoE blocks, pass to pass and across processes | **ruled out** in this build |
+| cuBLAS non-deterministic algorithms | the in-process double prefill is exact and fresh processes repeat bitwise, so per-process algo picks cannot be the carrier | **ruled out** |
+| reads of scratch memory not fully written | the 64-id chunk (in a 512-token scratch) is bitwise stable run to run; the 64-id run's rows differ from the 263-id run's first 64 rows starting at block 0 at 2e-5 (reduction-order scale, the GEMM shape's K-split), the input row exactly equal — a shape effect, not garbage reads | **ruled out** |
+| atomics or scatter-adds in the expert grouping | the trunk has 3 `atomicAdd` sites, all in the on-card sampler; the MoE combine sums each token's six rows in selection order; the routing top-k ids read back identically every run | **ruled out** |
+
+**The single-expert A/B** (the reviewer's cleanest proof, throwaway test under `.scratch/ab/`, one random
+Q4G32 expert + one activation row through both roads): the card chain (`c3_q4g32_cuda_gemv` up ->
+`c3_moe_cuda_squ_relu` -> down gemv) and the CPU pool (`C3CpuMoePool::run_experts`) give **different rows for
+the same expert and the same input** — max abs 1.37e-2, mean abs 2.9e-3 on outputs of magnitude ~9e3
+(relative ~1.5e-6, f32 reduction-order scale), bitwise different; the pool at 8 threads and at 1 thread is
+bitwise identical. Both stages keep f32 `h`, so the difference is the dot-product reduction order (warp-lane
+order vs the pool's AVX2 chunk order), deterministic per path. This is the pool-vs-card arithmetic
+difference PR 170 reported, now pinned to one expert: any change in which experts ride the pool changes the
+prefill's rows by exactly this kind of small, plausible-looking amount.
+
+**Part B — where the prefill-vs-decode difference enters** (prose-02-short, 53 capture points: point 0 is
+the trunk's input row, point 1+b is after block b; the block kinds follow
+`MEMEM*EMEMEM*EMEMEM*EMEMEM*EMEMEM*EMEMEMEM*EMEMEMEME`). Pool off (the clean card-vs-card compare; pool on
+moves the table only slightly — first block past 1e-3 is point 3 either way, the final mean 0.340 pool on vs
+0.376 pool off). The difference enters at the very first block (the Mamba-2 in_proj/out_proj GEMMs vs the
+decode GEMVs' reduction order), passes 1e-3 at block 2, and grows fastest through the MoE blocks (block 4's
+routed GEMV-vs-grouped-GEMM step jumps max_abs from 0.004 to 0.14) and the late trunk, reaching mean 0.38 by
+block 51:
+
+| block | kind | max abs | mean abs |
+| --- | --- | --- | --- |
+| input row | - | 0 (exact) | 0 (exact) |
+| 0 | Mamba-2 | 3.69e-05 | 4.641e-07 |
+| 1 | MoE | 0.0003693 | 1.449e-05 |
+| 2 | Mamba-2 | 0.002758 | 2.864e-05 |
+| 3 | MoE | 0.004291 | 7.278e-05 |
+| 4 | Mamba-2 | 0.1418 | 0.0001059 |
+| 5 | attention | 0.1416 | 0.0001614 |
+| 6 | MoE | 0.07191 | 0.0002469 |
+| 7 | Mamba-2 | 0.01771 | 0.0002913 |
+| 8 | MoE | 0.043 | 0.0004637 |
+| 9 | Mamba-2 | 0.1477 | 0.000529 |
+| 10 | MoE | 0.2552 | 0.001457 |
+| 11 | Mamba-2 | 0.2999 | 0.001718 |
+| 12 | attention | 0.2821 | 0.00304 |
+| 13 | MoE | 0.5233 | 0.00474 |
+| 14 | Mamba-2 | 0.746 | 0.004929 |
+| 15 | MoE | 0.5058 | 0.007134 |
+| 16 | Mamba-2 | 0.505 | 0.007665 |
+| 17 | MoE | 0.5888 | 0.01101 |
+| 18 | Mamba-2 | 0.657 | 0.01148 |
+| 19 | attention | 0.8367 | 0.01678 |
+| 20 | MoE | 1.086 | 0.02501 |
+| 21 | Mamba-2 | 0.5865 | 0.02506 |
+| 22 | MoE | 0.8877 | 0.0337 |
+| 23 | Mamba-2 | 1.306 | 0.03471 |
+| 24 | MoE | 1.083 | 0.04381 |
+| 25 | Mamba-2 | 1.245 | 0.04613 |
+| 26 | attention | 1.067 | 0.04647 |
+| 27 | MoE | 0.947 | 0.06938 |
+| 28 | Mamba-2 | 2.762 | 0.07106 |
+| 29 | MoE | 2.814 | 0.0884 |
+| 30 | Mamba-2 | 3.62 | 0.0881 |
+| 31 | MoE | 2.73 | 0.1033 |
+| 32 | Mamba-2 | 2.581 | 0.1061 |
+| 33 | attention | 3.119 | 0.1097 |
+| 34 | MoE | 3.866 | 0.1256 |
+| 35 | Mamba-2 | 5.776 | 0.1279 |
+| 36 | MoE | 5.266 | 0.1523 |
+| 37 | Mamba-2 | 6.131 | 0.1537 |
+| 38 | MoE | 5.881 | 0.1746 |
+| 39 | Mamba-2 | 8.214 | 0.1784 |
+| 40 | MoE | 6.494 | 0.2029 |
+| 41 | Mamba-2 | 9.013 | 0.2051 |
+| 42 | attention | 8.249 | 0.2088 |
+| 43 | MoE | 5.529 | 0.2349 |
+| 44 | Mamba-2 | 7.266 | 0.2408 |
+| 45 | MoE | 7.13 | 0.2698 |
+| 46 | Mamba-2 | 7.727 | 0.2753 |
+| 47 | MoE | 7.092 | 0.2954 |
+| 48 | Mamba-2 | 8.935 | 0.3053 |
+| 49 | MoE | 11.5 | 0.3233 |
+| 50 | Mamba-2 | 19.31 | 0.3552 |
+| 51 | MoE | 13.02 | 0.3764 |
+
+**Cause, stated as strongly as the experiments support:** not found — the five suspects above are ruled
+out, and the drift itself did not reproduce (45+ fresh-process runs, two binaries, five prompt shapes,
+every pool/graph/dump setting bitwise-stable). What the experiments did establish: the pool's CPU-vs-card
+arithmetic difference is real, per-expert, deterministic, and of exactly the magnitude that moves near-tie
+top-1 picks; and everything measured here is deterministic once the pool setting is fixed. The surviving
+explanation for the original spread is timing-dependent — the H2D-overlap promote path (a non-resident
+expert's copy racing its first use) or any other effect that only fires under GPU contention, which the
+quiet-card reruns could not exercise. Unconfirmed: no experiment here caught it firing.
+
+**What a fix would look like — upstream's two precedents, read not implemented.** Upstream v0.2.39 met the
+same problem in two engines and chose policy over bit-equality. The DeepSeek V4.1 engine picks the prompt's
+path from the prompt length alone against one fixed number (`engine/src/dsv41/ds4_pick_rule.hpp`:
+`prompt_uses_flow(tokens, kPromptFlowMin = 96)`, an env-overridable constant — "the two paths round
+differently", so one prompt always takes one path on every box and gives the same bits). The nemochonk SYCL
+engine instead pinned one accumulation order for the grouped MoE across all prefill rounds, hits and
+staged misses alike (commit `5e70083d2`: K_SPLIT always false — "prefill FP32 accumulation order is 100%
+invariant to VRAM residency & expert pool size (zero 1-ULP drift)").
+
+The SYCL shape fits Cascade-3: the run-to-run carrier here is residency (the single-expert A/B pins the
+pool-vs-card rounding difference at max abs 1.37e-2 per expert), and one FP32 accumulation order shared by
+the CPU pool and the card would make the result stop depending on which experts are resident — the same
+guarantee upstream bought there. The dsv41 shape does not map: Cascade-3 cannot pick one path per prompt,
+because a served request runs BOTH paths (the prompt must prefill in chunks for speed and the generation
+decodes token by token), so the prefill-vs-decode near-tie flips stay the documented standing tolerance;
+a dsv41-style rule could only pin which experts ride the pool per request — a variant of the same
+residency-invariance goal, weaker than fixing the order itself. Neither is implemented here: bit-equal
+dot products across warp-lane and AVX2-chunk orders is a design change needing its own ticket,
+measurements and review.
+
 ## Status
 
 | Step | State |
