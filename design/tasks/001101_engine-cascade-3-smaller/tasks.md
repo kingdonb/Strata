@@ -69,13 +69,17 @@
       experts, slice 2: --expert-dtype q3g64a|q2g64a, the CPU read and the quality numbers") —
       awaiting the reviewer's approval; the branch (fast-forward of main `ee831d34d`) carries
       `05117898a` + `08fa1dfa7` and will receive the docs commit when the campaign lands
-- [~] 18 CPU dumps — **8 of 18 done** (v1 prose-01/02 + code-01; q3 prose-01/02 + code-01; q2
-      prose-01/02 + code-01; sizes verified), foreground one per `timeout 1500` per the reviewer's
-      instruction; progress file `.scratch/kl-progress.txt`. Solo rate 0.09-0.12 tok/s (528-714
-      s/dump). Remaining per the smaller plan: v1-json-01, q3-json-01, q2-json-01 (next turn),
-      then the docs section; skipped: code-02 x3, json-02 x3, the v1 France dump (the v1 France
-      answer is documented from the Q8G32 ticket's measurement, docs/CASCADE3.md). Main merged to
-      `d99c81fa8` (docs PRs #181/#182), branch pushed
+- [x] 18 CPU dumps — **12 of 18 done, the 4-prompt plan complete** (all of prose-01/02, code-01,
+      json-01 for v1, q3 and q2; sizes verified; solo rate 0.09-0.12 tok/s). Skipped per the
+      reviewer's smaller plan (recorded in the docs' Not run line): code-02 x3, json-02 x3, the
+      v1 France dump (v1's France answer is documented from the Q8G32 section's measurement)
+- [x] `cascade3_pack_compare.py --json` comparisons — **8 rows computed** (4 prompts x 2 formats;
+      code-02/json-02 skipped with the dumps). Aggregate read: q3 mean KL 0.13-0.30, top-1
+      72-83%; q2 mean 0.51-1.16, top-1 53-58%; scale = the Q8G32 trunk's 0.0186 / 96.6%. France
+      check: id 6993 = " Paris" top-1 on all three packs
+- [x] 23-row per-block RMS tables per format — **one merged table in the docs** (Q4G32 beside
+      Q3G64A beside Q2G64A, up and down per block); `.scratch/cascade3-q4g32-rms.c3q` deleted after
+      extraction
 - [x] **Q4G32 per-block RMS table (the reviewer's addition):** the `--expert-dtype q4g32` run
       FINISHED before the sandbox stop (16:42-16:58Z, full 20,948,321,024 B pack, log has the
       table); table extracted into design.md and kept; `.scratch/cascade3-q4g32-rms.c3q` to delete
@@ -97,12 +101,13 @@
 
 ## Docs and PR
 
-- [ ] `docs/CASCADE3.md`: section "Smaller routed experts: the quality cost" after the Q8G32 trunk
-      section — format intro, dtype codes 4/5, the build commands, the measured pack/expert bytes,
-      the KL table (per prompt + overall), the RMS tables, the France check, the commands and the
-      machine, the no-speed/no-VRAM line, and the part-2 pointer; replace the design's arithmetic
-      predictions with the measured bytes
-- [ ] Rebase onto `main` (say which commit); fill `.github/pull_request_template.md` in order; the
-      PR body lists every run (command, machine, count) and a "Not run" list (Metal build, GPU run,
-      `tools/check`); no speed or VRAM-fit claims; if a format is bad, the table says so
-- [ ] Clean `.scratch/` artifacts before the final PR push
+- [x] `docs/CASCADE3.md`: section "Smaller routed experts: the quality cost" before "## Status" —
+      format intro, dtype codes 4/5, build commands, the measured pack/expert bytes table, the
+      merged 23-row RMS table, the KL/top-1 table for the four prompts (each row = Q4G32 v1 -> the
+      affine pack, with the Q8G32-trunk 96.6% figure cited for scale), the France check, the
+      machine + commands, the Not run line (code-02/json-02 x3 + the v1 France dump, with why),
+      and the plain recommendation (no promise). Committed `7cf423ba2`, pushed to the branch
+- [~] Rebase onto `main` (done through `d99c81fa8`); fill `.github/pull_request_template.md` in
+      order; the PR body lists every run (command, machine, count) and a "Not run" list; no speed
+      or VRAM-fit claims; if a format is bad, the table says so — **PR #178 (Draft) body to be
+      updated with the final numbers now**
