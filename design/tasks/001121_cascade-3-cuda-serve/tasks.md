@@ -64,7 +64,7 @@
       CMake's `-Wall -Wextra`), both rc=0; binary + cudart/cublas/cublasLt/libstdc++ staged in
       `.scratch/cudalibs/`. One fix on the way: `c3_serve_scratch_bytes` had to be `constexpr`
       for the header's static_asserts under nvcc (commit `78ca0e1b9`).
-- [ ] Default parity: `--path-parity --parity-dump-dir` on `main` and on the branch,
+- [~] Default parity: `--path-parity --parity-dump-dir` on `main` and on the branch,
       4,608-token LCG ids; byte-compare the dumps, report the command and max abs (expect 0).
 - [ ] 1024 parity: 512 vs 1024 dumps at 4,608 and 32,768; report max abs, mean abs, top-1
       agreement.
