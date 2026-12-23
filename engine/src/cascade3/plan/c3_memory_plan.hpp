@@ -187,7 +187,8 @@ inline constexpr int kC3PrefillChunkMax = 1024;
 
 // The serve's scratch estimate for a chosen chunk (what c3_main subtracts from free VRAM
 // before sizing the expert pool, and what the engine really allocates for the chunk rows).
-inline uint64_t c3_serve_scratch_bytes(int chunk) {
+// constexpr: the gpu header's static_asserts evaluate it (nvcc's note is explicit about it).
+constexpr uint64_t c3_serve_scratch_bytes(int chunk) {
     const int c = chunk > 0 ? chunk : kC3PrefillChunkDefault;
     return static_cast<uint64_t>(c) * kC3PrefillChunkScratchPerToken + kC3ServeFixedScratchBytes;
 }
