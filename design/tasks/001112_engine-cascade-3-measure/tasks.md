@@ -87,10 +87,13 @@ results noted to `.scratch/path-parity-notes.md` as each step lands.
       the table, the run list (command + machine + count per check: ctest, cleanroom, Docker
       compiles, the 8 GPU runs) and the Not-run list (RTX 5060 Ti, sm_120 hardware, Metal
       build, full `tools/check`). **Slice 1 MERGED as PR #169** (Mac build + ctest 20/20 on
-      the reviewer's side). Slice 2 (chat prompts, 115+/18-) rebased onto current `main`
-      (`160e88f52`, the #169 merge) as one commit `13525ade6`, mergeable; its branch push is
-      hook-gated on the proposal's approval record — proposal
-      prp_01mafx96254te4gj0mhgapzk54 re-submitted, push on approval, reviewer opens the PR.
+      the reviewer's side). Slice 2: rebased onto `17cf5a019` as one commit `e553907a3`,
+      mergeable; the chat rows re-measured per the reviewer with
+      `STRATA_CPU_EXPERTS=0 STRATA_CPU_PREFILL_MAX_TOKENS=0` (chat-01 7/180, chat-02 5/75,
+      chat-02 twice with identical rows — the first exact cross-load prefill repeat; all 82
+      8-input flips now below 0.5). Push hook-declined pending the proposal's approval
+      record (prp_01mafx96254te4gj0mhgapzk54); on approval, push and say "pushed" with the
+      commit; the reviewer opens the PR.
 - [ ] After slice 2's PR merges: confirm nothing else pends on this ticket. NO fix work — the
       reviewer assigned the prefill non-repeatability cause hunt to ticket
       spt_01mafze2kbnwhf5fkd4skdp75s; the epsilon guard is that ticket's to consider, not
