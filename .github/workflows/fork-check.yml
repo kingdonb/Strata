@@ -33,11 +33,12 @@ jobs:
       - name: Cleanroom (check_no_ggml)
         run: python tools/check_no_ggml.py --sources
       # Two syntax gates, before anything is installed: a file that a merge left half-joined is named here in seconds.
-      # The v0.2.41 sync merge (80d52c66f) left an unclosed call in terminal/strata_cli/launch/catalog.py, no check
-      # went red, and a person reading the pull request found it. compile() is what py_compile does, without the .pyc.
-      # No path is left out: the only Python under engine/third_party is strata-gguf-py, which asks for Python 3.10 or
-      # newer, as Strata does. tools/check is Python with no extension, so it is named. To leave a path out, add
-      # ":(exclude)the/path" to spec.
+      # The v0.2.41 sync merge (80d52c66f) left an unclosed call in terminal/strata_cli/launch/catalog.py. Fork check
+      # went red on it (run 51447613097) only because a listed test imports that file, through runner.py: pytest
+      # compiles what the listed tests import and nothing else. This step compiles every tracked Python file.
+      # compile() is what py_compile does, without the .pyc. No path is left out: the only Python under
+      # engine/third_party is strata-gguf-py, which asks for Python 3.10 or newer, as Strata does. tools/check is
+      # Python with no extension, so it is named. To leave a path out, add ":(exclude)the/path" to spec.
       - name: Every tracked Python file compiles
         run: |
           python -I -B - <<'PY'
