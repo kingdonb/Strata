@@ -591,6 +591,53 @@ where the two paths disagree and the winner's margin sits under ~0.5 logits, tak
 serving path's own) — that would have covered all 70 measured flips; it is a serving-behaviour change and
 needs its own ticket, measurements and review. This ticket builds no fix.
 
+## The Q8G32 trunk pack (2026-12-23)
+
+The v1 pack keeps the trunk and lm_head as BF16: 118 tensors, 4,388,536,320 bytes (4.09 GiB) of the
+19.51 GiB file. Q8G32 (container dtype 3) is an 8-bit group-32 format for those tensors: every group of 32
+weights stores a 2-byte FP16 scale plus 32 symmetric int8 values — 34 bytes per group, 8.50 bits per
+weight. By arithmetic alone the same weights take 4,388,536,320 × 8.5/16 = 2,331,409,920 bytes; what that
+costs in output quality is what this section measures.
+
+Build a Q8G32-trunk pack from the BF16 checkpoint:
+
+```
+c3_quantize <model-dir> --q8-trunk --out cascade3-q8g32-trunk.c3q
+c3_quantize <model-dir> --q8-trunk --q8-trunk-no-embed --out cascade3-q8g32-trunk-noembed.c3q
+```
+
+`--q8-trunk` quantizes the trunk role to Q8G32 (the same 118 tensors `--keep-bf16-trunk` keeps), leaves
+the routed experts Q4G32 and the exact tensors FP32, and never changes what a no-flag run builds.
+`--q8-trunk-no-embed` keeps the embedding table exact so the embeddings decision can be reversed. The tool
+prints the per-dtype buckets and the per-tensor relative-RMS reconstruction error (dequantized vs source),
+worst 10, with the embedding table always on its own row.
+
+Reading one: the CPU pack road dequantizes a Q8G32 tensor to FP32 at load — the same weights the CPU
+reference always used, no new CPU kernel. A build that does not know dtype 3 (the shipped engines, the
+Metal engine) refuses the pack with a clear line instead of misreading it. The CUDA trunk upload refuses a
+Q8G32 pack for now; the CUDA loader and kernels are the next ticket.
+
+Measured on the sandbox (i5-13500, 62 GB RAM, CPU backend only; pack built from
+`nvidia/Nemotron-Labs-Cascade-3-30B-A3B` BF16 shards at commit `556a2100e`):
+
+- **Pack size:** the Q8G32-trunk pack is **18,891,194,624 bytes (17.59 GiB)** beside the v1 pack's
+  20,948,321,024 (19.51 GiB). Buckets: 237 FP32 (0.03 GiB), 5,888 Q4G32 routed experts (15.39 GiB, the
+  same bytes as the v1 pack), 118 Q8G32 (2.171 GiB = 2,331,409,920 bytes, the arithmetic exactly). The
+  embedding table alone is 374,341,632 bytes of the Q8G32 bucket.
+- **Reconstruction:** the worst of the 118 Q8G32 tensors is 6.6e-3 relative RMS (shared_experts.up_proj
+  tensors lead the list); the embedding table sits at 5.4e-3, below the worst 10.
+- **Quality, on the fixed prompt set** (`tools/cascade3_prompts/`, the six `-short` files, 6 × 64 = 384
+  teacher-forced positions, CPU backend, v1 pack vs Q8G32-trunk pack, `tools/cascade3_pack_compare.py`): 
+  mean KL 0.0186, p99 KL 0.1139, max KL 0.3373 (json-02, position 4), top-1 agreement 96.6% (371 of 384).
+  Per prompt file (mean KL / p99 / max / top-1): prose-01 0.0283 / 0.1466 / 0.2115 / 93.8%; prose-02
+  0.0165 / 0.0895 / 0.0925 / 96.9%; code-01 0.0055 / 0.0298 / 0.0300 / 98.4%; code-02 0.0129 / 0.0734 /
+  0.0936 / 96.9%; json-01 0.0168 / 0.1104 / 0.1407 / 95.3%; json-02 0.0314 / 0.2234 / 0.3373 / 98.4%.
+- **The France check:** "The capital of France is" teacher-forced, the next-token argmax is id 6993 =
+  " Paris" on both packs, with the same top-5 order.
+
+No speed number and no VRAM-fit number exists for a Q8G32-trunk pack: this work measured bytes and output
+quality only.
+
 ## Status
 
 | Step | State |
