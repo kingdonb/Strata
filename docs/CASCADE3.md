@@ -837,6 +837,125 @@ Not run: RTX 5060 Ti (`chudmax`, the official-benchmark card), Metal build, sm_1
 sampled requests. Pack: `kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata`
 `cascade3-q4g32-bf16trunk.c3q`, sha256 `7078e81d…d6b09`.
 
+## Where prefill time goes, by block kind (2026-12-23)
+
+Machine: the Helix sandbox RTX 4000 SFF Ada 20 GB (`sm_89`, CUDA 13.0.2) — not the 5060 Ti, where
+Cascade-3 prefills 525 → 356 tok/s from 4,096 → 32,768 while NemoChonk Compact stays flat at
+1,092-1,233 tok/s (`docs/chudmax-sessions/2026-12-23.md`); NemoChonk activates more parameters per
+token (A7B vs A3B), so "less work" is not the explanation. Command:
+`STRATA_CPU_EXPERTS=0 STRATA_CPU_PREFILL_MAX_TOKENS=0 strata-cascade3 --serve --pack
+cascade3-q4g32-bf16trunk.c3q --ctx 65536`, then stdin `GEN 1 seed=77 <ids>`; ids are the engine's
+own parity LCG (`c3_main.cpp:3031`), 4,608 and 32,768 long. A profiler patch
+(`STRATA_C3_BLOCK_PROF=1`) wraps every block kind's segments in CUDA events on the engine's stream
+and prints one line per chunk; it is an uncommitted
+measurement patch (like "Host syncs in prefill" above) and the committed tree of this section is
+docs-only. Events measure queue-to-finish on the stream, not pure kernel time; copy events ride
+whichever stream the copy is on, so copy time overlaps compute and shares need not add to 100%.
+Three fresh-process runs per number below (medians); the profiler costs +1.4% (unset 5,072 /
+5,103 / 5,082 ms, set 5,173 / 5,144 / 5,155 ms on the 4,608-token prompt) — under the 2% gate, so
+the shares stand. Timeouts sized from untimed smoke runs and stated: 300 s for the 4,608 runs
+(smoke ~20 s wall incl. load), 600 s for the 32,768 runs (smoke ~83 s).
+
+### Table 1 — per-kind GPU time per chunk (median of 3; ms, share of the chunk wall)
+
+| chunk | wall | Mamba-2 | MoE resident GEMMs | MoE cold + shared + router | attention |
+| --- | --- | --- | --- | --- | --- |
+| 4,608-tok prompt, chunk 1 (pool cold fill) | 1,335 | 78 (6%) | 1,197 (90%) | 41 (3%) | 12 (1%) |
+| 4,608-tok prompt, chunk 9 | 552 | 91 (16%) | 210 (38%) | 58 (11%) | 185 (33%) |
+| 32,768-tok prompt, chunk 17 (pos 8,704) | 728 | 89 (12%) | 206 (28%) | 66 (9%) | 360 (49%) |
+| 32,768-tok prompt, chunk 64 (pos 32,768) | 1,716 | 85 (5%) | 196 (11%) | 52 (3%) | 1,376 (80%) |
+
+Whole-prompt totals (sum of per-chunk medians): at 4,608, resident GEMMs 57%, attention 18%,
+Mamba-2 15%; at 32,768, attention 64%, resident GEMMs 22%, Mamba-2 8%. Idle (the routing
+readback's wake + bucketing) is 7.6-10 ms per chunk, 1-2% — the host-sync section's bound. Within
+Mamba-2 the SSM scan is ~62-67 of the block's ~85-91 ms (in_proj ~11); within attention the kernel
+is nearly all of it (1,373 of 1,376 ms at chunk 64).
+
+### Table 2 — expert traffic per chunk (median of 3)
+
+| run | pool the engine printed | chunk | hit rate | GiB streamed in the chunk |
+| --- | --- | --- | --- | --- |
+| stock 20 GB card | 2,592 slots × 5.35 MiB | 1 | 5.5% | 12.33 (the pool fill) |
+| stock 20 GB card | 2,592 slots | 2 | 92.1% | 1.01 |
+| stock 20 GB card | 2,592 slots | 9 | 94.6% | 0.70 |
+| room-limited (16 GB shape) | 1,784 slots × 5.35 MiB | 1 | 5.5% | 12.33 |
+| room-limited (16 GB shape) | 1,784 slots | 2 | 70.6% | 3.78 |
+| room-limited (16 GB shape) | 1,784 slots | 9 | 69.9% | 3.87 |
+
+The room-limited run is the 4,608-token prompt repeated with `vram_hog 0 4096 3600`
+(`tools/release_grid/vram_hog.cu`) holding 4,096 MiB: 15,369 of 20,475 MiB free at start, and
+the engine printed pool 9,548.93 MiB = 1,784 slots — near the 16 GB card's field shape (1 slot,
+15,546 of 16,311 MiB held). Whole-prompt: stock streams 18.1 GiB at an 85% hit rate; the
+room-limited run streams 41.7 GiB at 63.3% and prefills 28% slower (6,863 / 7,103 / 7,046 ms =
+671 / 649 / 654 tok/s vs 903-908 stock); the 32,768 stock prompt streams 65.7 GiB total.
+
+### Table 3 — the curve, and the chunk-size knob
+
+Per-chunk tok/s across the 32,768-token prompt (stock chunk 512, median of 3): 1,194 (chunk 2) →
+961 (8) → 723 (16) → 493 (32) → 373 (48) → 298 (64). Only attention grows with position (35
+ms/chunk at position 1,024 → 1,376 at 32,768, linear); Mamba-2 (85-91) and the resident GEMMs
+(196-242) stay flat.
+
+The chunk knob is three compile-time constants with no flag: `kC3ServePrefillChunk = 512`
+(`c3_main.cpp:2368`), `kC3GpuPrefillMaxTokens = 512` (`c3_gpu_engine.hpp:563`), and the serve
+loop's 1,024-token checkpoint grid clip. Testing 1,024 meant locally patching those constants
+(plus the scratch budget 192 → 384 MiB and `kGpuScratchBytes` 240 → 432 MiB), uncommitted like
+the profiler:
+
+| chunk | 4,608 median | tok/s | 32,768 | tok/s | pool slots the engine printed |
+| --- | --- | --- | --- | --- | --- |
+| 512 (stock) | 5,082 (profiler off) | 907 | 69,656 | 470 | 2,592 |
+| 1,024 (constants patched, uncommitted) | 4,703 | 980 | 61,974 | 529 | 2,510 |
+
++9.6% at 4,608 and +12.4% at 32,768 for 82 fewer pool slots. NemoChonk runs 1,024-4,096 chunks
+on this class of card.
+
+### How NemoChonk does the same three things (read, not copied)
+
+- **Grouped MoE prefill on tensor cores.** The grouped prefill experts path
+  (`ncx_expert_grouped.inc`, TF32 mma grouped by expert; `ncx_expert_grouped_i8.inc`, INT8
+  mma.sync m16n8k32 — the task's `ncx_iq_experts.cuh` name does not exist in this tree) runs all
+  experts' rows for a chunk through one grouped mma pass instead of per-group GEMM calls. Upstream
+  measured it where it applies: 3090 4096-token prefill 745 → 1,192 tok/s, DGX Spark 181 → 884
+  (`ncx_arch.hpp`, measured table). Cascade-3 has no equivalent: it runs a dequant pass plus two
+  cuBLAS BF16 GEMMs per resident expert group per chunk. Table 1 sizes what a grouped pass could
+  attack at most: the resident-GEMM share (57% of a 4,608 prefill, 22% at 32,768).
+- **Prefill chunk auto-scaling by VRAM headroom.** NemoChonk picks a per-class `default_tmax`
+  (2,048 for Ada and small Blackwell, measured "prefill 32K +15%, decode -2%" on the 5060 Ti
+  class) and clamps it down when the plan is tight (`ncx_main.cu:1529-1553`: auto Q8_0 KV →
+  Tmax 512 → auto Q4_0 KV → Tmax 256); its pool prefill defaults to 4,096 (`NCX_PP_CHUNK`).
+  Cascade-3's chunk is one fixed 512 with no headroom coupling. Table 3's knob row sizes the
+  ceiling of the simplest version: +9.6% / +12.4% measured for a fixed 1,024.
+- **Borrowing hot expert slots for prefill staging ("[pp-pool]").** For a prefill, NemoChonk
+  evicts the coldest hot slots and carves the big-chunk row scratch out of their VRAM, so every
+  expert streamed over PCIe serves 4,096 rows instead of the decode-time Tmax, and the first
+  decode step puts the same slots back (`ncx_main.cu:522-545`, log lines at 2886-2957).
+  Cascade-3 allocates its row scratch once at init and never borrows pool VRAM for it; on a
+  16 GB-shaped pool the streaming cost is the measured room-limited delta (28% at 4,608), which
+  a borrow path plus a bigger chunk attacks.
+
+### Is part of the gap architecture-forced? Yes — attention
+
+The 6 attention blocks are full causal attention over everything so far; the engine has no DSA
+indexer (NemoChonk caps its attention at top-2048 KV per token, `dsa_topk = 2048`). The measured
+curve is linear in position and attention is 64% of the whole 32,768-token prefill (80% of the
+last chunk); that part cannot close without changing the model — sparse attention changes
+outputs. The Mamba-2 scan, by contrast, is sequential in time only in this kernel (the `for t`
+loop in `c3_gpu_ssm_chunk_kernel`); the reference formulation (chunk-128 scan) and NemoChonk's
+WY-style recurrence prefill (`gdp_wy`) parallelize over time, so it is a kernel-design gap, not
+an architecture force — its ceiling is the Mamba-2 share, 8% at 32,768 / 15% at 4,608.
+
+Follow-up tickets, ranked by the share of prefill time they attack (no speed promise in any):
+
+1. Raise or auto-scale the serving chunk (the constants above; measured +9.6% / +12.4% as a
+   local patch). Attacks the per-chunk overheads and the streaming amortization.
+2. Grouped/tensor-core resident-expert prefill (or dequant-once per chunk). Attacks the
+   resident-GEMM share: 57% at 4,608, 22% at 32,768.
+3. Chunked-scan Mamba-2 SSM kernel (WY-style). Attacks the Mamba-2 share: 15% at 4,608, 8% at
+   32,768.
+
+Not run: RTX 5060 Ti, Metal.
+
 ## Status
 
 | Step | State |
