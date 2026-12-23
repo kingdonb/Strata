@@ -3,38 +3,9 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-let SPRITE = "web/sprite.svg";                      // "" once the icons are in this page (inlineSprite): then a reference is "#i-name"
+const SPRITE = "web/sprite.svg";
 const icon = (name, cls = "st-icon") => `<svg class="${cls}" aria-hidden="true"><use href="${SPRITE}#i-${name}"/></svg>`;
-// The icons are <use> references. Into web/sprite.svg they point at another document, and a browser may fetch or
-// resolve that document again when the page around an icon is laid out anew - seen as the tool rows' icons flickering
-// while an answer streams above them (this fork, 2026-11-15; not reproduced in every browser). So the symbols are
-// copied into this page once and every reference, present and later, points at the copy. When the file cannot be
-// read the page keeps the references it has.
-function spriteHref(href, base) { return href && href.startsWith(base + "#") ? href.slice(base.length) : href; }
-function inlineSprite() {
-  const base = SPRITE;
-  if (!base) return Promise.resolve(false);
-  return fetch(base).then((r) => (r.ok ? r.text() : Promise.reject(new Error("no sprite")))).then((text) => {
-    const from = new DOMParser().parseFromString(text, "image/svg+xml").documentElement;
-    const symbols = from && from.nodeName === "svg" ? from.querySelectorAll("symbol[id]") : [];
-    if (!symbols.length) return false;
-    const holder = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    holder.id = "st-sprite";
-    holder.setAttribute("aria-hidden", "true");
-    holder.setAttribute("width", "0");
-    holder.setAttribute("height", "0");
-    holder.style.position = "absolute";
-    symbols.forEach((s) => holder.appendChild(document.importNode(s, true)));
-    document.body.prepend(holder);
-    SPRITE = "";
-    document.querySelectorAll("use").forEach((u) => {
-      const now = u.getAttribute("href"), then = spriteHref(now, base);
-      if (then !== now) u.setAttribute("href", then);
-    });
-    return true;
-  }).catch(() => false);
-}
-const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&#39;", "'": "&#39;"}[c]));
 // A live dashboard reuses the same few precisions and time formats for every sample.
 const numberFormats = new Map();
 function fmt(n, d = 0) {
@@ -1603,8 +1574,8 @@ function roundThinking(m, k) {
   if (!splitThinking(m) || (next && next.rat === t.rat)) return null;
   return (m.reasoning || "").slice(t.rat, next ? next.rat : undefined).replace(/^\s+/, "");
 }
-// the box of a later round: an empty shell (its text is written by followText after the answer is set, so the shell's
-// HTML stays the same while it streams and patchAnswer keeps it, with its own scroll)
+// the box of a later round: an empty shell (its text is written by fillRoundThinking after the answer is set, so the
+// shell's HTML stays the same while it streams and upstream's paintAnswer keeps it, with its own scroll)
 function roundThinkingHtml(m, k, streaming) {
   const text = roundThinking(m, k);
   if (!text) return "";
@@ -1614,13 +1585,6 @@ function roundThinkingHtml(m, k, streaming) {
   return `<details class="st-collapse think think-round" data-round="${k}"${open ? " open" : ""}><summary>${icon("thinking", "st-icon st-icon--sm")}` +
     `<span class="think-title">${esc(now ? tr("think.now", "Thinking…") : tr("think.done", "Thoughts"))}</span>` +
     `${icon("chevron", "st-icon st-icon--sm st-chev")}</summary><div class="st-collapse__body thinking"></div></details>`;
-}
-function fillRoundThinking(bubble, m) {
-  bubble.querySelectorAll(":scope > details.think-round").forEach((d) => {
-    const text = roundThinking(m, +d.dataset.round) || "";
-    const body = d.querySelector(".thinking");
-    if (body.textContent !== text) followText(body, text);
-  });
 }
 function answerHtml(m, streaming = false) {
   if (!m.tools || !m.tools.length) return answerMarkdown(m.text || "");
@@ -1673,13 +1637,18 @@ function paintAnswer(bubble, html) {
   }
   while (previous) { const extra = previous; previous = extra.nextSibling; extra.remove(); }
 }
-// The round-thinking box (the thinking after a tool call, drawn below the call - this fork) follows its end like the
-// page does, and lets go when the reader scrolls up inside it (2026-11-17, seen on chudmax). Its empty shell is kept
-// by paintAnswer (the shell HTML does not change while it streams) and its text is written by fillRoundThinking.
-function followText(box, text) {
-  const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight <= FOLLOW_SLACK;
-  box.textContent = text;
-  if (atEnd) box.scrollTop = box.scrollHeight;
+// The round-thinking box (the thinking after a tool call, drawn below the call - this fork) is carried onto upstream's
+// paint layout: its empty shell is kept by paintAnswer (the shell HTML does not change while it streams) and its text
+// is written here after the answer is set, following the box's end the way upstream's page-follow does.
+function fillRoundThinking(bubble, m) {
+  bubble.querySelectorAll(":scope > details.think-round").forEach((d) => {
+    const text = roundThinking(m, +d.dataset.round) || "";
+    const body = d.querySelector(".thinking");
+    if (body.textContent === text) return;
+    const atEnd = body.scrollHeight - body.scrollTop - body.clientHeight <= 24;   // upstream's own FOLLOW_SLACK
+    body.textContent = text;
+    if (atEnd) body.scrollTop = body.scrollHeight;
+  });
 }
 function updateAssistant(el, m, streaming) {
   if (m.imageTask) return;
