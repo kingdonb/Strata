@@ -218,10 +218,14 @@ The file is the fork's, so it cannot conflict either. Add a test to it when the 
 it out when it does not.
 
 **Why steps 2 and 3 (2026-12-23).** The v0.2.41 sync merge (`80d52c66f`) kept two lines twice in
-`terminal/strata_cli/launch/catalog.py`. That left an unclosed call and a file that did not compile. No check went
-red: a person reading the pull request found it (fixed in `a818f85c2`). The tests of the per-round thinking were not
-in the list either, so a merge could have taken it off the page with every check green. Steps 2 and 3 look at syntax
-only. A wrong character inside a string, like the `esc()` mistake of the same merge, still needs a test.
+`terminal/strata_cli/launch/catalog.py`. That left an unclosed call and a file that did not compile (fixed in
+`a818f85c2`). Fork check went red on that commit (PR #183, run 51447613097), but only by luck: pytest stopped while
+it collected `test_cascade3_control.py`, which imports that file through `runner.py`. Pytest compiles what the
+listed tests import and nothing else. A broken file that no listed test imports would have passed, and no step read
+the JavaScript. Step 2 compiles every tracked Python file and names each broken one. The tests of the per-round
+thinking were not in the list, so a merge could have taken it off the page with every check green. Steps 2 and 3
+look at syntax only. A wrong character inside a string, like the `esc()` mistake of the same merge, still needs a
+test.
 
 **To run one of upstream's workflows anyway** (after a sync, or before a release that changes shared code):
 
