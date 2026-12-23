@@ -42,8 +42,10 @@
       dequant-at-load branches; `PackSource::dtype_name` gains the cases; `bf16_plan`/`bf16_bytes_entry`
       refuse the affine formats loudly; `f32_plan` accepts them; the GPU
       `validate_experts_pack` refusal message names the new dtypes
-- [~] Slice 2 green: the same fast checks; Docker CUDA compile (sm_89 and sm_120, compile-only,
-      `c3_main.cpp` is shared engine code)
+- [x] Slice 2 green: standalone quant CTest 5/5, full cascade3 CPU CTest **18/18**, cleanroom
+      `check_no_ggml --sources` = 0 problems, Docker CUDA compile clean on **sm_89 and sm_120**
+      (0 errors, `nvidia/cuda:13.0.2-devel-ubuntu24.04`, `STRATA_CASCADE3_CUDA=ON`, both link
+      `strata-cascade3`); slice-2 commit `9f6b55233` held locally until slice 1 merges
 
 ## Measurements (sandbox, detached runs, logs under `.scratch/`)
 
@@ -54,6 +56,9 @@
       **Dry-run buckets confirmed the design arithmetic**: Q3G64A 5,888 tensors / 11.97 GiB experts /
       16.09 GiB pack; Q2G64A 8.55 GiB / 12.67 GiB. Both runs launched detached 15:38Z
       (`.scratch/quantize-q{3,2}.log`; stdout is block-buffered so progress = output-file growth)
+- [x] `tools/cascade3_prompts`-style France token file made with the repo tokenizer path
+      (`.scratch/france.ids` = [1, 1784, 8961, 1307, 5498, 1395]; tokenizer.json sha256 matches the
+      README's)
 - [ ] 18 CPU dumps (3 packs x six `*-short.ids`, serial, one `--expert-cache-mb` on every run, each
       dump exactly 16,777,472 bytes) + the France token file on each pack
 - [ ] 12 `cascade3_pack_compare.py --json` comparisons + overall rows (the `.scratch/overall.py`
