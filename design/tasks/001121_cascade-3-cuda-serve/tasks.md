@@ -10,8 +10,10 @@
       lines — only `cascade3_host_snap_parity.py` parses the unrelated `host_snap hit` line.
       Default plan line may start subtracting scratch; before/after numbers go in the PR body.
 - [x] Create the feature branch from a fresh `main`; push it empty so early steps land.
-- [ ] Recreate the scratch tooling under `.scratch/` (LCG id generator for 4,608 and 32,768
+- [x] Recreate the scratch tooling under `.scratch/` (LCG id generator for 4,608 and 32,768
       ids, the serve driver, `vram_hog`); record every command in a `.scratch/` log as it runs.
+      Pack `cascade3-q4g32-bf16trunk.c3q` downloading from HF (19.5 GiB; disk 119 GB free,
+      RAM 49 GB available — the pinned store fits).
 
 ## Engine (`gpu/c3_gpu_engine.{hpp,cu}`)
 
@@ -56,10 +58,12 @@
 
 ## Validate (policy §3; skip the Python suite)
 
-- [ ] CMake + CTest for `engine/src/cascade3` — all green; `python3 tools/check_no_ggml.py
-      --sources` — 0 problems.
-- [ ] Docker CUDA compile at `sm_89` (and once at `sm_120`), `-Wall -Wextra`; copy the binary
-      + runtime libs to `.scratch/cudalibs/`.
+- [x] CMake + CTest for `engine/src/cascade3` — all green; `python3 tools/check_no_ggml.py
+      --sources` — 0 problems. (Host CPU build: Unix Makefiles, 18/18 ctest.)
+- [x] Docker CUDA compile at `sm_89` **and** `sm_120` (`nvidia/cuda:13.0.2-devel-ubuntu24.04`,
+      CMake's `-Wall -Wextra`), both rc=0; binary + cudart/cublas/cublasLt/libstdc++ staged in
+      `.scratch/cudalibs/`. One fix on the way: `c3_serve_scratch_bytes` had to be `constexpr`
+      for the header's static_asserts under nvcc (commit `78ca0e1b9`).
 - [ ] Default parity: `--path-parity --parity-dump-dir` on `main` and on the branch,
       4,608-token LCG ids; byte-compare the dumps, report the command and max abs (expect 0).
 - [ ] 1024 parity: 512 vs 1024 dumps at 4,608 and 32,768; report max abs, mean abs, top-1
