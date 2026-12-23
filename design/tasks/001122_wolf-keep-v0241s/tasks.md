@@ -1,25 +1,16 @@
-# Implementation Tasks: Wolf keeps v0.2.41's Kujirachan CHiPS-Abliterated packs out
+# Implementation Tasks: Wolf keeps v0.2.41's Kujirachan CHiPS-Abliterated packs out (Part A)
 
-- [ ] Rebase the task branch onto `main` (`6286538a8` or later); note the commit in the PR body
-- [ ] Write the new tests first (D1–D3 rows of the design's test plan) and run them against the untouched tree under `timeout` to show each one failing on main; save the output under `.scratch/`
-- [ ] Scope item 1 — the launch catalog refuses
-  - [ ] `train_policy.py`: add `HOOK_SITES` entry for `terminal/strata_cli/launch/catalog.py` (`where: eof`, `hook: catalog`) and `HOOK_NEEDS["catalog"] = ("Catalog", "resolve")`
-  - [ ] `train_policy.py`: `_hook_catalog(ns)` wraps `Catalog.resolve` (via `_wrap_method`), raising `ValueError(not_offered(f"The model {model}"))` when `size_allowed(family, model)` is False
-  - [ ] Update the pins exactly: `APPLIED_IN_BAKED` (test_fork_train_policy.py:1640) and `HOOKED` (:1670); confirm the table-driven hook-place tests (release, e2e) still pass unchanged
-  - [ ] Extend the `BAKED` child's `out["resolve"]` cases and the `Names`/`BakedCopy` tests; verify `runner.py`'s two swallow-and-pass sites still end in setup's refusal
-  - [ ] Add the e2e test: `strata launch --plan --family nemochonk --model CHiPS-Ultra` (and `--family glimmer --model CHiPS-NVFP4`) on the baked copy → exit 2 with the Wolf sentence, no plan
-- [ ] Scope item 2 — a third-party pack on the disk
-  - [ ] Extend `_hook_model_scan.build_sets` to drop sets of allowed families whose build is not `size_allowed`; verify the found-pack scan path lists the pack as the person's own file with no source label (fall back to stripping `src_label`/missing sources if the own-files grouping cannot list it)
-  - [ ] Test with scan fixtures: no CHiPS set or Kujirachan-naming pin under the policy; the person's own pack is listed and starts via the own-files/import path
-  - [ ] Confirm `models.plan_import`, `adopt.py`, `runner.py` need no change (own file starts; nothing prints a Kujirachan source as an offer)
-- [ ] Scope item 3 — the train's words
-  - [ ] Add the exact-text `about`/`by` reword pins to `_prune_tables` (both call sites covered), failing closed with `HookError` when a kept family's text still holds a `names_left_out` word after the pins
-  - [ ] Add the `fail` wrapper in the setup hook filtering hint size lists by `size_allowed` when the command line names an allowed family
-  - [ ] Add `"Kujirachan"` to `wolf.policy.json` `not_named` and update `not_named_note`; do not add "CHiPS"
-  - [ ] Pins: glimmer `about`/`by` reworded as `tables()` returns them; the three fail hints (16653, 17092, 17099) keep only offered sizes
-- [ ] Self-test checks (release gate): catalog resolve refuses; family texts name no left-out word; `build_sets()` offers no non-offered set or refused-repository pin
-- [ ] Read the reviewer's audit findings when pasted into the ticket; triage each named path (test that fails on main + fix, or an explicit out-of-scope note in the PR)
-- [ ] Docs: remove `docs/FORK.md` v0.2.41's "Not done yet (found by reading the code, not by a run)" sentence; say how the packs are excluded and what happens to a pack file on the disk; add the plain-words paragraph to `docs/WOLF.md`
-- [ ] Validation: `.venv/bin/python -m pytest terminal/tests/terminal/test_fork_train_policy.py terminal/tests/terminal/test_fork_wolf_release.py terminal/tests/terminal/test_fork_wolf_e2e.py -q` (wrapped in `timeout`); show the new tests passing after the change; `python3 tools/check_no_ggml.py --sources`; upstream's `test_kujirachan_chips.py` still passes; the no-policy fingerprint comparisons still agree; confirm the Fork check steps locally
-- [ ] After each edit/merge resolution: `python3 -m py_compile` on changed `.py` files, `git status` for stray files, scratch under `.scratch/` cleaned up
-- [ ] PR: title starts `[Other]`; body uses `.github/pull_request_template.md` headings verbatim and in order, lists every check with command + machine + count, and a plain "Not run" list (Metal build, real 30B packs, sm_120 on hardware); note what came from the audit findings
+- [ ] Branch setup: `feature/001122-wolf-keeps-v0241s` off main `6286538a8`, merged with origin/main `12921ec5f`
+- [ ] Reproduce every audit finding before fixing (W1 menu, the resolve leak, the scan sets, the words W4, W9 env) and record which reproduced under `.scratch/`
+- [ ] Write the new tests first and show each failing on main (save runs under `.scratch/`)
+- [ ] A-source: eof hooks on `glimmer_family.py` and `nemochonk_family.py` (HOOK_SITES + HOOK_NEEDS + `_hook_glimmer_family`/`_hook_nemochonk_family`) rebind `BUILDS` (+ Glimmer's `ALL_BUILDS`, `EXTENDED_BUILDS`) to the sizes `size_allowed()` passes; `CHIPS_BUILDS`, `KUJIRACHAN_*`, file-name tables and `resolve_build`/`is_chips_build`/`build_repo` stay upstream's
+- [ ] Update the hook-site pins exactly (`APPLIED_IN_BAKED`, `HOOKED`, table-driven lists); re-check `pruned_sizes()` and the cbc815d31 BakedCopy pins; if `pruned_sizes()` is dead, remove it with its tests in the same PR
+- [ ] A1: menu test in the PROGRAM child (`ns["ask"]` records choices; install_glimmer offers exactly GSQ_BUILDS + UNSLOTH_PRIMARY_BUILDS + META_BUILDS, says no "chips"/"kujirachan"); the model="SQ-15", yes=True call names no CHiPS size in its "choose:" hint
+- [ ] A2: resolve refusals — baked child pairs (c) each carrying "error"; pick the refusal wording, pin it
+- [ ] A3: scan test (e) — every (family, model) of build_sets() passes size_allowed; no pin's source holds "Kujirachan"
+- [ ] A4: the train's words — exact-text pins for glimmer_family.BY + GLIMMER_FAMILIES['glimmer']['about'] (fail closed, "119 GB UMA" out unless the offered sizes support it); `gguf_unsupported_words()` returns GGUF_UNSUPPORTED_WORDS under a policy; setup.py ~17092 fixed hint via exact-text pin (or bake replace row); "Kujirachan" onto not_named and LEFT_OUT_NAMES (show the e2e table check going red on main)
+- [ ] A5: e2e launch tests (h) for (nemochonk, CHiPS-Ultra) and (glimmer, chips-nvfp4): exit 2, no "Plan for", no left-out name in the output; program-mode --help test (j); strip STRATA_GLIMMER_ in the test child's env (W9)
+- [ ] A6: docs — FORK.md v0.2.41 entry (what Part A closed, one sentence pointing at Part B), WOLF.md plain words (no pack-file claims yet)
+- [ ] Validation: targeted pytest of the three fork test files + self-test gate; upstream's test_kujirachan_chips.py untouched; `python3 tools/check_no_ggml.py --sources` = 0; no-policy fingerprint comparisons still agree; Fork check steps locally; no settings-register regen in the sandbox
+- [ ] `python3 -m py_compile` on changed .py files after each edit; `git status` for stray files; scratch cleaned
+- [ ] PR: title `[Other] ...`; body uses the template headings in order, each check with command + machine + count, a plain "Not run" list, and which audit findings reproduced
