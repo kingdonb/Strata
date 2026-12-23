@@ -51,11 +51,19 @@
 
 - [x] Download the BF16 shards (~55 GB) and the v1 pack (sha256 verified
       `7078e81d36ad1aa97a2ae45118bafc42b06de1417c5dbf21fd0acae4960d6b09`; ~10 min total)
-- [~] Build the Q3G64A-experts pack (`--keep-bf16-trunk --expert-dtype q3g64a`, detached) and the
+- [x] Build the Q3G64A-experts pack (`--keep-bf16-trunk --expert-dtype q3g64a`, detached) and the
       Q2G64A one; record `--dry-run` buckets, measured pack bytes and expert bytes beside Q4G32's.
-      **Dry-run buckets confirmed the design arithmetic**: Q3G64A 5,888 tensors / 11.97 GiB experts /
-      16.09 GiB pack; Q2G64A 8.55 GiB / 12.67 GiB. Both runs launched detached 15:38Z
-      (`.scratch/quantize-q{3,2}.log`; stdout is block-buffered so progress = output-file growth)
+      **Measured 2026-12-23, sandbox i5-13500, both runs 15:38-16:00Z in parallel (~22 min):**
+      Q3G64A pack = **17,276,470,016 B (16.09 GiB)**, experts 5,888 tensors / **12,851,478,528 B
+      (11.97 GiB)** — exactly the arithmetic; Q2G64A pack = **13,604,619,008 B (12.67 GiB)**,
+      experts **9,179,627,520 B (8.55 GiB)** — exactly the arithmetic; v1 = 20,948,321,024 B
+      (19.51 GiB), experts 16,523,329,536 B (15.39 GiB). Relative RMS per block (worst up / down):
+      Q3G64A ≈ 0.203 / 0.195 worst-of-5888 (blocks 0.193-0.203); Q2G64A ≈ 0.567 / 0.509
+      worst-of-5888. Full 23-row tables captured in `.scratch/quantize-q{3,2}.log` and pasted below
+      in design.md
+- [~] 18 CPU dumps (3 packs x six `*-short.ids`, serial, one `--expert-cache-mb` on every run, each
+      dump exactly 16,777,472 bytes) + the France token file on each pack — campaign launched
+      detached 16:03Z (`.scratch/run_dumps.sh` -> `.scratch/dumps.log`, ~4-5 h for 21 runs)
 - [x] `tools/cascade3_prompts`-style France token file made with the repo tokenizer path
       (`.scratch/france.ids` = [1, 1784, 8961, 1307, 5498, 1395]; tokenizer.json sha256 matches the
       README's)

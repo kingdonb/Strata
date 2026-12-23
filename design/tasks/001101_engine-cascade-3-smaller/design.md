@@ -165,7 +165,94 @@ cleaned before the PR.
    speed/VRAM claims. If a format is bad (big KL), the docs table says so plainly — a bad result is
    a finished ticket.
 
-## Implementation Notes (from the landed precedents)
+## Implementation Notes (as the work lands)
+
+- **Reviewer adjustments taken in.** (2) main `9b6932ba2` runs **18** full-build ctests (not 20 as
+  the review note said, not 17 as this design estimated): 17 pre-existing + `c3_qg64a_test`.
+  (3) the affine formats compute `q` against the **stored** FP16 min/scale (dequant-exact) — the
+  reviewer's suggestion; it departs from Q4G32/Q8G32's q-from-float-scale canon on purpose and the
+  docs section records one line on it. (4) downloads and both quantize runs went detached before
+  the code was finished.
+- **Measured pack bytes (sandbox, 2026-12-23):** Q3G64A 17,276,470,016 B (16.09 GiB), experts
+  12,851,478,528 B (11.97 GiB); Q2G64A 13,604,619,008 B (12.67 GiB), experts 9,179,627,520 B
+  (8.55 GiB); both exactly the design's arithmetic table.
+- **Per-MoE-block relative RMS (dequantized vs source, 128 matrices pooled per block per role),
+  from the quantize logs (`.scratch/quantize-q{3,2}.log`):**
+
+  Q3G64A:
+
+  ```
+    block  up_proj      down_proj
+     0     2.0272e-01   1.9343e-01
+     1     1.9423e-01   1.9543e-01
+     2     1.9352e-01   1.9459e-01
+     3     1.9352e-01   1.9334e-01
+     4     1.9353e-01   1.9306e-01
+     5     1.9393e-01   1.9343e-01
+     6     1.9365e-01   1.9349e-01
+     7     1.9429e-01   1.9374e-01
+     8     1.9433e-01   1.9357e-01
+     9     1.9538e-01   1.9419e-01
+    10     1.9405e-01   1.9356e-01
+    11     1.9444e-01   1.9358e-01
+    12     1.9511e-01   1.9393e-01
+    13     1.9426e-01   1.9367e-01
+    14     1.9398e-01   1.9341e-01
+    15     1.9362e-01   1.9323e-01
+    16     1.9320e-01   1.9304e-01
+    17     1.9316e-01   1.9300e-01
+    18     1.9309e-01   1.9284e-01
+    19     1.9301e-01   1.9275e-01
+    20     1.9316e-01   1.9285e-01
+    21     1.9303e-01   1.9306e-01
+    22     1.9298e-01   1.9409e-01
+  ```
+
+  Q2G64A:
+
+  ```
+    block  up_proj      down_proj
+     0     4.8301e-01   4.5347e-01
+     1     4.5499e-01   4.6125e-01
+     2     4.5309e-01   4.5708e-01
+     3     4.5315e-01   4.5323e-01
+     4     4.5313e-01   4.5233e-01
+     5     4.5404e-01   4.5300e-01
+     6     4.5338e-01   4.5307e-01
+     7     4.5488e-01   4.5365e-01
+     8     4.5496e-01   4.5319e-01
+     9     4.5743e-01   4.5463e-01
+    10     4.5431e-01   4.5318e-01
+    11     4.5522e-01   4.5322e-01
+    12     4.5675e-01   4.5402e-01
+    13     4.5476e-01   4.5340e-01
+    14     4.5410e-01   4.5281e-01
+    15     4.5327e-01   4.5241e-01
+    16     4.5231e-01   4.5195e-01
+    17     4.5220e-01   4.5185e-01
+    18     4.5203e-01   4.5148e-01
+    19     4.5185e-01   4.5127e-01
+    20     4.5219e-01   4.5153e-01
+    21     4.5189e-01   4.5204e-01
+    22     4.5178e-01   4.5455e-01
+  ```
+
+  Read for part 2: at 3.5 bpw affine both roles sit at ~0.19-0.20 relative RMS, up marginally
+  worse than down on average (block 0's up is the single worst at 0.203); at 2.5 bpw both roles
+  sit at ~0.45-0.46, up again marginally worse. The two roles' errors are nearly identical, so
+  the mixed-by-role format choice (part 2) will rest on the logits-level KL numbers more than on
+  the per-role reconstruction gap.
+- **c3_quantize stdout is block-buffered when redirected** — a detached run shows nothing until
+  exit; monitor by output-file size. The Q3+Q2 pair ran concurrently in ~22 min (the shard loader
+  streams; two processes share the 59 GB page cache fine) — the "hours each" estimate was wrong
+  on this sandbox.
+- **The worst-10 bytes column printed `0.00 B` (GiB-rounded)** in the finished runs' logs; fixed
+  in code afterwards (`fix(cascade3): print the worst-10 RMS list's per-tensor bytes raw`) — the
+  true per-matrix sizes are the known constants (Q3G64A up/down 2,182,656 B; Q2G64A 1,559,040 B).
+- **Docker gotcha:** the CUDA devel image carries no cmake/ninja and `--rm` throws an apt install
+  away — install the tools inside the same `docker run` that compiles.
+- GPU idle policy held: nothing touched the GPU (nvidia-smi read once, 1.2/20.5 GiB used by
+  another task).
 
 - GCC 15 gotcha: intrinsics-bearing code must not put the body in a lambda inside a
   target-attributed function (001091). The affine core is scalar; keep it that way.
