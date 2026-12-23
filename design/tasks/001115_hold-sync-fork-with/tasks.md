@@ -1,9 +1,9 @@
 # Implementation Tasks: Sync Fork With Upstream v0.2.40
 
-- [ ] Fetch the upstream tag from GitHub (the sandbox `origin` mirror has no upstream tags): `git fetch https://github.com/Niko1221/Strata.git tag v0.2.40 --no-tags`; verify `v0.2.40` = `c4420c0d60`, `git rev-list --count main..v0.2.40` = 87, merge-base = `91eb3c22e`
-- [ ] Branch `feature/001115-hold-sync-fork-with` from current `main` (main moves — note the commit you branched from, rebase onto `main` before the PR)
-- [ ] `git merge v0.2.40` with message `Merge tag 'v0.2.40' into feature/001115-hold-sync-fork-with`; expect exactly the 16 conflicts from design.md (none under `engine/src/cascade3`)
-- [ ] Resolve the 16 conflicts per the design.md table (upstream's side + re-apply the fork's delta; inspect the fork side with `git diff 91eb3c22e HEAD -- <file>` before staging)
+- [x] Fetch the upstream tag from GitHub (the sandbox `origin` mirror has no upstream tags): `git fetch https://github.com/Niko1221/Strata.git tag v0.2.40 --no-tags`; verify `v0.2.40` = `c4420c0d60`, `git rev-list --count main..v0.2.40` = 87, merge-base = `91eb3c22e` (done during planning; tag still present locally)
+- [x] Branch `feature/001115-sync-fork-with-upstream` from current `main` (main moves — note the commit you branched from, rebase onto `main` before the PR) — branch was already at origin/main tip `ee831d34d` (PR #175, cascade-3 smaller-routed, landed)
+- [x] `git merge v0.2.40` with message `Merge tag 'v0.2.40' into feature/001115-sync-fork-with-upstream`; expect exactly the 16 conflicts from design.md (none under `engine/src/cascade3`) — 16 confirmed; hunks: setup.py 10, settings-register.json 113 (regen, not hand-merged), all others 1-2
+- [~] Resolve the 16 conflicts per the design.md table (upstream's side + re-apply the fork's delta; inspect the fork side with `git diff 91eb3c22e HEAD -- <file>` before staging)
 - [ ] Resolve `engine/metal/src/mtl_rt.mm` carefully (take upstream's 635-line Metal work, re-apply the fork's Qwen3.6 dispatch-tally/serial-graphs additions, merge the `pipeline()` reflection hunks) — not compilable in this sandbox, flag in the PR
 - [ ] Resolve `terminal/data/settings-register.json` by regen (take upstream's side, then `python tools/settings_register.py` on the merged tree), never by hand
 - [ ] Resolve `terminal/setup.py` (upstream dsv41 integration + re-apply fork's `private_config` calls, `cascade3_family` import, `CASCADE3_FAMILIES` table, `special_fams`/`skip`, `--kv-dtype` plumbing) and `shape_engine.py` (union + renumber the ordinal comments)
