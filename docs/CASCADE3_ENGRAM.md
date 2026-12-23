@@ -59,8 +59,8 @@ not a bare add; it is a tiny learned module fed by the hash-gathered rows.
 
 ### 1b. The DeepSeek engine's Engram (dsv41, upstream at v0.2.40)
 
-The fork at 0.2.38 has no `engine/src/dsv41/`, so the facts below were read at upstream tag
-v0.2.40 (read-only). `ds4_engram_io.hpp` **is** the third-party port: "Copyright (c) 2026
+When this note was written the fork sat on 0.2.38 and had no `engine/src/dsv41/`, so the facts
+below were read at upstream tag v0.2.40 (read-only). `ds4_engram_io.hpp` **is** the third-party port: "Copyright (c) 2026
 Peasant Smith and the Project Maya contributors (MIT; github.com/mw00/project-maya, v1.1.17).
 Ported into Strata" `(code: v0.2.40 engine/src/dsv41/ds4_engram_io.hpp:L1-8)` — the Maya pieces are
 that I/O header (row reads, threads, bounded row cache with clock eviction, Windows IOCP batches up
@@ -145,15 +145,17 @@ block boundary and the embedding input are the same 2688-wide residual state
 
 ## NVIDIA's "Shortcut" — what is public, and why it is a different thing
 
-What is public: an open vLLM pull-request family labeled `nemotron-shortcut`, for checkpoints with
-`model_type nemotron4` `(third-party: https://github.com/vllm-project/vllm/pull/73752 and /76507,
+What is public: an open vLLM pull-request family labeled `nemotron-shortcut` `(third-party: https://github.com/vllm-project/vllm/pull/73752 and /76507,
 /73391, /73027, /71007)`. From the PR bodies: sparse attention ("SDSA") plus "GDP" (gated delta
 product) layers, an MTP draft head, routed experts with a clamped ReLU² (`relu2(c · tanh(x / c))`)
 `(third-party: PR #73391, #73752)`, and no released weights — "There is no public checkpoint of this
 model" `(third-party: PR #73027)`. The mechanism the owner asked about — the routed experts read the
 block's **input**, not the post-mixer hidden state, so expert dispatch can start before the mixer
-finishes — comes from a blog post reading the "Add Nemotron Shortcut" pull request; we could not
-locate that post on 2026-12-23 and carry the owner's summary, unconfirmed. It is **not a lookup
+finishes — comes from a third-party article reading vLLM's "Add Nemotron Shortcut" pull request, which also
+gives the `model_type` as `nemotron4`
+`(third-party: https://www.orcarouter.ai/blog/nemotron-shortcut-vllm-support-no-weights)`. We did
+not find either statement in the pull requests we read ourselves (#73752, #73027), so both stay
+third-party and unconfirmed. It is **not a lookup
 table**: an architecture choice in a newer model, wired into how its MoE block computes. Cascade-3
 does not have it — no such config key or tensor prefix, and `model_type` is `nemotron_h_moe`, not
 `nemotron4` `(code: c3_config.hpp:L24-44; loader/c3_safetensors.hpp:L6-8)`.
@@ -291,8 +293,9 @@ big to stream (≥16M rows on this corpus). A CPU-only sanity run is possible bu
    points; the main engine's call sites show one `(code: layer.hpp:L675-678)`.
 2. Is there any published post-hoc training of an exact-hash n-gram table on a frozen model? None
    found; if none exists, Cascade-3's table would be the first we know of.
-3. Where is the third-party blog post reading the "Add Nemotron Shortcut" PR? Not located on
-   2026-12-23; the Shortcut section carries the owner's summary until it is.
+3. Does the "Add Nemotron Shortcut" pull request itself say the routed experts read the block's
+   input, and name `nemotron4`? We read two later pull requests of the family and the third-party
+   article, not that pull request.
 4. Does the table's gate module need its own `blk.N.ple_*`-style pack tensors (a new artifact
    step), or can the module ride inside the table file? Upstream keeps module weights in the pack
    `(code: layer.hpp:L646-656)`; for a fork-only table, riding in the table file is simpler
