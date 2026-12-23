@@ -134,7 +134,39 @@ today's existing failure mode, not this option's.
      tokens. Every run reported, none cherry-picked. Reconcile the printed pool slots against
      the scratch delta each time (Open Question 3).
 
-## 8. Notes for the implementer (learnings)
+## 8. Implementation notes (what actually happened, 2026-12-23)
+
+- The helper had to be `constexpr`, not merely `inline`: nvcc (C++17 for .cu TUs) rejects a
+  static_assert calling a non-constexpr function (`cannot call non-constexpr function`, note
+  #2703-D). GCC's host build compiled it fine, so the Docker CUDA build is the one that catches
+  this — commit `78ca0e1b9`.
+- The plan-line parser grep (reviewer note 1) came back clean: the only `[c3]`-line parser in
+  the Python side is `cascade3_host_snap_parity.py`, which parses the unrelated `host_snap hit`
+  line. Default plan line numbers: 2,717 (main) → 2,672 (branch default) → 2,641 (1024).
+- The 32,768 full-rows dump compare is impossible in this sandbox: the dump mode's host vectors
+  (`rows_a` is allocated unconditionally in `path_parity`; rows_b/blocks_a/b under
+  `--parity-dump-dir`) are sized n × vocab / n × 53 × d_model, ≈ 89 GB with the 15.39 GiB pinned
+  store on a 62 GB box. The OOM killer SIGKILLs at ~45 s (rc=137), twice reproduced — do not
+  mistake it for a timeout. What stands in: the no-dump within-run pair (fits; 22 min each at
+  32,768) and the serve runs' first-token argmax agreement.
+- The 32,768 no-dump `--path-parity` wall time is ~22 min (the sequential decode pass slows
+  with position; budget timeout ≥ 1,500 s), and stdout is block-buffered so a killed run's log
+  ends at the last flush, not where it died.
+- Post-merge re-verification paid off: `origin/main` moved to PR #178 (smaller routed experts)
+  mid-task; the docs conflict was two new sections after the same anchor line (kept both), and
+  the default-parity dump compare was re-run vs the new main — still byte-identical.
+- The speed rows (medians, all runs in docs/CASCADE3.md): 4,608 stock +16.6%, room-limited
+  +26.5%; 32,768 stock +14.4%, room-limited +18.9%; decode −0.5%…−1.8% at 1024. The reviewer's
+  room-limited question (note 4) answered: 1024 is faster there, not slower.
+- The forced fallback demo: `vram_hog 0 13312` → pool 512-plan 138 slots, 1024-plan 107 < 90%
+  → the line fires, startup survives, a full GEN completes on the 107-slot pool. The 90% floor
+  trips at pool_512 < 310 slots on this card (scratch delta 165.4 MiB ≈ 31 slots).
+- `.scratch/` tooling for the next ticket: `gen_ids.py` (the LCG recipe), `run_speed.sh` (the
+  serve driver: nvidia-smi gate, hog, GEN 200), `cmp_rows.cpp/.cmp_rows` (dump compare),
+  `cudalibs/` (branch + main binaries + CUDA 13 runtime libs), `results.md` (the raw numbers).
+  All gitignored; recreate from this spec when `.scratch/` is cleaned.
+
+## Notes for the implementer (learnings)
 
 - `.scratch/` is cleaned between sessions: the LCG id generator, the driver and the vram_hog
   binary must be recreated from this spec; record each command in the docs section as you run
