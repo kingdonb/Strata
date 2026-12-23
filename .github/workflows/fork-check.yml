@@ -47,6 +47,7 @@ jobs:
             terminal/tests/terminal/test_fork_wolf_release.py \
             terminal/serve/test_cascade3_dialect.py \
             terminal/serve/test_cascade3_kind.py \
+            terminal/serve/test_cascade3_resume.py \
             tools/test_cascade3_reference.py \
             tools/test_cascade3_pack_compare.py
       - name: Cascade-3 engine, CPU build and its tests

@@ -101,6 +101,12 @@ struct C3PrefixRingEntry {
     C3PrefixCheckpoint ck;
     size_t tag = kC3PrefixRingNoTag;  // the caller's buffer-pair index for ck's floats
     uint64_t stamp = 0;               // LRU clock, bumped on every save touching the entry
+    // A prefill's mid-prompt grid checkpoint (c3_ring_save_interior; the CUDA serve's
+    // kC3CheckpointGrid), as opposed to a turn's end-of-prompt save (c3_ring_save).  The engines
+    // keep at most one interior entry per slot, replacing it in place on every grid save, and it
+    // is invisible to the hit and prune rules below - an interior checkpoint's tokens are a
+    // strict prefix of any later prompt that shares them, exactly like a turn checkpoint's.
+    bool interior = false;
 };
 
 struct C3PrefixRing {
@@ -152,6 +158,53 @@ inline size_t c3_ring_save(C3PrefixRing& ring, const std::vector<int>& tokens, i
     e.stamp = ++ring.clock;
     ring.entries.push_back(std::move(e));
     return ring.entries.size() - 1;
+}
+
+// Saves one INTERIOR checkpoint (the serve prefill's grid checkpoint): the ring's existing
+// interior entry is replaced in place - one slot holds at most one interior entry at any time -
+// and no turn checkpoint is ever evicted for it.  With no interior entry yet and room below
+// capacity the save inserts; with the ring at capacity it is SKIPPED (kC3PrefixRingNoTag, no
+// eviction, the caller recycles the pair it filled): the interior checkpoint is an optimization
+// and must never cost a turn checkpoint.  Returns the entry index it lives at afterwards, or
+// kC3PrefixRingNoTag when skipped; a replaced entry whose old pair differs from `tag` reports the
+// old pair through *evicted_tag, like c3_ring_save's.
+inline size_t c3_ring_save_interior(C3PrefixRing& ring, const std::vector<int>& tokens, int kv_pos,
+                                    size_t tag, size_t* evicted_tag) {
+    if (evicted_tag) *evicted_tag = kC3PrefixRingNoTag;
+    for (size_t i = 0; i < ring.entries.size(); ++i) {
+        C3PrefixRingEntry& e = ring.entries[i];
+        if (!e.interior) continue;
+        if (e.tag != tag && evicted_tag) *evicted_tag = e.tag;
+        e.ck.tokens = tokens;
+        e.ck.kv_pos = kv_pos;
+        e.ck.valid = true;
+        e.tag = tag;
+        e.stamp = ++ring.clock;
+        return i;
+    }
+    if (ring.entries.size() >= kC3PrefixRingCapacity) return kC3PrefixRingNoTag;
+    C3PrefixRingEntry e;
+    e.ck.tokens = tokens;
+    e.ck.kv_pos = kv_pos;
+    e.ck.valid = true;
+    e.tag = tag;
+    e.stamp = ++ring.clock;
+    e.interior = true;
+    ring.entries.push_back(std::move(e));
+    return ring.entries.size() - 1;
+}
+
+// Removes the ring's interior entry and reports its tag (a buffer pair to recycle).  The failed
+// interior save's salvage: a save that failed part-copied may have left the pair holding bytes
+// the entry's tokens no longer describe, so the entry cannot survive the failure.
+inline bool c3_ring_drop_interior(C3PrefixRing& ring, size_t* dropped_tag) {
+    for (size_t i = 0; i < ring.entries.size(); ++i) {
+        if (!ring.entries[i].interior) continue;
+        if (dropped_tag) *dropped_tag = ring.entries[i].tag;
+        ring.entries.erase(ring.entries.begin() + static_cast<std::ptrdiff_t>(i));
+        return true;
+    }
+    return false;
 }
 
 // The ring's hit test: the LONGEST valid checkpoint that is a strict prefix of the prompt -
