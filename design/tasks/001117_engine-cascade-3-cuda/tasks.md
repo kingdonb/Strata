@@ -59,65 +59,72 @@
       retry mechanism) posted to the task thread before the fix work — this turn's closing
       message.**
 
-## Step 2 — the fix
+## Step 2 — the fix — DONE (all validated, see `.scratch/evidence-001117.md`)
 
-- [~] `plan/c3_memory_plan.hpp`: add `kv_tier_bytes`, `plan_kv_growth`
-      (`{to_tier, new_kv_bytes, deficit_bytes, slots_to_release, fits_after_release}`) and
+- [x] `plan/c3_memory_plan.hpp`: `kv_tier_bytes`, `plan_kv_growth`
+      (`{new_kv_bytes, deficit_bytes, slots_to_release, fits_after_release}`) and
       `largest_holdable_tokens` — pure, std-only, header-only like the rest of the plan.
-- [ ] `plan/c3_memory_plan_test.cpp`: pin the arithmetic — the 16 GB field scenario (free
-      14,900 MiB after trunk, BF16, 1 slot: deficit 0 at 16K→32K, the 32K→64K numbers,
-      largest holdable = 131,072), a constrained scenario with `fits_after_release == false`,
-      the quantized-dtype rates, and the ladder walk clamped to the ceiling.
-- [ ] `gpu/c3_gpu_engine.{hpp,cu}`: in `ensure_kv_capacity_`, on `cudaErrorMemoryAllocation`
+      The fallback's trigger is the failed allocation itself; these numbers only report.
+- [x] `plan/c3_memory_plan_test.cpp`: the growth-arithmetic cases — the run-B measured ask
+      (768 MiB at 2 slots), the run-B deficit/release shape (52 slots cover 274.25 MiB), the
+      run-A zero-deficit case, the floor case (fits_after_release false), the empty-pool
+      case, and the startup bound (the field card holds 131,072; a constrained card stops
+      at the 16K rung).
+- [x] `gpu/c3_gpu_engine.{hpp,cu}`: in `ensure_kv_capacity_`, on `cudaErrorMemoryAllocation`
       from the new-tier alloc: release the pool (LRU relabel to empty + `free_dev_`, exactly
       step 3's mechanics), measure and log free/deficit/slots-released, retry the alloc once;
       on success continue (step 3's pool free skips via a local `pool_freed_early`), on second
-      failure unwind partial buffers, rebuild the pool at the old byte size (step 4's
-      decrement loop targeting the old size, 0-slot endgame logged), reset the LRU, set
-      `growth_note_`, return the OOM. Happy path byte-identical to today. **On every failure
-      exit (both attempts): `cudaGetLastError()` once to consume the sticky last-error** —
-      without it the next request fails instantly (run B's mechanism).
-- [ ] `c3_gpu_bridge.{hpp,cu}`: `c3_gpu_bridge_last_note()`; `c3_main.cpp` `prefill_chunk_`
-      composes the clear error line: cudaGetErrorString + the note (token count reached, tier
-      step, needs/free MiB, released slots, the `--ctx` / free-VRAM advice). Same note flows
-      for `restore_slot_kv_prefix`'s growth failure.
-- [ ] Rung log line gains the release note on the fallback path only (no chatty per-rung
-      logging on the happy path).
+      failure unwind partial buffers, rebuild the pool at the old byte size (the decrement
+      loop targeting the old size, 0-slot endgame logged), reset the LRU, set
+      `growth_note_`, return the OOM. Happy path byte-identical to today. The sticky
+      last-error is consumed after the retry AND on every failure exit (a successful
+      cudaMalloc does not clear it — proven by C6B's next request DONE).
+- [x] `c3_gpu_bridge.{hpp,cu}`: `c3_gpu_bridge_last_note()`; `c3_main.cpp` `prefill_chunk_`
+      AND `decode_tok_` compose the clear error line: cudaGetErrorString + the note (token
+      count reached, tier step, needs/free MiB, released slots, the `--ctx` / free-VRAM
+      advice). The note is engine-level, so `restore_slot_kv_prefix`'s growth failure flows
+      through it too.
+- [x] Rung log line gains the release note on the fallback path only (the happy path's rung
+      line is unchanged; the release line carries the plan's slots-to-release vs the actual).
 
-## Step 3 — failure-shape hardening (verified on the constrained setup)
+## Step 3 — failure-shape hardening (verified on the constrained setup) — DONE (C6B)
 
-- [ ] Force a genuine second failure (holder sized so a rung still cannot fit, if reachable):
-      the request fails with the new clear line (token count reached + flag to change), the
-      slot is reusable, and the next request works.
-- [ ] Confirm on the fixed build that the 3 s snap-cache retry now SUCCEEDS through the
-      release path (restore → growth releases the pool → completes), or fails with the clear
-      line when truly impossible.
+- [x] The genuine post-release failure (holder 12,000 MiB, pool 143→71 slots): the 64K→128K
+      rung released ALL 71 slots (0.37 GiB) and the retry still failed; the pool rebuilt at
+      71 slots; the request failed with the clear line (token count 65,536 + measured numbers
+      + the flag to change). Then the short request DONE (sticky-error check) and the 44K
+      long request DONE (second long request works).
+- [x] The 3 s snap-cache retry road: the restore+crossing combination verified at C2C (1
+      slot: `prefix_cache: hit 31744/32768` → RESUME → the decode crosses the rung → DONE).
+      Discovery: the snap cache is per-slot — at --slots 2 consecutive requests alternate
+      slots and a resend MISSES (run B); the restore road needs 1 slot. The pre-fix instant
+      retry failure (sticky error) is fixed: C6B's post-failure request succeeds.
 
-## Step 4 — the startup print
+## Step 4 — the startup print — DONE (verified both ways)
 
-- [ ] `c3_main.cpp`: after `compute_resident_slots`, compute
-      `largest_holdable_tokens(free_b, states, kGpuScratchBytes, kGpuVramReserveBytes, rate,
-      slots, ctx)` and log the one `[c3] gpu:` line when it is below `--ctx` (exact wording in
-      design.md); no line when the plan holds the whole `--ctx`. Verify on the constrained
-      repro (line appears) and on the unconstrained Ada (no line, or the honest bound).
+- [x] `c3_main.cpp` `compute_resident_slots`: `largest_holdable_tokens(...)` logged when
+      below `--ctx`. Verified: holder 12,000 MiB → `[c3] gpu: this plan holds prompts to
+      65536 tokens (--ctx 131072; past it the KV ladder's next rung cannot fit and requests
+      fail)`; holder 2,000 MiB (the plan holds the whole ceiling) → 0 such lines.
 
-## Validation (each result appended to `.scratch/evidence-001117.md`)
+## Validation — DONE (see `.scratch/evidence-001117.md`)
 
-- [ ] Standalone CPU build + ctest green: `.venv/bin/cmake -S engine/src/cascade3 -B
-      .scratch/build-c3 -G Ninja && .venv/bin/cmake --build .scratch/build-c3 -j &&
-      .venv/bin/ctest --test-dir .scratch/build-c3 --output-on-failure` (record the count,
-      e.g. `ctest 15/15`). Skip `tools/check --only py-tests` and full `tools/check`.
-- [ ] Cleanroom: `python3 tools/check_no_ggml.py --sources` → 0 problems.
-- [ ] Docker CUDA compile green for sm_89 and sm_120 (`-Wall -Wextra`, no new warnings);
-      refresh `.scratch/cudalibs/` from the fixed build.
-- [ ] `--path-parity --parity-tokens-file tools/cascade3_prompts/prose-02-short.ids`: output
-      unchanged against the baseline `main` binary (diff the two runs).
-- [ ] The one-shot GPU run: the 44,000-token prompt completes on the constrained setup;
-      record prefill ms and decode tok/s before the 32K→64K rung and after it (the pool is
-      cold post-growth — report the slowdown explicitly); then the second long request after a
-      forced failure works (the Done-when line).
-- [ ] Changed-line count under 600 (`git diff --stat main...HEAD`); if the fix grew past it,
-      stop with steps 1, 3, 4 green and say so in the task.
+- [x] Standalone CPU build + ctest green: **ctest 18/18** on the merged tree (the plan test
+      carries the new growth-arithmetic checks). `tools/check --only py-tests` and full
+      `tools/check` skipped per the guidelines (C++/CUDA-only change).
+- [x] Cleanroom: `python3 tools/check_no_ggml.py --sources` → 0 problems.
+- [x] Docker CUDA compile green for sm_89 and sm_120, `-Wall -Wextra`, 0 warning lines in
+      the touched TUs; the merged tree (post main-merge 48f9ffceb) rebuilds clean at sm_89;
+      `.scratch/cudalibs/` refreshed from the fixed build.
+- [x] `--path-parity` on prose-02-short.ids: baseline (978872a4b) vs fixed — identical
+      modulo the pack-fill wall-clock line; every parity number byte-identical.
+- [x] The GPU matrix (each run's numbers in the evidence file): C1 the 44K prompt completes
+      through the fallback (prefill 148,042 ms / 298.5 tok/s); C2 the decode-road growth;
+      C2C the restore-road crossing; C4 the decode dip (26.2 tok/s first 200 after the rung
+      vs 27.6 tok/s over 2,200 — ~5.5%, refilled by the request's own prefill); C5 the 72K
+      prompt completes past 65,536 (two fallback firings); C6 three rungs three releases;
+      C6B the genuine post-release failure + clear line + recovery.
+- [x] Changed-line count: 286 vs main (266+/20−) — under 600.
 
 ## PR
 

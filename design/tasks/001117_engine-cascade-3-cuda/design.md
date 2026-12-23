@@ -254,6 +254,36 @@ If the fix grows past 600 lines: stop after steps 1, 3 and 4 (repro + clear erro
 print, all green), push, and say in the task that the pool-release fallback needs its own
 ticket.
 
+## Implementation notes (found while building it)
+
+- The fallback's trigger is exactly `alloc_rc == cudaErrorMemoryAllocation` from step 1's
+  alloc (with `pool_before > 0`); `plan_kv_growth`'s numbers appear only in the release log
+  line and the OOM note, never in a condition. Measured on the runs: the release/retry
+  succeeded at ask 768 (pool 10.41 GiB), 1,536 (pool 10.09 and 5.25 GiB), and failed
+  honestly at 1,536 with pool 0.37 GiB (C6B) — the trigger-on-the-alloc rule held in every
+  case.
+- The sticky last-error must be consumed **after the retry too**, not only on the failure
+  exits: a successful cudaMalloc does NOT clear the last error, so a growth that failed once
+  then succeeded would otherwise poison the request's next error check. One
+  `cudaGetLastError()` right after the retry, plus one on every failure exit (including the
+  pool-rebuild road), covers it — proven by C6B's short request DONE right after the failed
+  one.
+- The growth also fires from **decode** (a request whose prompt ends exactly on a rung: the
+  first generated token crosses). C2 exercised it; the fallback behaves identically.
+- The host snap cache is **per-slot**: at `--slots 2` consecutive requests alternate slots,
+  so a same-prompt resend MISSES (lcp=0, run B) while at 1 slot it hits (RESUME, run A).
+  The restore-road test (C2C) therefore runs at 1 slot, prefill-only first so the tier is
+  still 32,768 when the restored request's decode crosses.
+- CUDA graph recapture after each growth eats ~94 MiB (measured: free 490 → 396 across two
+  rungs) — the biggest named slice of the "unplanned consumer" bucket.
+- The C6 holder arithmetic, measured: free_at_measure = 20,475 − holder − ~6.5 GiB (the
+  BF16 trunk + embed/lm_head the plan line understates at 4.5 bpw); pool = (free_at −
+  accounting 1,050 MiB)/5.6 MiB. The post-release failure condition is free + pool < ask:
+  holder 12,000 MiB (pool 143→71 slots) is where the 1,536 MiB ask stops fitting; holder
+  7,000 MiB still covers every rung.
+- The C-matrix results live in `.scratch/evidence-001117.md` (this sandbox's scratch, not
+  committed); the PR body carries the numbers that matter.
+
 ## Learnings for the next agent (codebase notes)
 
 - Cascade-3's growth pipeline already cold-starts the expert pool on EVERY successful rung
