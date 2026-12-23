@@ -520,7 +520,7 @@ class RunConfigs(PolicyCase):
         self.assertIsNone(tp.config_file_refusal(files["inkling"]))
         self.assertEqual(tp.config_file_refusal(files["images"]), "train-images")
         self.assertEqual(tp.config_file_refusal(files["qwen"]), "train-engine")
-        self.assertEqual(tp.config_file_refusal(files["deepseek"]), "arch")            # upstream's own reason for the model it retired
+        self.assertEqual(tp.config_file_refusal(files["deepseek"]), "train-arch")     # upstream un-retired DeepSeek in 0.2.39 (retired.py is a shim), so the train's refusal is the only one now - and a deepseek_v41 config is still refused
         self.assertIsNone(tp.config_file_refusal(self.tmp / "missing.json"))
         (self.tmp / "half.json").write_text("{", encoding="utf-8")
         self.assertIsNone(tp.config_file_refusal(self.tmp / "half.json"))
@@ -1029,9 +1029,9 @@ class Hooks(PolicyCase):
         for word, fam in ((INKLING, None), (NEMOCHONK, None), ("SQ-15", INKLING), ("UD-Q4_K_XL", INKLING), ("Ultra", NEMOCHONK), ("Q2_0", None), ("ud-q8_k_xl", INKLING)):
             self.assertFalse(r.is_name(word, fam), (word, fam))
         self.assertTrue(r.is_name("UD-Q4_K_XL", "unsloth"))
-        self.assertTrue(r.is_name(r.TAG + "-ud-q8_k_xl"))                      # upstream's own DeepSeek names, which the policy does not list
-        self.assertTrue(r.is_name("ud-q8_k_xl"))
-        self.assertEqual(r.config_reason({"arch": "deepseek_v41", "exe": "component:strata-inkling"}), "arch")
+        self.assertTrue(r.is_name(r.TAG + "-ud-q8_k_xl"))                      # upstream's own DeepSeek names, which the policy does not list (the hook carries the retired tag)
+        self.assertFalse(r.is_name("ud-q8_k_xl"))                               # upstream un-retired DeepSeek in 0.2.39: the ambiguous size name is no longer refused alone (a shared size name is not an identity; the catalog and the arch/engine checks still answer a DeepSeek model)
+        self.assertEqual(r.config_reason({"arch": "deepseek_v41", "exe": "component:strata-inkling"}), "train-arch")   # was upstream's "arch" (the model it retired); the shim accepts it now, so the train's refusal is the only one
         for _fam, cfg in RunConfigs.ALLOWED:
             self.assertIsNone(r.config_reason(cfg), cfg)
         for why, cfg in RunConfigs.REFUSED:
@@ -1062,8 +1062,9 @@ class Hooks(PolicyCase):
         self.tp.hook("retired", vars(r))
         self.assertEqual((r.is_name, r.config_reason, r.title), first)
         self.assertIs(r.is_name.__wrapped__, upstream["is_name"])
-        for same in ("folder_reason", "config_file_reason", "refusal", "row_line", "own_files", "server_line", "left_as_is", "read_config"):
+        for same in ("folder_reason", "refusal", "row_line", "own_files", "server_line", "left_as_is", "read_config"):
             self.assertIs(getattr(r, same), upstream[same], same)
+        self.assertIsNot(r.config_file_reason, upstream["config_file_reason"])   # upstream un-retired DeepSeek in 0.2.39: its config_file_reason is a None stub now, so the hook wraps it to read the file and judge it as the train does
         self.assertEqual(self.tp.applied(), {"retired": ["retired_under_test", "retired_under_test"]})
 
     def test_start_excluded_allow_leaves_installed_models_to_start(self):
@@ -1072,7 +1073,7 @@ class Hooks(PolicyCase):
         self.tp.hook("retired", vars(r))
         self.assertIsNone(r.config_reason(RunConfigs.REFUSED[0][1]))
         self.assertTrue(r.is_name("qwen"))                                     # a new choice of it is still refused
-        self.assertEqual(r.config_reason({"arch": "deepseek_v41"}), "arch")
+        self.assertIsNone(r.config_reason({"arch": "deepseek_v41"}))            # upstream un-retired DeepSeek in 0.2.39: its own refusal is gone, and under start_excluded=allow the train's does not fire either
 
     def test_own_files_of_another_family_are_refused_by_upstreams_own_reading_of_them(self):
         class ProfileError(Exception):
@@ -1480,7 +1481,7 @@ class Hooks(PolicyCase):
         paths = self.server_configs()
         ns, seen, _main, shape_rule = self.server()
         refused = {"smoke": "train-engine", "qwen": "train-engine", "q4lite": "train-arch", "bare_hy4": "train-arch", "images": "train-images", "fallback": "train-engine",
-                   "deepseek": "arch"}
+                   "deepseek": "train-arch"}      # was upstream's "arch" for the model it retired; upstream un-retired DeepSeek in 0.2.39, so the train's reason is the only one
         for name, why in refused.items():
             before = paths[name].read_bytes()
             for line in (["--engine", "strata", "--config", str(paths[name])], ["--config", str(paths[name])], [f"--config={paths[name]}", "--port", "0"],
@@ -2148,7 +2149,7 @@ class BakedCopy(unittest.TestCase):
                                                          "Inkling-2-Mini (Thinking Machines), NemoChonk-Nano-95B-A7B (Mistral AI), Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA) and Meta Muse-Glimmer 1.5 30B (Meta Superintelligence Labs). "), baked["instructions"])
         self.assertIn("Call strata_status first.", baked["instructions"])
         self.assertNotRegex(baked["instructions"], r"\d GB")                     # (upstream's download size is another model's)
-        self.assertEqual(sorted(baked["pruned"]["strata_setup_for_mcp"]), ["FAMILIES", "HY4_FAMILIES", "LING32_FAMILIES", "OWN_PATH_FAMILIES", "QWEN4_FAMILIES"])
+        self.assertEqual(sorted(baked["pruned"]["strata_setup_for_mcp"]), ["DSV41_FAMILIES", "FAMILIES", "HY4_FAMILIES", "LING32_FAMILIES", "OWN_PATH_FAMILIES", "QWEN4_FAMILIES"])
 
     def test_3_the_catalogs_own_layers_hold_without_setups_pruning(self):
         """setup.py's hook takes the other families out of setup's tables when the catalog loads it, and that hides what the catalog's own hook does:
