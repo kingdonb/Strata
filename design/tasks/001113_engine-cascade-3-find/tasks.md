@@ -40,6 +40,17 @@
       every run. The drift does not show on 64 ids — escalated to the full prose-02.ids
       (263 ids) × 5 pool ON + × 5 pool OFF (running). Pool ON vs OFF DO differ
       (CPU-vs-card arithmetic for spilled experts is visible) — but no run-to-run drift.
+      ESCALATION RESULT (263 ids, per the reviewer's approved rule): same — pool ON
+      `dd9151cf…` ×10 (incl. pass 2), pool OFF `baa11c89…` ×10, no drift; graphs-ON plain
+      runs (gon ×5) reproduce the dump runs' report exactly. Escalated one more step to
+      the 001105 shape: a 4,608-id prompt (nine 512-chunks,
+      `prose-02-4608.ids` tiled from prose-02.ids) — 5 fresh runs default env ALL
+      IDENTICAL (flips 14, max_abs 12.02, mean_abs 0.2366) and the both-switches runs
+      running. No drift in the path-parity harness at any length tried (64/263/4,608),
+      either road, either pool setting. The remaining candidate is timing: the pool's
+      H2D-overlap promote path racing only under miss-heavy pressure or contention —
+      miss-heavy runs (`--vram-experts-mb 200`, the 001072 recipe) queued next, plus
+      dump-timing-perturbed runs whose block dumps bisect the race if it fires.
 - [ ] A.2: in-process double prefill from one `reset_slot` (`--parity-prefill-twice`);
       compare; record whether pass 2 reproduces pass 1.
 - [ ] A.3: block bisect between two prefill runs (`blocks_prefill.bin` vs
