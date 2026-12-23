@@ -199,10 +199,10 @@ start by hand or from a branch the fork does not use.
 job, in this order:
 
 1. The cleanroom check (`check_no_ggml.py --sources`).
-2. Every tracked Python file is compiled with the job's Python 3.12. No `.pyc` is written, and no package is
-   installed first. A file that does not compile fails the check with its name, its line and the error. No path is
-   left out: the only Python under `engine/third_party` is `strata-gguf-py`, and it asks for Python 3.10 or newer,
-   as Strata does.
+2. Every tracked Python file (`*.py`, and `tools/check`, the one Python script without the extension) is compiled
+   with the job's Python 3.12. No `.pyc` is written, and no package is installed first. A file that does not
+   compile fails the check with its name, its line and the error. No path is left out: the only Python under
+   `engine/third_party` is `strata-gguf-py`, and it asks for Python 3.10 or newer, as Strata does.
 3. `node --check` on the plain JavaScript that ships: the web page's own scripts (`terminal/serve/web/*.js`) and the
    app's Node host (`.mjs` and `.cjs` under `app/host/server`). The KaTeX bundle under `web/vendor` and TypeScript
    are left out. The step uses the Node of GitHub's image and no `setup-node`: the image's list names Node 22.23.5
