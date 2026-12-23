@@ -31,6 +31,7 @@
 // around 2.1 GB with its FP32 staging buffer on the Q4G32 path; everything else is far
 // smaller. A full-model run needs the ~55 GB of shards on disk and writes ~18 GB.
 #include "c3_q8g32.hpp"
+#include "c3_qg64a.hpp"
 
 #include "../loader/c3_safetensors.hpp"
 
@@ -78,8 +79,69 @@ struct Options {
     bool keep_bf16_trunk = false;
     bool q8_trunk = false;
     bool q8_trunk_no_embed = false;
+    std::string expert_dtype = "q4g32";  // the routed-expert format (trunk and exact tensors unaffected)
+    uint8_t expert_code = kC3Q4DtypeQ4G32;
     bool dry_run = false;
 };
+
+// The routed experts' relative-RMS accounting: per tensor (the worst-10 list, the Q8G32 pattern)
+// and per MoE block per role (up/down pooled over the block's 128 matrices - the 23-row table part
+// 2 reads to choose which role gets fewer bits).
+struct ExpertRms {
+    std::string name;
+    double rms = 0.0;  // sqrt(sum(dq - w)^2 / sum(w^2)), dequantized vs the source FP32
+    uint64_t bytes = 0;
+};
+std::vector<ExpertRms> g_expert_rms;
+struct BlockAcc {
+    double sq_err = 0.0;
+    double sq_src = 0.0;
+};
+std::vector<BlockAcc> g_block_up;    // indexed by MoE ordinal (the blocks' natural order)
+std::vector<BlockAcc> g_block_down;
+std::vector<size_t> g_layer_ids;     // the distinct expert layers, in the order the names sort
+
+bool is_expert_code(uint8_t dtype) {
+    return dtype == kC3Q4DtypeQ4G32 || dtype == kC3Q4DtypeQ3G64A || dtype == kC3Q4DtypeQ2G64A;
+}
+
+// The expert tensor's block layer id: the digit run after '.layers.' in a name like
+// 'backbone.layers.17.mixer.experts.3.up_proj.weight'.  False when the name does not carry one.
+bool expert_layer(const std::string& name, size_t& layer) {
+    const size_t p = name.find(".layers.");
+    if (p == std::string::npos) return false;
+    size_t i = p + 8;
+    if (i >= name.size() || !std::isdigit(static_cast<unsigned char>(name[i]))) return false;
+    uint64_t v = 0;
+    while (i < name.size() && std::isdigit(static_cast<unsigned char>(name[i]))) {
+        v = v * 10u + static_cast<uint64_t>(name[i] - '0');
+        ++i;
+    }
+    layer = static_cast<size_t>(v);
+    return true;
+}
+
+// One expert tensor's RMS lands in the per-tensor list and its block's role accumulator.  The
+// blocks' MoE ordinals come from the distinct layer ids in the order the names sort (natural order
+// keeps backbone.layers.N ascending, so first-seen order is the MoE order).
+void record_expert_rms(const std::string& name, double sq_err, double sq_src, uint64_t bytes) {
+    g_expert_rms.push_back({name, sq_src > 0.0 ? std::sqrt(sq_err / sq_src) : 0.0, bytes});
+    size_t layer = 0;
+    if (!expert_layer(name, layer)) return;
+    size_t ordinal = g_layer_ids.size();
+    for (size_t k = 0; k < g_layer_ids.size(); ++k) {
+        if (g_layer_ids[k] == layer) {
+            ordinal = k;
+            break;
+        }
+    }
+    if (ordinal == g_layer_ids.size()) g_layer_ids.push_back(layer);
+    std::vector<BlockAcc>& acc =
+        name.ends_with(".up_proj.weight") ? g_block_up : g_block_down;
+    if (acc.size() <= ordinal) acc.resize(ordinal + 1);
+    acc[ordinal].sq_err += sq_err;
+    acc[ordinal].sq_src += sq_src;
+}
 
 int usage(int rc) {
     std::fputs(
@@ -98,11 +160,15 @@ int usage(int rc) {
         "                        still quantize to Q4G32, the exact tensors stay FP32\n"
         "  --q8-trunk-no-embed   with --q8-trunk: keep the embedding table BF16 (everything else\n"
         "                        in the trunk role still quantizes to Q8G32)\n"
+        "  --expert-dtype NAME   the routed-expert format: q4g32 (4.5 bpw, the default), q3g64a\n"
+        "                        (3.5 bpw, dtype 4) or q2g64a (2.5 bpw, dtype 5).  The trunk and the\n"
+        "                        exact tensors keep their dtypes in every mode; expert widths must\n"
+        "                        divide by 64 for the affine formats\n"
         "  --dry-run             classify and size everything, write nothing\n"
         "  -h, --help            this text\n"
         "\n"
-        "Routed-expert projections always quantize to Q4G32; norms, biases, the router gate,\n"
-        "A_log, dt_bias, D and conv1d stay exact FP32.\n",
+        "Routed-expert projections quantize to the --expert-dtype format (Q4G32 by default); norms,\n"
+        "biases, the router gate, A_log, dt_bias, D and conv1d stay exact FP32.\n",
         stderr);
     return rc;
 }
@@ -182,12 +248,12 @@ struct Job {
 
 // What the pack holds, computed straight from the job list (no write needed).
 struct Stats {
-    size_t tensors[4] = {0, 0, 0, 0};
-    uint64_t bytes[4] = {0, 0, 0, 0};
+    size_t tensors[6] = {0, 0, 0, 0, 0, 0};
+    uint64_t bytes[6] = {0, 0, 0, 0, 0, 0};
     uint64_t expert_matrices = 0;
     uint64_t expert_params = 0;
     uint64_t expert_bf16_bytes = 0;
-    uint64_t expert_q4_bytes = 0;
+    uint64_t expert_q_bytes = 0;
     uint64_t embed_exact_bytes = 0;  // the embedding table(s) as stored BF16/FP32
     uint64_t embed_q8_bytes = 0;     // the embedding table(s) as Q8G32
 };
@@ -195,7 +261,7 @@ struct Stats {
 Stats stats_of(const std::vector<Job>& jobs) {
     Stats st;
     for (const Job& j : jobs) {
-        const size_t d = static_cast<size_t>(j.dtype <= kC3Q4DtypeQ8G32 ? j.dtype : 0);
+        const size_t d = static_cast<size_t>(j.dtype <= kC3Q4DtypeQ2G64A ? j.dtype : 0);
         st.tensors[d] += 1;
         st.bytes[d] += j.data_bytes;
         if (is_embed_name(j.name)) {
@@ -204,13 +270,13 @@ Stats stats_of(const std::vector<Job>& jobs) {
             else
                 st.embed_exact_bytes += j.data_bytes;
         }
-        const bool expert = j.dtype == kC3Q4DtypeQ4G32 && has(j.name, ".experts.") &&
+        const bool expert = is_expert_code(j.dtype) && has(j.name, ".experts.") &&
                             !has(j.name, ".shared_experts.");
         if (expert) {
             st.expert_matrices += 1;
             st.expert_params += j.rows * j.cols;
             st.expert_bf16_bytes += j.rows * j.cols * 2;
-            st.expert_q4_bytes += j.data_bytes;
+            st.expert_q_bytes += j.data_bytes;
         }
     }
     return st;
@@ -295,6 +361,8 @@ const char* dtype_name(uint8_t dtype) {
     case kC3Q4DtypeBF16: return "BF16";
     case kC3Q4DtypeQ4G32: return "Q4G32";
     case kC3Q4DtypeQ8G32: return "Q8G32";
+    case kC3Q4DtypeQ3G64A: return "Q3G64A";
+    case kC3Q4DtypeQ2G64A: return "Q2G64A";
     default: return "?";
     }
 }
@@ -326,7 +394,7 @@ bool write_tensor(std::ofstream& f, const Job& j, const Source& src, std::string
         return false;
     }
     if (j.dtype == kC3Q4DtypeFP32) return write_f32_le(f, v, j.name, err);
-    // Q4G32 and Q8G32: a non-finite weight would poison its group, so reject the tensor up front
+    // every quantized dtype: a non-finite weight would poison its group, so reject the tensor up front
     for (size_t i = 0; i < v.size(); ++i) {
         if (!std::isfinite(v[i])) {
             err = "tensor '" + j.name + "': element " + std::to_string(i) +
@@ -356,12 +424,40 @@ bool write_tensor(std::ofstream& f, const Job& j, const Source& src, std::string
                             j.data_bytes, is_embed_name(j.name)});
         return true;
     }
-    const size_t rb = c3_q4g32_row_bytes(cols);
+    // The routed experts (Q4G32, Q3G64A or Q2G64A): pack row by row and, for the RMS accounting,
+    // dequantize back - every expert dtype is cheap enough to check against its own source while
+    // it packs (the Q4G32 default path now accumulates too, so part 2 gets its reference table).
+    const size_t rb = j.dtype == kC3Q4DtypeQ3G64A  ? c3_q3g64a_row_bytes(cols)
+                      : j.dtype == kC3Q4DtypeQ2G64A ? c3_q2g64a_row_bytes(cols)
+                                                   : c3_q4g32_row_bytes(cols);
     std::vector<uint8_t> row(rb);
+    std::vector<float> dq(static_cast<size_t>(cols));
+    double sq_err = 0.0, sq_src = 0.0;
     for (uint64_t r = 0; r < j.rows; ++r) {
-        c3_q4g32_pack_row(v.data() + r * j.cols, cols, row.data());
+        const float* w = v.data() + r * j.cols;
+        switch (j.dtype) {
+        case kC3Q4DtypeQ3G64A:
+            c3_q3g64a_pack_row(w, cols, row.data());
+            c3_q3g64a_dequant_row(row.data(), cols, dq.data());
+            break;
+        case kC3Q4DtypeQ2G64A:
+            c3_q2g64a_pack_row(w, cols, row.data());
+            c3_q2g64a_dequant_row(row.data(), cols, dq.data());
+            break;
+        default:
+            c3_q4g32_pack_row(w, cols, row.data());
+            c3_q4g32_dequant_row(row.data(), cols, dq.data());
+            break;
+        }
+        for (int c = 0; c < cols; ++c) {
+            const double d = static_cast<double>(dq[static_cast<size_t>(c)]) -
+                             static_cast<double>(w[c]);
+            sq_err += d * d;
+            sq_src += static_cast<double>(w[c]) * static_cast<double>(w[c]);
+        }
         if (!write_all(f, row.data(), rb, j.name, err)) return false;
     }
+    record_expert_rms(j.name, sq_err, sq_src, j.data_bytes);
     return true;
 }
 
@@ -387,6 +483,21 @@ int main(int argc, char** argv) {
             opt.q8_trunk = true;
         } else if (arg == "--q8-trunk-no-embed") {
             opt.q8_trunk_no_embed = true;
+        } else if (arg == "--expert-dtype") {
+            if (i + 1 >= argc) return usage(2);
+            opt.expert_dtype = argv[++i];
+            if (opt.expert_dtype == "q4g32")
+                opt.expert_code = kC3Q4DtypeQ4G32;
+            else if (opt.expert_dtype == "q3g64a")
+                opt.expert_code = kC3Q4DtypeQ3G64A;
+            else if (opt.expert_dtype == "q2g64a")
+                opt.expert_code = kC3Q4DtypeQ2G64A;
+            else {
+                std::fprintf(stderr,
+                             "c3_quantize: --expert-dtype is q4g32, q3g64a or q2g64a, not '%s'\n",
+                             opt.expert_dtype.c_str());
+                return usage(2);
+            }
         } else if (arg == "--dry-run") {
             opt.dry_run = true;
         } else if (!arg.empty() && arg[0] == '-') {
@@ -474,28 +585,33 @@ int main(int argc, char** argv) {
                             std::to_string(t->shape.size()) + " dims (want 2)");
             j.rows = t->shape[0];
             j.cols = t->shape[1];
-            if (j.rows == 0 || j.rows > 0xFFFFFFFFull || j.cols > 0xFFFFFFFFull ||
-                !c3_q4g32_cols_ok(static_cast<int>(j.cols)))
+            if (role == Role::kExpertQ4) j.dtype = opt.expert_code;
+            const int eff_cols = static_cast<int>(j.cols);
+            const bool cols_ok = j.dtype == kC3Q4DtypeQ3G64A ? c3_q3g64a_cols_ok(eff_cols)
+                                 : j.dtype == kC3Q4DtypeQ2G64A ? c3_q2g64a_cols_ok(eff_cols)
+                                                               : c3_q4g32_cols_ok(eff_cols);
+            if (j.rows == 0 || j.rows > 0xFFFFFFFFull || j.cols > 0xFFFFFFFFull || !cols_ok)
                 return fail("tensor '" + name + "' is " + std::to_string(j.rows) + "x" +
                             std::to_string(j.cols) +
                             "; the column count must be positive and a multiple of the group "
-                            "size 32");
-            if (role == Role::kExpertQ4) {
-                j.dtype = kC3Q4DtypeQ4G32;
-            } else if (opt.q8_trunk) {
-                if (is_embed_name(name) && opt.q8_trunk_no_embed) {
-                    // --q8-trunk-no-embed: the table stays exact so the decision is reversible
+                            "size (32, or 64 for the affine expert formats)");
+            if (j.dtype == 0) {
+                // the non-expert quantized roles (trunk), resolved after the gate
+                if (opt.q8_trunk) {
+                    if (is_embed_name(name) && opt.q8_trunk_no_embed) {
+                        // --q8-trunk-no-embed: the table stays exact so the decision is reversible
+                        j.dtype =
+                            t->dtype == loader::C3SfDType::BF16 ? kC3Q4DtypeBF16 : kC3Q4DtypeFP32;
+                    } else {
+                        j.dtype = kC3Q4DtypeQ8G32;
+                    }
+                } else if (opt.keep_bf16_trunk) {
+                    // never lossy: a BF16 source stays BF16, an F32 source stays FP32
                     j.dtype =
                         t->dtype == loader::C3SfDType::BF16 ? kC3Q4DtypeBF16 : kC3Q4DtypeFP32;
                 } else {
-                    j.dtype = kC3Q4DtypeQ8G32;
+                    j.dtype = kC3Q4DtypeQ4G32;
                 }
-            } else if (opt.keep_bf16_trunk) {
-                // never lossy: a BF16 source stays BF16, an F32 source stays FP32
-                j.dtype =
-                    t->dtype == loader::C3SfDType::BF16 ? kC3Q4DtypeBF16 : kC3Q4DtypeFP32;
-            } else {
-                j.dtype = kC3Q4DtypeQ4G32;
             }
             j.data_bytes =
                 j.dtype == kC3Q4DtypeBF16
@@ -505,7 +621,11 @@ int main(int argc, char** argv) {
                            : static_cast<uint64_t>(j.rows) *
                                  (j.dtype == kC3Q4DtypeQ8G32
                                       ? c3_q8g32_row_bytes(static_cast<int>(j.cols))
-                                      : c3_q4g32_row_bytes(static_cast<int>(j.cols))));
+                                      : j.dtype == kC3Q4DtypeQ3G64A
+                                            ? c3_q3g64a_row_bytes(static_cast<int>(j.cols))
+                                            : j.dtype == kC3Q4DtypeQ2G64A
+                                                  ? c3_q2g64a_row_bytes(static_cast<int>(j.cols))
+                                                  : c3_q4g32_row_bytes(static_cast<int>(j.cols))));
         }
         jobs.push_back(std::move(j));
     }
@@ -540,7 +660,7 @@ int main(int argc, char** argv) {
     std::printf("c3_quantize: %s -> %s%s\n", opt.input.c_str(), opt.out.c_str(),
                 opt.dry_run ? " (dry run: nothing written)" : "");
     std::printf("  tensors: %zu total:", jobs.size());
-    for (int d = 0; d < 4; ++d)
+    for (int d = 0; d < 6; ++d)
         std::printf(" %d x %s / %s B", static_cast<int>(st.tensors[static_cast<size_t>(d)]),
                     dtype_name(static_cast<uint8_t>(d)),
                     gib(st.bytes[static_cast<size_t>(d)]).c_str());
@@ -550,15 +670,16 @@ int main(int argc, char** argv) {
                     gib(opt.q8_trunk_no_embed ? st.embed_exact_bytes : st.embed_q8_bytes).c_str(),
                     opt.q8_trunk_no_embed ? "kept BF16" : "quantized",
                     gib(st.bytes[static_cast<size_t>(kC3Q4DtypeQ8G32)]).c_str());
-    const double ratio = st.expert_q4_bytes != 0
+    const double ratio = st.expert_q_bytes != 0
                              ? static_cast<double>(st.expert_bf16_bytes) /
-                                   static_cast<double>(st.expert_q4_bytes)
+                                   static_cast<double>(st.expert_q_bytes)
                              : 0.0;
-    std::printf("  routed experts: %llu matrices, %llu weights: BF16 %s GiB -> Q4G32 %s GiB "
+    std::printf("  routed experts: %llu matrices, %llu weights: BF16 %s GiB -> %s %s GiB "
                 "(%.2fx smaller)\n",
                 static_cast<unsigned long long>(st.expert_matrices),
                 static_cast<unsigned long long>(st.expert_params),
-                gib(st.expert_bf16_bytes).c_str(), gib(st.expert_q4_bytes).c_str(), ratio);
+                gib(st.expert_bf16_bytes).c_str(), dtype_name(opt.expert_code),
+                gib(st.expert_q_bytes).c_str(), ratio);
     std::printf("  pack size: %s B (header %d B + table %d B/entry + data)\n", gib(total).c_str(),
                 static_cast<int>(kC3Q4HeaderBytes), static_cast<int>(kC3Q4EntryBytes));
 
@@ -598,6 +719,30 @@ int main(int argc, char** argv) {
         return fail("closing '" + opt.out + "' failed (disk full?)");
     }
     std::printf("  written\n");
+    if (!g_expert_rms.empty()) {
+        std::sort(g_expert_rms.begin(), g_expert_rms.end(),
+                  [](const ExpertRms& a, const ExpertRms& b) { return a.rms > b.rms; });
+        std::printf("  %s reconstruction (relative RMS, dequantized vs source), worst 10 of %zu:\n",
+                    dtype_name(opt.expert_code), g_expert_rms.size());
+        for (size_t i = 0; i < g_expert_rms.size() && i < 10; ++i)
+            std::printf("    %.3e  %s (%llu B)\n", g_expert_rms[i].rms,
+                        g_expert_rms[i].name.c_str(),
+                        static_cast<unsigned long long>(g_expert_rms[i].bytes));
+        if (!g_layer_ids.empty()) {
+            std::printf("  per MoE block (%zu MoE blocks), up_proj vs down_proj:\n",
+                        g_layer_ids.size());
+            std::printf("    block  up_proj      down_proj\n");
+            for (size_t b = 0; b < g_layer_ids.size(); ++b) {
+                const auto rms_of = [&b](const std::vector<BlockAcc>& v) {
+                    return b < v.size() && v[b].sq_src > 0.0
+                               ? std::sqrt(v[b].sq_err / v[b].sq_src)
+                               : 0.0;
+                };
+                std::printf("    %2zu     %.4e   %.4e\n", b, rms_of(g_block_up),
+                            rms_of(g_block_down));
+            }
+        }
+    }
     if (!g_q8_rms.empty()) {
         std::sort(g_q8_rms.begin(), g_q8_rms.end(),
                   [](const Q8Rms& a, const Q8Rms& b) { return a.rms > b.rms; });
