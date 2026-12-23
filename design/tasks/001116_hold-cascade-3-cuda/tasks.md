@@ -1,8 +1,12 @@
 # Implementation Tasks: Cascade-3 CUDA: measure and remove prefill host sync stalls
 
-- [ ] Confirm the hold is lifted (prefill investigation `spt_01mafze2kbnwhf5fkd4skdp75s` merged) before any code or measurement work
+Scope (2026-12-23, from the user): Part 1 only. The Part-2 items below stay blocked until the
+KV-ladder OOM ticket `spt_01mahrfc5phcmmd304wqadpwxv` has merged.
+
+- [x] Confirm the hold is lifted (user steered 2026-12-23: Part 1 proceeds; Part 2 held on the KV-ladder ticket)
+- [x] Environment recon: GPU free (19.4 GiB free, one 85 MiB foreign process left alone), Docker present (CUDA image pulling), HF reachable, 165 GB disk, venv cmake/ninja ready
 - [ ] Re-run the static sync-site audit on the PR base commit (`grep -n "cudaStreamSynchronize\|cudaEventSynchronize\|cudaDeviceSynchronize" engine/src/cascade3/gpu/c3_gpu_engine.cu`) and confirm the 20-site table from design.md still matches
-- [ ] Check `nvidia-smi` is free; obtain the Q4G32 pack into `.scratch/` (download `kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata`, or build the labeled synthetic real-shaped pack as fallback); record size and checksum
+- [ ] Check `nvidia-smi` is free before every run (wait-5-min-up-to-6-times policy); obtain the Q4G32 pack into `.scratch/` (download `kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata`, or build the labeled synthetic real-shaped pack as fallback); record size and checksum **[download started in background]**
 - [ ] Write the measurement harness under `.scratch/`: 4,608-token LCG prompt file, serve stdin driver (`GEN 1 seed=77 <ids>`), PP-line parser, 3 fresh-process runs
 - [ ] Write the env-gated sync profiler patch locally (`STRATA_C3_SYNC_PROF=1`, per-site ids + blocked-ns, stderr log); keep it uncommitted for now
 - [ ] Build `strata-cascade3` with `-DSTRATA_CASCADE3_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89` in the CUDA 13.0.2 Docker image; stage binary + CUDA libs under `.scratch/cudalibs/`; smoke-run a short prompt

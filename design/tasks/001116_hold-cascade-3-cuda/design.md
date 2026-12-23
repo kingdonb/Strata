@@ -84,6 +84,9 @@ bucket). The realistic shape is to **keep the GPU fed across the sync**.
 
 ## Part 2 design (only if the gate opens)
 
+**Blocked (scope change 2026-12-23):** not started until the KV-ladder out-of-memory ticket
+`spt_01mahrfc5phcmmd304wqadpwxv` has merged; this ticket runs Part 1 only until then.
+
 - **P2a — hoist the shared-expert chain across the routing sync (~10-20 lines).** The shared
   expert's three GEMMs + SiLU + convert (L4279-4287) depend only on `d_x_bf16_chunk_`, which
   exists before the sync. Enqueue them right after the ids D2H copy (L3977), before

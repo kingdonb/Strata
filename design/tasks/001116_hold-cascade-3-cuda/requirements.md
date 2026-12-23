@@ -12,6 +12,12 @@ measured how much of a Cascade-3 prefill's wall time is spent blocked in host sy
 **HOLD:** do not start any work until the prefill investigation
 `spt_01mafze2kbnwhf5fkd4skdp75s` is merged. This spec may be written and reviewed meanwhile.
 
+**Scope change (2026-12-23, from the user):** work proceeds with **Part 1 (measure) only**.
+Part 2 is additionally blocked until the KV-ladder out-of-memory ticket
+`spt_01mahrfc5phcmmd304wqadpwxv` — which also works in `c3_gpu_engine.cu` and on the shared GPU —
+has merged, so a Part-2 PR cannot collide with its in-flight changes. `nvidia-smi` is checked
+before every GPU run and the foreign process (if any) is left alone.
+
 ## User stories
 
 1. As a fork maintainer, I want the per-site count and blocked-milliseconds of every host sync
