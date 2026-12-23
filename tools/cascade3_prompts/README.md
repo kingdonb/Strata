@@ -4,6 +4,13 @@ Six fixed inputs for the pack-vs-pack quality harness
 (`docs/CASCADE3.md`, "Comparing two packs"): every quant ticket measures the
 same files, so its numbers land next to the earlier tickets'.
 
+One derived repro input, not one of the six and covered by no `.txt`:
+`prose-02-4608.ids` — the first 4,608 ids of twenty tiled copies of
+`prose-02.ids` (nine full 512-token serving chunks), the multi-chunk
+reproduction prompt the prefill-vs-decode ticket's run-to-run protocol uses
+(`docs/CASCADE3.md`, "Prefill path vs decode path"). Regenerate it by tiling;
+nothing in it is hand-authored.
+
 Each pair is one prompt in two forms:
 
 - `NAME.txt` — the text, written fresh for this repository (two expository
