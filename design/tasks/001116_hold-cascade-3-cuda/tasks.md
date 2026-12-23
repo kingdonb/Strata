@@ -17,7 +17,7 @@ measures 98-99% busy during the window) — close with the numbers, no engine ch
 Deliverable: one docs-only PR with a `docs/CASCADE3.md` section. The profiler patch stays out of
 the tree (saved at `Strata/.scratch/syncprof/sync_prof.patch`); `c3_gpu_engine.cu` untouched.
 
-- [ ] Branch: create `feature/001116-cascade-3-cuda-measure`, merge `origin/main` (name the commit in the PR)
-- [ ] docs/CASCADE3.md: the "Host syncs in prefill" section (under 80 lines): the firing sites' table (count, ms each, share), the five runs' prefill/blocked ms, the 98-99% utilization reading + how it was sampled, the no-target conclusion for upstream 421e3dc85 (argmax piggyback already present; between-chunk syncs are 2 tiny saves), the command + machine, the Not run list (RTX 5060 Ti), the keep-the-GPU-fed future-ticket line with no number promised
-- [ ] Validate: the docs check(s) + `python3 tools/check_no_ggml.py --sources` = 0 problems
-- [ ] Push the branch and propose the PR ([Docs] title; body lists what was run and what was not, with counts)
+- [x] Branch: `feature/001116-cascade-3-cuda-measure` created, exactly at `origin/main` (`d790adec9`, PR #174's merge) — no rebase needed, mergeable
+- [x] docs/CASCADE3.md: the "Host syncs in prefill" section (46 added lines, under the 80-line budget): the firing sites' table (207 routing readbacks ~23.2 ms each = 99.6%, tail argmax 14-15 ms, interior save 11.3-11.6 ms), the five runs (prefill 5133-5149 ms, blocked 4808-4851 ms, 93.7-94.2%), the 98-99% utilization reading + 200 ms sampling method, the no-target conclusion for upstream 421e3dc85, the command + machine + pack hash, the Not run list (RTX 5060 Ti, Metal, sm_120), the keep-the-GPU-fed future-ticket line. No profiler patch in the tree; `c3_gpu_engine.cu` untouched
+- [x] Validate: `python3 tools/check_no_ggml.py --sources` = 0 problems (74 files carry provenance wording); `.venv/bin/python tools/check --only docs` passed 7/7
+- [x] Branch pushed (`51fe25b96`); PR proposed: "[Docs] Cascade-3: host syncs in prefill, measured (blocked 94%, GPU 98-99% busy)" — awaiting the user's approval to open
