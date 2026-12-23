@@ -32,7 +32,7 @@ jobs:
           python-version: '3.12'
       - name: Cleanroom (check_no_ggml)
         run: python tools/check_no_ggml.py --sources
-      # A syntax gate, before anything is installed: a file that a merge left half-joined is named here in seconds.
+      # Two syntax gates, before anything is installed: a file that a merge left half-joined is named here in seconds.
       # The v0.2.41 sync merge (80d52c66f) left an unclosed call in terminal/strata_cli/launch/catalog.py, no check
       # went red, and a person reading the pull request found it. compile() is what py_compile does, without the .pyc.
       # No path is left out: the only Python under engine/third_party is strata-gguf-py, which asks for Python 3.10 or
@@ -59,6 +59,24 @@ jobs:
           print(f"{len(names)} tracked Python files, {bad} did not compile (Python {sys.version.split()[0]}, {time.monotonic() - start:.1f} s)")
           sys.exit(1 if bad or not names else 0)
           PY
+      # The same for the plain JavaScript that ships: the web page's own scripts and the app's Node host (.mjs, .cjs).
+      # Left out: the KaTeX bundle under web/vendor (not ours, never edited here) and TypeScript (the host's typecheck).
+      # It uses the Node the image carries (22.23.5 in image 20261129.29.1) and no setup-node. The app asks for Node
+      # 24.12 to run: if this step fails on syntax only a newer Node reads, the step needs that Node; the file is fine.
+      - name: The shipped plain JavaScript parses (node --check)
+        run: |
+          node --version
+          failed=0
+          for spec in ':(glob)terminal/serve/web/*.js' 'app/host/server/*.[cm]js'; do
+            checked=0
+            while IFS= read -r -d '' file; do
+              checked=$((checked + 1))
+              node --check "$file" || { failed=$((failed + 1)); echo "::error file=$file::$file does not parse (node --check)"; }
+            done < <(git ls-files -z -- "$spec")
+            echo "$spec: $checked file(s) checked"
+            [ "$checked" -gt 0 ] || { failed=$((failed + 1)); echo "::error::No tracked file matches $spec: name the folder it moved to."; }
+          done
+          [ "$failed" -eq 0 ]
       - name: Python packages for the tests
         run: python -m pip install -r terminal/requirements.txt -r terminal/requirements-dev.txt
       - name: The fork's own tests (Cascade-3 control and serving, the Wolf train, the fork's run configs)
