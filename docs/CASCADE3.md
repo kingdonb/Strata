@@ -1149,6 +1149,20 @@ would have to change before trying again is the code assignment, not the machine
 codes fit these weight distributions better (the Lloyd-Max table format, part 2's experiment) and
 - if that lands close - a mixed-by-role split judged on part 2's own numbers. No promise.
 
+## Page-aligned routed experts: `--align-experts` (2026-12-23)
+
+`c3_quantize --align-experts 16384` starts each routed expert (its two matrices, back to back) on a file
+offset that is a multiple of 16,384 bytes. 16 KiB is one memory page on Apple Silicon, so the Metal engine,
+which maps the pack and wraps its matrices without copying them, can wrap one buffer per expert that
+starts at the expert's first byte; it is also a multiple of Linux's 4 KiB page. The flag is off by default,
+and the default pack is the same file as before, byte for byte. With it only zero bytes are added, and the
+header records the alignment, so an engine built before the flag refuses such a pack with a clear line.
+
+Cost, by arithmetic, not measured: under 16 KiB of padding per expert and 2,944 routed experts, so under
+46 MiB on the 19.51 GiB pack. Likely about 20 MiB: one Q4G32 expert is 5,612,544 B (342 pages and 9,216 B),
+so an expert that follows another one pads 7,168 B. `--dry-run` prints the exact figure. Not run: the
+real pack with the flag, any GPU run, any CUDA compile, the Metal reader's use of the alignment.
+
 ## Status
 
 | Step | State |
