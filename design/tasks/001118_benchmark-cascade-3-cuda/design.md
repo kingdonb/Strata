@@ -167,3 +167,31 @@ with their machine, no claims without a measurement.
   route experts near-uniformly — label the prompt shape when reporting hit rates.
 - Rebase onto `main` before the PR and name the commit; the KV fix (#180) is the reason
   32,768-token runs work at all.
+
+## Implementation results (2026-12-23)
+
+Everything measured; headline numbers (medians of 3, sandbox Ada, pack sha256 7078e81d…d6b09):
+
+- Profiler overhead: unset 5,072/5,103/5,082 ms vs set 5,173/5,144/5,155 ms on the 4,608 prompt
+  = **+1.4%** (under the reviewer's 2% gate — no caveat needed next to tables).
+- 4,608 (chunk 512): 5,082 ms ≈ 907 tok/s. Whole-prompt shares: resident GEMMs 57%
+  (chunk 1 alone is 90% — the pool cold fill, 12.33 GiB at a 5.5% hit rate), attention 18%,
+  Mamba-2 15%. Idle (routing wake + bucketing) 7.6-10 ms/chunk (1-2%).
+- 32,768: 69,656 ms ≈ 470 tok/s; **attention 64% of the whole prefill** (80% of the last chunk,
+  linear in position: 35 ms/chunk at pos 1,024 → 1,376 at 32,768); Mamba-2 flat 85-91 ms/chunk.
+- Room-limited (`vram_hog 0 4096 3600`, 15,369 of 20,475 MiB free, pool 1,784 slots vs 2,592):
+  654-671 tok/s (−28%), steady hit rate 70% vs 92-95%, 41.7 GiB streamed vs 18.1.
+- Knob (constants patched locally, reverted): chunk 1,024 → 980 tok/s at 4,608 (+9.6%) and
+  528.7 at 32,768 (+12.4%), pool 2,510 slots (−82). Timeouts: 300 s (4,608), 600 s (32,768),
+  sized from smoke runs (20 s / 83 s wall incl. load).
+- Plain answer: attention is the architecture-forced part (no DSA in the model; NemoChonk's is
+  sparse top-2048). The Mamba-2 sequential scan is a kernel-design gap, not forced (reference
+  chunk-128 scan / NemoChonk `gdp_wy` parallelize over time); its ceiling is 8-15%.
+
+Patch shape that worked: static function-locals + a `bp_flush` lambda inside `prefill_chunk`
+(178 added lines, env-gated `STRATA_C3_BLOCK_PROF=1`, events per segment, flush at next chunk's
+start + at the tail syncs). Watch out: `cudaEventElapsedTime` takes `float*` (not double);
+venv cmake inside the container must be the real ELF at
+`.venv/lib/python3.13/site-packages/cmake/data/bin/cmake` (the bin shim's shebang does not
+resolve there); `docker run` twice can silently double-launch background jobs — check
+`nvidia-smi --query-compute-apps` before assuming.

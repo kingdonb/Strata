@@ -38,21 +38,24 @@
 
 ## Reading + write-up
 
-- [ ] Read (do not copy): `ncx_expert_grouped.inc` / `ncx_expert_grouped_i8.inc` + the ADA
+- [x] Read (do not copy): `ncx_expert_grouped.inc` / `ncx_expert_grouped_i8.inc` + the ADA
       arch-table claims; the Tmax clamp ladder (`ncx_main.cu:1529-1553`) + `default_tmax`
       table; the `[pp-pool]` borrow path (`ncx_main.cu:522-545`, `2886-2957`). Note the
       `ncx_iq_experts.cuh` name correction.
-- [ ] Write the three paragraphs (equivalent? worth-at-most from the measured share), the
+- [x] Write the three paragraphs (equivalent? worth-at-most from the measured share), the
       plain answer on the two forced-architecture candidates (with numbers), and rank ≤3
       follow-up tickets by attacked share (no speed promise).
-- [ ] Add the "Where prefill time goes" section to `docs/CASCADE3.md` (≤120 lines, per the
-      deliverable shape in design.md); keep every number with its machine and command.
+- [x] Add the "Where prefill time goes" section to `docs/CASCADE3.md` (119 lines added, under
+      the 120-line budget); every number with its machine and command; timeouts stated
+      (300 s / 600 s); profiler-overhead check stated (+1.4%, under 2%); room-limited free
+      VRAM + pool slots stated (15,369 of 20,475 MiB free, 1,784 slots).
 
 ## Close-out
 
-- [ ] Revert every engine patch; verify `git status` shows no changes outside `docs/`; run
-      `python3 tools/check_no_ggml.py --sources` and the docs check; clean `.scratch/` of
-      large artifacts (keep the small results files).
-- [ ] Rebase onto `main` (name the commit), push to kingdonb/Strata, open the PR:
-      title `[Benchmark] Cascade-3 CUDA: where prefill time goes, by block kind`, body with
+- [x] Revert every engine patch; verify `git status` shows no changes outside `docs/`; run
+      `python3 tools/check_no_ggml.py --sources` (0 problems) and the docs check (passed);
+      scratch holds only results/logs + the reusable pack and binaries.
+- [x] Branch cut from and up to date with `main` `0f6fb4ce5` (mergeable); pushed
+      `feature/001118-cascade-3-cuda-prefill`; PR: title
+      `[Benchmark] Cascade-3 CUDA: where prefill time goes, by block kind`, body with
       the run list (command + machine + count each) and the Not-run list (RTX 5060 Ti, Metal).
