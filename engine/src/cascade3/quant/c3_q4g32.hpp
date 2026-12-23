@@ -293,13 +293,23 @@ enum : uint8_t {
     kC3Q4DtypeFP32 = 0,
     kC3Q4DtypeBF16 = 1,
     kC3Q4DtypeQ4G32 = 2,
-    kC3Q4DtypeQ8G32 = 3,  // the v2 trunk/lm_head format; c3_q8g32.hpp owns it
+    kC3Q4DtypeQ8G32 = 3,      // the v2 trunk/lm_head format; c3_q8g32.hpp owns it
+    kC3Q4DtypeQ3G64A = 4,     // the 3.5-bpw affine expert format; c3_qg64a.hpp owns it
+    kC3Q4DtypeQ2G64A = 5,     // the 2.5-bpw affine expert format; c3_qg64a.hpp owns it
 };
 
 // The Q8G32 row group's on-disk size (2-byte FP16 scale + 32 int8).  The container stays
 // self-contained (c3_q8g32.hpp includes this header, never the reverse); that header's
 // kC3Q8GroupBytes static_asserts agreement with this constant.
 inline constexpr int kC3Q4Q8GroupBytes = 34;
+
+// The two affine expert formats' group bytes, same rule (the container stays self-contained;
+// c3_qg64a.hpp includes this header, never the reverse, and static_asserts agreement).  Note the
+// affine group size is 64, not the header field's 32: the header's group_size stays the version-1
+// container constant (version 1 pins 32 and every parser checks it); a tensor's own group layout
+// comes from its dtype code, so an affine entry carries group size 64 inside a version-1 file.
+inline constexpr int kC3Q4Q3GroupBytes = 28;  // 2 B FP16 min + 2 B FP16 scale + 24 B of 3-bit codes
+inline constexpr int kC3Q4Q2GroupBytes = 20;  // 2 B FP16 min + 2 B FP16 scale + 16 B of 2-bit codes
 
 struct C3Q4PackHeader {
     uint32_t version = 0;
@@ -334,6 +344,14 @@ inline uint64_t c3_q4g32_entry_data_bytes(uint8_t dtype, uint64_t rows, uint64_t
                    ? rows * (static_cast<uint64_t>(cols / kC3Q4GroupSize) *
                              static_cast<uint64_t>(kC3Q4Q8GroupBytes))
                    : 0;
+    case kC3Q4DtypeQ3G64A:
+        return cols % 64 == 0 ? rows * (static_cast<uint64_t>(cols / 64) *
+                                        static_cast<uint64_t>(kC3Q4Q3GroupBytes))
+                              : 0;
+    case kC3Q4DtypeQ2G64A:
+        return cols % 64 == 0 ? rows * (static_cast<uint64_t>(cols / 64) *
+                                        static_cast<uint64_t>(kC3Q4Q2GroupBytes))
+                              : 0;
     default:
         return 0;
     }
@@ -388,9 +406,9 @@ inline bool c3_q4g32_pack_entry_append(std::vector<uint8_t>& out, const C3Q4Pack
               " bytes; the container's name field holds 127";
         return false;
     }
-    if (e.dtype > kC3Q4DtypeQ8G32) {
+    if (e.dtype > kC3Q4DtypeQ2G64A) {
         err = "tensor '" + e.name + "': dtype " + std::to_string(e.dtype) +
-              " is not one of 0=FP32, 1=BF16, 2=Q4G32, 3=Q8G32";
+              " is not one of 0=FP32, 1=BF16, 2=Q4G32, 3=Q8G32, 4=Q3G64A, 5=Q2G64A";
         return false;
     }
     const uint64_t expect = c3_q4g32_entry_data_bytes(e.dtype, e.rows, e.cols);
@@ -475,8 +493,11 @@ inline bool c3_q4g32_pack_entry_parse_impl(const uint8_t* data, size_t size, siz
     e.data_bytes = detail::load_u64_le(p + 144);
     e.dtype = p[152];
     if (e.dtype > max_dtype) {
-        const char* known = max_dtype >= kC3Q4DtypeQ8G32 ? "0=FP32, 1=BF16, 2=Q4G32, 3=Q8G32"
-                                                         : "0=FP32, 1=BF16, 2=Q4G32";
+        const char* known = max_dtype >= kC3Q4DtypeQ2G64A
+                                ? "0=FP32, 1=BF16, 2=Q4G32, 3=Q8G32, 4=Q3G64A, 5=Q2G64A"
+                                : (max_dtype >= kC3Q4DtypeQ8G32
+                                       ? "0=FP32, 1=BF16, 2=Q4G32, 3=Q8G32"
+                                       : "0=FP32, 1=BF16, 2=Q4G32");
         err = "entry '" + e.name + "': dtype " + std::to_string(e.dtype) +
               " is not one of " + known;
         return false;
@@ -510,6 +531,14 @@ inline bool c3_q4g32_pack_entry_parse(const uint8_t* data, size_t size, size_t i
 inline bool c3_q4g32_pack_entry_parse_q8(const uint8_t* data, size_t size, size_t index,
                                          C3Q4PackEntry& e, std::string& err) {
     return c3_q4g32_pack_entry_parse_impl(data, size, index, e, kC3Q4DtypeQ8G32, err);
+}
+
+// The affine-expert-aware parse: the same strict checks with dtypes 4 (Q3G64A) and 5 (Q2G64A) also
+// known.  Readers that dequantize the affine expert formats at load use this one; every reader
+// below it keeps refusing an affine pack with the dtype line, never misreading it.
+inline bool c3_q4g32_pack_entry_parse_expert(const uint8_t* data, size_t size, size_t index,
+                                             C3Q4PackEntry& e, std::string& err) {
+    return c3_q4g32_pack_entry_parse_impl(data, size, index, e, kC3Q4DtypeQ2G64A, err);
 }
 
 static_assert(kC3Q4HeaderBytes == 24, "the container's header is 24 bytes");
