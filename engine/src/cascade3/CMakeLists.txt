@@ -131,6 +131,20 @@ target_compile_options(c3_qg64a_test PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
     $<$<CXX_COMPILER_ID:MSVC>:/W4>)
 
+# The pack builder (quant/c3_quantize.cpp) and its layout test (quant/c3_quantize_align_test.cpp): the
+# test runs the built tool over a small synthetic shard, with --align-experts and without, and hands both
+# packs to the engine binary's own reader when this tree builds it.  Registered like c3_q8g32_test.
+add_executable(c3_quantize quant/c3_quantize.cpp)
+target_include_directories(c3_quantize PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/quant)
+target_compile_options(c3_quantize PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
+    $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+add_executable(c3_quantize_align_test quant/c3_quantize_align_test.cpp)
+target_include_directories(c3_quantize_align_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/quant)
+target_compile_options(c3_quantize_align_test PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
+    $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+
 # The six merged subdirs, in merge order.  No target name collides: each subdir's test target is unique
 # (c3_mamba2_ref_test, c3_attn_ref_test, c3_moe_ref_test, c3_weights_spec_test, c3_memory_plan_test,
 # c3_forward_test), and the optional CUDA side of mamba2/, attn/ and moe/ adds c3_<name>_cuda only when CUDA is
@@ -258,6 +272,13 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR OR STRATA_BUILD_TESTS)
   add_test(NAME c3_parallel_read_test COMMAND c3_parallel_read_test)
   add_test(NAME c3_q8g32_test COMMAND c3_q8g32_test)
   add_test(NAME c3_qg64a_test COMMAND c3_qg64a_test)
+  if(TARGET strata-cascade3)
+    add_test(NAME c3_quantize_align_test
+             COMMAND c3_quantize_align_test $<TARGET_FILE:c3_quantize> $<TARGET_FILE:strata-cascade3>)
+  else()
+    add_test(NAME c3_quantize_align_test COMMAND c3_quantize_align_test $<TARGET_FILE:c3_quantize>)
+  endif()
+  set_tests_properties(c3_quantize_align_test PROPERTIES TIMEOUT 120)
   set_tests_properties(c3_parallel_read_test PROPERTIES TIMEOUT 120)
   add_test(NAME c3_e2e_test COMMAND c3_e2e_test)
   add_test(NAME c3_logits_dump_test COMMAND c3_logits_dump_test)

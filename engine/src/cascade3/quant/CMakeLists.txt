@@ -68,6 +68,16 @@ target_compile_options(c3_quantize PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
     $<$<CXX_COMPILER_ID:MSVC>:/W4>)
 
+# The pack builder's layout test: it runs the built c3_quantize over a small synthetic shard, with
+# --align-experts and without (the build one level up also hands it the engine binary's reader).
+add_executable(c3_quantize_align_test c3_quantize_align_test.cpp)
+target_include_directories(c3_quantize_align_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(c3_quantize_align_test PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
+    $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+add_test(NAME c3_quantize_align_test COMMAND c3_quantize_align_test $<TARGET_FILE:c3_quantize>)
+set_tests_properties(c3_quantize_align_test PROPERTIES TIMEOUT 120)
+
 # --- optional CUDA side ---
 get_property(_c3_quant_languages GLOBAL PROPERTY ENABLED_LANGUAGES)
 if(C3_QUANT_STANDALONE AND NOT "CUDA" IN_LIST _c3_quant_languages)
@@ -96,5 +106,5 @@ endif()
 
 if(C3_QUANT_STANDALONE)
     message(STATUS "c3_quant: CPU unit tests registered (c3_q4g32_test, c3_q4g32_expert_test, "
-                   "c3_q8g32_test, c3_qg64a_test), pack builder (c3_quantize); CUDA GEMV: ${_c3_quant_cuda}")
+                   "c3_q8g32_test, c3_qg64a_test, c3_quantize_align_test), pack builder (c3_quantize); CUDA GEMV: ${_c3_quant_cuda}")
 endif()
