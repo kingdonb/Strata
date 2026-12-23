@@ -707,6 +707,26 @@ explanation for the original spread is timing-dependent — the H2D-overlap prom
 expert's copy racing its first use) or any other effect that only fires under GPU contention, which the
 quiet-card reruns could not exercise. Unconfirmed: no experiment here caught it firing.
 
+**What a fix would look like — upstream's two precedents, read not implemented.** Upstream v0.2.39 met the
+same problem in two engines and chose policy over bit-equality. The DeepSeek V4.1 engine picks the prompt's
+path from the prompt length alone against one fixed number (`engine/src/dsv41/ds4_pick_rule.hpp`:
+`prompt_uses_flow(tokens, kPromptFlowMin = 96)`, an env-overridable constant — "the two paths round
+differently", so one prompt always takes one path on every box and gives the same bits). The nemochonk SYCL
+engine instead pinned one accumulation order for the grouped MoE across all prefill rounds, hits and
+staged misses alike (commit `5e70083d2`: K_SPLIT always false — "prefill FP32 accumulation order is 100%
+invariant to VRAM residency & expert pool size (zero 1-ULP drift)").
+
+The SYCL shape fits Cascade-3: the run-to-run carrier here is residency (the single-expert A/B pins the
+pool-vs-card rounding difference at max abs 1.37e-2 per expert), and one FP32 accumulation order shared by
+the CPU pool and the card would make the result stop depending on which experts are resident — the same
+guarantee upstream bought there. The dsv41 shape does not map: Cascade-3 cannot pick one path per prompt,
+because a served request runs BOTH paths (the prompt must prefill in chunks for speed and the generation
+decodes token by token), so the prefill-vs-decode near-tie flips stay the documented standing tolerance;
+a dsv41-style rule could only pin which experts ride the pool per request — a variant of the same
+residency-invariance goal, weaker than fixing the order itself. Neither is implemented here: bit-equal
+dot products across warp-lane and AVX2-chunk orders is a design change needing its own ticket,
+measurements and review.
+
 ## Status
 
 | Step | State |
