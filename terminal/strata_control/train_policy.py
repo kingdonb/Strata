@@ -747,16 +747,32 @@ def _hook_retired(ns: dict) -> None:
     if getattr(upstream_config_reason, _MARK, None):
         upstream_config_reason = upstream_config_reason.__wrapped__
     deepseek_stem = "strata-" + ns["TAG"]
+    #: upstream un-retired DeepSeek in 0.2.39 (retired.py is a shim that accepts every DeepSeek name and config).  The train's refusals carry the
+    #: retired identity instead: the names the old module recognised alone (its MODEL_NAMES without the ambiguous ones) and any name under the
+    #: retired tag.  The Wolf policy leaves DeepSeek out, so these are refused again, with the train's words.
+    _gone_names = frozenset({"ist-das-2.00bpw", "ist-das-2.25bpw", "ist-das-1.75bpw", "ista-das-coder"})
+    _gone_tag = str(ns["TAG"]).lower()
 
     def is_name(upstream):
         def is_name(word: Any, family: Any = None) -> bool:
-            return bool(upstream(word, family)) or name_refused(word, family)
+            w = word.strip().lower() if isinstance(word, str) else ""
+            return bool(upstream(word, family)) or name_refused(word, family) \
+                or (family is None and (w in _gone_names or w == _gone_tag or w.startswith(_gone_tag + "-")))
         return is_name
 
     def config_reason(upstream):
         def config_reason(cfg: Any) -> str | None:
             return upstream(cfg) or config_refusal(cfg)       # (config_file_reason calls this one, so a config FILE of another train is refused too)
         return config_reason
+
+    def config_file_reason_of(upstream):
+        def config_file_reason(path: Any) -> str | None:
+            stem = Path(str(path)).stem.lower() if path else ""
+            if stem.startswith("strata-" + _gone_tag):
+                return "name"                                 # the file's stem carries the retired tag (the old module's own rule, the train's words)
+            cfg = ns["read_config"](path) if callable(ns.get("read_config")) else None
+            return upstream(path) or (config_refusal(cfg) if cfg else None)
+        return config_file_reason
 
     def title_of(upstream):
         def title(cfg: Mapping | None = None, path: Any = None) -> str:
@@ -770,6 +786,7 @@ def _hook_retired(ns: dict) -> None:
 
     _wrap(ns, "is_name", is_name)
     _wrap(ns, "config_reason", config_reason)
+    _wrap(ns, "config_file_reason", config_file_reason_of)
     _wrap(ns, "title", title_of)
 
 
@@ -2074,8 +2091,8 @@ def _selftest_checks(allow_log: bool) -> list:
                 return f"a saved choice of the family {fid} is not refused"
         if retired.is_name("train-selftest-size") or retired.is_name(""):
             return "a size name that names no family is refused by itself"
-        if not retired.is_name(retired.TAG + "-any-size") or retired.config_reason({"arch": "deepseek_v41"}) != "arch":      # (words the policy does not list)
-            return "upstream's DeepSeek refusal no longer works"
+        if not retired.is_name(retired.TAG + "-any-size") or retired.config_reason({"arch": "deepseek_v41"}) != "train-arch":      # (words the policy does not list; upstream un-retired DeepSeek in 0.2.39, so the refusal is the train's own, not upstream's retired one)
+            return "the train's DeepSeek refusal no longer works"
         return None
 
     @check("run configs: the train's start, another model's does not" if refuse_start else "run configs: the train's start (the policy lets other models start)")
