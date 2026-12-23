@@ -147,6 +147,7 @@
 #include "loader/c3_safetensors.hpp"
 #include "loader/c3_parallel_read.hpp"  // the pack's parallel chunked pread reader
 #include "quant/c3_q4g32.hpp"  // the .c3q container and its Q4G32 math (PackSource below, the dump mode's CPU road)
+#include "quant/c3_q8g32.hpp"  // the v2 trunk format (dtype 3): PackSource's dequant-at-load read
 #include "runtime/c3_forward.hpp"
 #include "mamba2/c3_mamba2_ref.hpp"
 #include "attn/c3_attn_ref.hpp"
@@ -696,8 +697,10 @@ public:
         entries_.reserve(static_cast<size_t>(h.n_tensors));
         for (uint32_t i = 0; i < h.n_tensors; ++i) {
             quant::C3Q4PackEntry e;
-            if (!quant::c3_q4g32_pack_entry_parse(head_table.data(), head_table.size(), i, e,
-                                                  err)) {
+            // The Q8G32-aware parse: this build knows dtype 3.  A v1-only reader keeps the
+            // strict parse and refuses such a pack with the dtype line.
+            if (!quant::c3_q4g32_pack_entry_parse_q8(head_table.data(), head_table.size(), i, e,
+                                                     err)) {
                 err = "tensor entry " + std::to_string(i) + ": " + err;
                 return false;
             }
@@ -732,6 +735,7 @@ public:
         case quant::kC3Q4DtypeFP32: return "FP32";
         case quant::kC3Q4DtypeBF16: return "BF16";
         case quant::kC3Q4DtypeQ4G32: return "Q4G32";
+        case quant::kC3Q4DtypeQ8G32: return "Q8G32";
         default: return "unknown";
         }
     }
@@ -751,6 +755,12 @@ public:
         if (e->dtype == quant::kC3Q4DtypeFP32) {
             out_bytes = static_cast<uint64_t>(e->data_bytes / 4) * 2u;
             return true;
+        }
+        if (e->dtype == quant::kC3Q4DtypeQ8G32) {
+            err = "'" + name +
+                  "' is Q8G32; this build's CUDA trunk upload reads BF16, FP32 and Q4G32 (the "
+                  "CUDA Q8G32 loader is the next ticket)";
+            return false;
         }
         const int cols = static_cast<int>(e->cols);
         const size_t row_b = quant::c3_q4g32_row_bytes(cols);
@@ -784,6 +794,19 @@ public:
             if (e->data_bytes != numel * 2u) {
                 err = "'" + name + "': " + std::to_string(e->data_bytes) + " bytes is not " +
                       std::to_string(numel) + " BF16 elements";
+                return false;
+            }
+            out_bytes = numel * 4u;
+            return true;
+        }
+        if (e->dtype == quant::kC3Q4DtypeQ8G32) {
+            const int cols = static_cast<int>(e->cols);
+            const size_t row_b = quant::c3_q8g32_row_bytes(cols);
+            if (e->rows == 0 || row_b == 0 ||
+                e->data_bytes != static_cast<uint64_t>(e->rows) * row_b ||
+                numel != static_cast<uint64_t>(e->rows) * static_cast<uint64_t>(e->cols)) {
+                err = "'" + name + "': a Q8G32 tensor needs rows x row_bytes(" +
+                      std::to_string(cols) + ") bytes, has " + std::to_string(e->data_bytes);
                 return false;
             }
             out_bytes = numel * 4u;
@@ -831,6 +854,14 @@ public:
                 out[i * 2 + 1] = static_cast<uint8_t>(h >> 8);
             }
             return true;
+        }
+        if (e.dtype == quant::kC3Q4DtypeQ8G32) {
+            // Unreachable through the plan (bf16_plan refuses Q8G32); kept loud in case a
+            // future caller reaches here without the plan's gates.
+            err = "'" + name +
+                  "' is Q8G32; the BF16 trunk upload does not read it (the CUDA Q8G32 loader "
+                  "is the next ticket)";
+            return false;
         }
         // Q4G32: the rows sit back to back, c3_q4g32_row_bytes(cols) each; dequantize one
         // row at a time (the rows' packed bytes come straight from the file).
@@ -884,6 +915,22 @@ public:
             out.resize(static_cast<size_t>(numel));
             for (size_t i = 0; i < out.size(); ++i)
                 out[i] = c3_sf_le_bf16_to_f32(raw.data() + i * 2);
+            return true;
+        }
+        if (e.dtype == quant::kC3Q4DtypeQ8G32) {
+            // Q8G32, as the Q4G32 road below: rows of row_bytes(cols) bytes, dequantized one
+            // row at a time into the FP32 the CPU reference consumes (dequantize at load; no
+            // new CPU kernel anywhere).
+            const int cols = static_cast<int>(e.cols);
+            const size_t row_b = quant::c3_q8g32_row_bytes(cols);
+            std::vector<uint8_t> raw;
+            if (!bytes(name, raw, err)) return false;
+            out.resize(static_cast<size_t>(numel));
+            for (uint32_t r = 0; r < e.rows; ++r)
+                quant::c3_q8g32_dequant_row(
+                    raw.data() + static_cast<size_t>(r) * row_b, cols,
+                    out.data() + static_cast<size_t>(r) * static_cast<size_t>(cols));
+            trunk_dequant_ = true;
             return true;
         }
         // Q4G32, as bf16_bytes_entry above: rows of row_bytes(cols) bytes, dequantized one
@@ -1033,7 +1080,9 @@ bool WeightSource::open_pack(PackSource& p, const std::string& path, std::string
 
 // The pack tensor's fabricated reader view: the entry's rows x cols and its storage dtype.  A
 // Q4G32 entry reports UNKNOWN with the name "Q4G32" - the trunk gate refuses it with that name;
-// the routed experts never pass through here (the ExpertCache reads them via f32() below).
+// a Q8G32 entry reports UNKNOWN with the name "Q8G32" and the trunk gate takes it (the f32
+// reader dequantizes it at load).  The routed experts never pass through here (the ExpertCache
+// reads them via f32() below).
 const C3TensorInfo* WeightSource::info(const std::string& name, std::string& err) const {
     if (pack != nullptr) {
         const quant::C3Q4PackEntry* e = pack->find(name);
@@ -1667,6 +1716,11 @@ private:
 
     bool want_fp(const C3TensorInfo& t, const std::string& name, std::string& err) const {
         if (t.dtype == loader::C3SfDType::BF16 || t.dtype == loader::C3SfDType::F32) return true;
+        // The pack road's Q8G32 view (the fabricated info names the dtype; the checkpoint road
+        // can never produce this name): the f32 reader dequantizes it at load.  The verbatim
+        // bytes road never takes a Q8G32 tensor through here unwrapped - load_globals routes
+        // a Q8G32 table to the FP32 road below.
+        if (t.dtype == loader::C3SfDType::UNKNOWN && t.dtype_name == "Q8G32") return true;
         err = "'" + name + "' is " + t.dtype_name + "; the reader decodes BF16 and F32 only";
         return false;
     }
@@ -1692,7 +1746,10 @@ private:
     }
 
     bool load_globals(std::string& err) {
-        // The embedding table stays as bits (704 MB BF16); one row decodes per token.
+        // The embedding table stays as bits (704 MB BF16); one row decodes per token.  A Q8G32
+        // table (the v2 pack) instead dequantizes to FP32 at load - the bits road would read
+        // packed bytes as if they were BF16 - and rides the F32-table form (embed_elem_ 4)
+        // the checkpoint road already has.
         {
             const std::string name = "backbone.embeddings.weight";
             const C3TensorInfo* t = require_info(name, err);
@@ -1703,8 +1760,17 @@ private:
                             err))
                 return false;
             if (!want_fp(*t, name, err)) return false;
-            embed_elem_ = t->dtype == loader::C3SfDType::BF16 ? 2 : 4;
-            if (!src_.bytes(name, embed_bits_, err)) return false;
+            if (t->dtype == loader::C3SfDType::UNKNOWN && t->dtype_name == "Q8G32") {
+                std::vector<float> table;
+                if (!src_.f32(name, table, err)) return false;
+                embed_bits_.assign(reinterpret_cast<const uint8_t*>(table.data()),
+                                   reinterpret_cast<const uint8_t*>(table.data()) +
+                                       table.size() * sizeof(float));
+                embed_elem_ = 4;
+            } else {
+                embed_elem_ = t->dtype == loader::C3SfDType::BF16 ? 2 : 4;
+                if (!src_.bytes(name, embed_bits_, err)) return false;
+            }
         }
         if (!load_f32("backbone.norm_f.weight", {static_cast<uint64_t>(cfg_.hidden_size)}, norm_f_,
                       err))

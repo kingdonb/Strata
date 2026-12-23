@@ -30,7 +30,7 @@
 // One tensor is in memory at a time. The largest (embeddings / lm_head, 131072 x 2688) peaks
 // around 2.1 GB with its FP32 staging buffer on the Q4G32 path; everything else is far
 // smaller. A full-model run needs the ~55 GB of shards on disk and writes ~18 GB.
-#include "c3_q4g32.hpp"
+#include "c3_q8g32.hpp"
 
 #include "../loader/c3_safetensors.hpp"
 
@@ -57,10 +57,27 @@ using loader::C3TensorInfo;
 // std::string::contains is C++23; this file is C++20.
 bool has(const std::string& s, const char* what) { return s.find(what) != std::string::npos; }
 
+// The embedding table(s), the tensors the reviewer's report singles out in the q8 trunk.
+bool is_embed_name(const std::string& name) {
+    return name.ends_with("embeddings.weight") || name.ends_with("embed_tokens.weight");
+}
+
+// One Q8G32 tensor's reconstruction error, collected while its rows pack (the tool is
+// single-threaded); the summary prints the worst 10 and always the embedding table's row.
+struct Q8Rms {
+    std::string name;
+    double rms = 0.0;  // sqrt(sum(dq - w)^2 / sum(w^2)), dequantized vs the source FP32
+    uint64_t bytes = 0;
+    bool embed = false;
+};
+std::vector<Q8Rms> g_q8_rms;
+
 struct Options {
     std::string input;
     std::string out = "cascade3-q4g32.c3q";
     bool keep_bf16_trunk = false;
+    bool q8_trunk = false;
+    bool q8_trunk_no_embed = false;
     bool dry_run = false;
 };
 
@@ -76,6 +93,11 @@ int usage(int rc) {
         "  --keep-bf16-trunk     keep embeddings, lm_head, the Mamba and attention\n"
         "                        projections and the shared expert in BF16; only the routed\n"
         "                        experts quantize (default: the trunk quantizes too)\n"
+        "  --q8-trunk            quantize the trunk role (the same tensors --keep-bf16-trunk\n"
+        "                        keeps) to Q8G32 (8.5 bpw) instead of BF16: the routed experts\n"
+        "                        still quantize to Q4G32, the exact tensors stay FP32\n"
+        "  --q8-trunk-no-embed   with --q8-trunk: keep the embedding table BF16 (everything else\n"
+        "                        in the trunk role still quantizes to Q8G32)\n"
         "  --dry-run             classify and size everything, write nothing\n"
         "  -h, --help            this text\n"
         "\n"
@@ -160,20 +182,28 @@ struct Job {
 
 // What the pack holds, computed straight from the job list (no write needed).
 struct Stats {
-    size_t tensors[3] = {0, 0, 0};
-    uint64_t bytes[3] = {0, 0, 0};
+    size_t tensors[4] = {0, 0, 0, 0};
+    uint64_t bytes[4] = {0, 0, 0, 0};
     uint64_t expert_matrices = 0;
     uint64_t expert_params = 0;
     uint64_t expert_bf16_bytes = 0;
     uint64_t expert_q4_bytes = 0;
+    uint64_t embed_exact_bytes = 0;  // the embedding table(s) as stored BF16/FP32
+    uint64_t embed_q8_bytes = 0;     // the embedding table(s) as Q8G32
 };
 
 Stats stats_of(const std::vector<Job>& jobs) {
     Stats st;
     for (const Job& j : jobs) {
-        const size_t d = static_cast<size_t>(j.dtype <= kC3Q4DtypeQ4G32 ? j.dtype : 0);
+        const size_t d = static_cast<size_t>(j.dtype <= kC3Q4DtypeQ8G32 ? j.dtype : 0);
         st.tensors[d] += 1;
         st.bytes[d] += j.data_bytes;
+        if (is_embed_name(j.name)) {
+            if (j.dtype == kC3Q4DtypeQ8G32)
+                st.embed_q8_bytes += j.data_bytes;
+            else
+                st.embed_exact_bytes += j.data_bytes;
+        }
         const bool expert = j.dtype == kC3Q4DtypeQ4G32 && has(j.name, ".experts.") &&
                             !has(j.name, ".shared_experts.");
         if (expert) {
@@ -264,6 +294,7 @@ const char* dtype_name(uint8_t dtype) {
     case kC3Q4DtypeFP32: return "FP32";
     case kC3Q4DtypeBF16: return "BF16";
     case kC3Q4DtypeQ4G32: return "Q4G32";
+    case kC3Q4DtypeQ8G32: return "Q8G32";
     default: return "?";
     }
 }
@@ -295,7 +326,7 @@ bool write_tensor(std::ofstream& f, const Job& j, const Source& src, std::string
         return false;
     }
     if (j.dtype == kC3Q4DtypeFP32) return write_f32_le(f, v, j.name, err);
-    // Q4G32: a non-finite weight would poison its group, so reject the tensor up front
+    // Q4G32 and Q8G32: a non-finite weight would poison its group, so reject the tensor up front
     for (size_t i = 0; i < v.size(); ++i) {
         if (!std::isfinite(v[i])) {
             err = "tensor '" + j.name + "': element " + std::to_string(i) +
@@ -304,6 +335,27 @@ bool write_tensor(std::ofstream& f, const Job& j, const Source& src, std::string
         }
     }
     const int cols = static_cast<int>(j.cols);
+    if (j.dtype == kC3Q4DtypeQ8G32) {
+        const size_t rb = c3_q8g32_row_bytes(cols);
+        double sq_err = 0.0, sq_src = 0.0;
+        std::vector<uint8_t> row(rb);
+        std::vector<float> dq(static_cast<size_t>(cols));
+        for (uint64_t r = 0; r < j.rows; ++r) {
+            const float* w = v.data() + r * j.cols;
+            c3_q8g32_pack_row(w, cols, row.data());
+            c3_q8g32_dequant_row(row.data(), cols, dq.data());
+            for (int c = 0; c < cols; ++c) {
+                const double d = static_cast<double>(dq[static_cast<size_t>(c)]) -
+                                 static_cast<double>(w[c]);
+                sq_err += d * d;
+                sq_src += static_cast<double>(w[c]) * static_cast<double>(w[c]);
+            }
+            if (!write_all(f, row.data(), rb, j.name, err)) return false;
+        }
+        g_q8_rms.push_back({j.name, sq_src > 0.0 ? std::sqrt(sq_err / sq_src) : 0.0,
+                            j.data_bytes, is_embed_name(j.name)});
+        return true;
+    }
     const size_t rb = c3_q4g32_row_bytes(cols);
     std::vector<uint8_t> row(rb);
     for (uint64_t r = 0; r < j.rows; ++r) {
@@ -331,6 +383,10 @@ int main(int argc, char** argv) {
             opt.out = argv[++i];
         } else if (arg == "--keep-bf16-trunk") {
             opt.keep_bf16_trunk = true;
+        } else if (arg == "--q8-trunk") {
+            opt.q8_trunk = true;
+        } else if (arg == "--q8-trunk-no-embed") {
+            opt.q8_trunk_no_embed = true;
         } else if (arg == "--dry-run") {
             opt.dry_run = true;
         } else if (!arg.empty() && arg[0] == '-') {
@@ -346,6 +402,11 @@ int main(int argc, char** argv) {
         }
     }
     if (!have_input) return usage(2);
+    if (opt.q8_trunk && opt.keep_bf16_trunk)
+        return fail("--q8-trunk and --keep-bf16-trunk are mutually exclusive (they pick two "
+                    "different dtypes for the same tensors)");
+    if (opt.q8_trunk_no_embed && !opt.q8_trunk)
+        return fail("--q8-trunk-no-embed only means something with --q8-trunk");
 
     std::string err;
     std::error_code ec;
@@ -421,6 +482,14 @@ int main(int argc, char** argv) {
                             "size 32");
             if (role == Role::kExpertQ4) {
                 j.dtype = kC3Q4DtypeQ4G32;
+            } else if (opt.q8_trunk) {
+                if (is_embed_name(name) && opt.q8_trunk_no_embed) {
+                    // --q8-trunk-no-embed: the table stays exact so the decision is reversible
+                    j.dtype =
+                        t->dtype == loader::C3SfDType::BF16 ? kC3Q4DtypeBF16 : kC3Q4DtypeFP32;
+                } else {
+                    j.dtype = kC3Q4DtypeQ8G32;
+                }
             } else if (opt.keep_bf16_trunk) {
                 // never lossy: a BF16 source stays BF16, an F32 source stays FP32
                 j.dtype =
@@ -434,7 +503,9 @@ int main(int argc, char** argv) {
                     : (j.dtype == kC3Q4DtypeFP32
                            ? t->numel * 4ull
                            : static_cast<uint64_t>(j.rows) *
-                                 c3_q4g32_row_bytes(static_cast<int>(j.cols)));
+                                 (j.dtype == kC3Q4DtypeQ8G32
+                                      ? c3_q8g32_row_bytes(static_cast<int>(j.cols))
+                                      : c3_q4g32_row_bytes(static_cast<int>(j.cols))));
         }
         jobs.push_back(std::move(j));
     }
@@ -469,11 +540,16 @@ int main(int argc, char** argv) {
     std::printf("c3_quantize: %s -> %s%s\n", opt.input.c_str(), opt.out.c_str(),
                 opt.dry_run ? " (dry run: nothing written)" : "");
     std::printf("  tensors: %zu total:", jobs.size());
-    for (int d = 0; d < 3; ++d)
+    for (int d = 0; d < 4; ++d)
         std::printf(" %d x %s / %s B", static_cast<int>(st.tensors[static_cast<size_t>(d)]),
                     dtype_name(static_cast<uint8_t>(d)),
                     gib(st.bytes[static_cast<size_t>(d)]).c_str());
     std::printf("\n");
+    if (opt.q8_trunk)
+        std::printf("  embeddings: %s B in the pack (%s; of the %s B Q8G32 bucket)\n",
+                    gib(opt.q8_trunk_no_embed ? st.embed_exact_bytes : st.embed_q8_bytes).c_str(),
+                    opt.q8_trunk_no_embed ? "kept BF16" : "quantized",
+                    gib(st.bytes[static_cast<size_t>(kC3Q4DtypeQ8G32)]).c_str());
     const double ratio = st.expert_q4_bytes != 0
                              ? static_cast<double>(st.expert_bf16_bytes) /
                                    static_cast<double>(st.expert_q4_bytes)
@@ -522,5 +598,31 @@ int main(int argc, char** argv) {
         return fail("closing '" + opt.out + "' failed (disk full?)");
     }
     std::printf("  written\n");
+    if (!g_q8_rms.empty()) {
+        std::sort(g_q8_rms.begin(), g_q8_rms.end(),
+                  [](const Q8Rms& a, const Q8Rms& b) { return a.rms > b.rms; });
+        std::printf("  Q8G32 reconstruction (relative RMS, dequantized vs source), worst 10 "
+                    "of %zu:\n",
+                    g_q8_rms.size());
+        size_t shown = 0;
+        bool embed_shown = false;
+        for (const Q8Rms& r : g_q8_rms) {
+            if (shown >= 10) continue;
+            std::printf("    %.3e  %s (%s B%s)\n", r.rms, r.name.c_str(), gib(r.bytes).c_str(),
+                        r.embed ? ", the embedding table" : "");
+            if (r.embed) embed_shown = true;
+            ++shown;
+        }
+        if (!embed_shown) {
+            for (const Q8Rms& r : g_q8_rms) {
+                if (r.embed) {
+                    std::printf("    %.3e  %s (%s B, the embedding table - outside the worst "
+                                "10)\n",
+                                r.rms, r.name.c_str(), gib(r.bytes).c_str());
+                    break;
+                }
+            }
+        }
+    }
     return 0;
 }
