@@ -2,20 +2,21 @@
 
 ## Prep
 
-- [ ] Note the rebase-point commit (`git rev-parse main`), create the evidence file
+- [~] Note the rebase-point commit (`git rev-parse main`), create the evidence file
       `.scratch/evidence-001117.md`, and keep appending to it as each item lands (turns are
-      short).
-- [ ] Read `git fetch https://github.com/Niko1221/Strata.git --tags main` then the three
+      short). Rebase point: `d790adec9` (origin/main, PR #174 merged).
+- [x] Read `git fetch https://github.com/Niko1221/Strata.git --tags main` then the three
       upstream precedents (`92c0ac50f`, `22d2c44fc`, `3d8ea1927`) and the fork's
       `engine/src/nemochonk/nc_elastic.hpp` — confirm the design.md reading (and its
-      copied/not-copied table), do not merge.
+      copied/not-copied table), do not merge. (Read in the planning phase; the
+      copied/not-copied table is in design.md.)
 - [ ] Re-read the growth pipeline: `ensure_kv_capacity_` (`gpu/c3_gpu_engine.cu` L2842–2970),
       `compute_resident_slots` (`c3_main.cpp` L4114), `prefill_chunk_` error composition
       (`c3_main.cpp` L4595), `stash_host_snaps_` / prefix-cache restore (the 3 s retry path).
 
 ## Step 1 — reproduce (baseline binary, before any fix)
 
-- [ ] Build the baseline `strata-cascade3` from `main` in Docker
+- [~] Build the baseline `strata-cascade3` from `main` in Docker
       (`nvidia/cuda:13.0.2-devel-ubuntu24.04`, `-DCMAKE_CUDA_ARCHITECTURES=89`, `-Wall
       -Wextra`); copy binary + `lib{cudart,cublas,cublasLt}.so.13*` + `libstdc++.so.6*` into
       `.scratch/cudalibs/`. Build the same way a ~20-line `vram_hog` binary (MB argument,
