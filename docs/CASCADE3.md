@@ -939,8 +939,10 @@ on this class of card.
 The 6 attention blocks are full causal attention over everything so far; the engine has no DSA
 indexer (NemoChonk caps its attention at top-2048 KV per token, `dsa_topk = 2048`). The measured
 curve is linear in position and attention is 64% of the whole 32,768-token prefill (80% of the
-last chunk); that part cannot close without changing the model — sparse attention changes
-outputs. The Mamba-2 scan, by contrast, is sequential in time only in this kernel (the `for t`
+last chunk). The growth with position is forced by the model: sparse attention would change
+outputs. The constant is not shown to be forced: this section did not compare the attention
+kernel's speed with the card's memory bandwidth or with another full-attention kernel, so a
+faster kernel for the same math is an open question, not a ruled-out one. The Mamba-2 scan, by contrast, is sequential in time only in this kernel (the `for t`
 loop in `c3_gpu_ssm_chunk_kernel`); the reference formulation (chunk-128 scan) and NemoChonk's
 WY-style recurrence prefill (`gdp_wy`) parallelize over time, so it is a kernel-design gap, not
 an architecture force — its ceiling is the Mamba-2 share, 8% at 32,768 / 15% at 4,608.
@@ -953,6 +955,9 @@ Follow-up tickets, ranked by the share of prefill time they attack (no speed pro
    resident-GEMM share: 57% at 4,608, 22% at 32,768.
 3. Chunked-scan Mamba-2 SSM kernel (WY-style). Attacks the Mamba-2 share: 15% at 4,608, 8% at
    32,768.
+
+Not ranked, because nothing here sizes it: a look at the full-attention prefill kernel itself
+(64% of a 32,768-token prefill). It needs its own measurement first.
 
 Not run: RTX 5060 Ti, Metal.
 
