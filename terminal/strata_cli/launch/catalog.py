@@ -713,8 +713,6 @@ class Catalog:
                         from strata_control import nemochonk_family
                         need_names = set(nemochonk_family.files_of(r.model, True, True)) if r.model in nemochonk_family.ALL_MODEL_FILES else set(nemochonk_family.FILES)
                         got = sum(f.stat().st_size for f in folder.glob("*.strata")
-                        need_names = set(nemochonk_family.files_of(r.model, True, True)) if r.model in nemochonk_family.ALL_MODEL_FILES else set(nemochonk_family.FILES)
-                        got = sum(f.stat().st_size for f in folder.glob("*.strata")
                                   if f.name in need_names) / 1e9
                     elif r.family == "cascade-3":
                         from strata_control import cascade3_family
