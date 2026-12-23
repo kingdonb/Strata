@@ -18,6 +18,13 @@ Part 2 is additionally blocked until the KV-ladder out-of-memory ticket
 has merged, so a Part-2 PR cannot collide with its in-flight changes. `nvidia-smi` is checked
 before every GPU run and the foreign process (if any) is left alone.
 
+**Part 1 status (2026-12-23): done.** Five cold runs measured on the sandbox RTX 4000 SFF Ada:
+prefill 5133-5149 ms, blocked in syncs 93.7-94.2% — all of it required-for-correctness drain
+with the GPU at 98-99% SM utilization; the removable fraction measures ~1-2%, under the gate.
+Numbers, commands and machine: `Strata/.scratch/syncprof/results.md`; analysis in `design.md`.
+Part 2 remains blocked on the KV-ladder ticket; the close-with-numbers path needs a maintainer
+call at review (raw ratio vs removable fraction).
+
 ## User stories
 
 1. As a fork maintainer, I want the per-site count and blocked-milliseconds of every host sync

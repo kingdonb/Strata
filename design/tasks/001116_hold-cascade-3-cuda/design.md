@@ -50,6 +50,30 @@ Key structural facts found while reading (verified, not guessed):
   `--vram-experts-mb 0`: prefill refuses to run with an empty VRAM expert pool
   (`resident_slots_ <= 0` returns `cudaErrorInvalidValue`, L4038).
 
+## Part 1 measured outcome (2026-12-23, sandbox RTX 4000 SFF Ada)
+
+Full write-up with commands, pack hash and per-run tables: `Strata/.scratch/syncprof/results.md`.
+Five cold runs of the 4,608-token LCG prompt (`STRATA_CPU_EXPERTS=0
+STRATA_CPU_PREFILL_MAX_TOKENS=0`, fresh process per run): prefill 5133-5149 ms, blocked in
+syncs 4808-4851 ms (93.7-94.2%). The 207 routing readbacks are 99.6% of the blocked time
+(~23.2 ms each); the tail argmax is one 14-15 ms sync; one interior-checkpoint save (11.3-11.6
+ms) sits in-window; the end-checkpoint save (0.35 ms) lands after the final PP line.
+
+Static-audit corrections the measurement produced:
+- `ensure_kv_capacity_` never fires for this prompt (the KV tier is sized at load) — 0 syncs,
+  not 1-3.
+- The serve's checkpoints save states only (`save_slot_states` ×2 per prefill: interior at the
+  4096 grid + end-of-prompt); `save_slot_kv_prefix` does not fire on the serve road.
+- The engine runs one warmup decode step at boot (23 `decode_expert_ids` + 1 tail sync) —
+  before `READY`, excluded from the window.
+
+Gate reading: the raw ratio (94%) formally opens Part 2, but `nvidia-smi` at 200 ms resolution
+shows 98-99% SM utilization for the whole window — the blocked time is productive drain
+(compute + 17.5 GiB of cold-expert streaming at 85.1% hit rate). The removable fraction is
+bounded at ~1-2%, under the 3% gate. Recommended outcome: close with the numbers, no code
+change; the maintainer reading the gate on the raw ratio instead would find Part 2's realistic
+removals already gone (upstream's two tricks have no target here — see the upstream section).
+
 ## Upstream diff read (`git show 421e3dc85`)
 
 Upstream's (a) — host syncs between chunks replaced by cross-device stream events — maps here only
