@@ -1006,7 +1006,9 @@ rate 93.3 → 92.3% and 84.1 → 85.6% at 4,608, 93.7 → 90.6% and 75.7 → 73.
 
 Parity (`--path-parity --pack … --parity-tokens-file ids --parity-dump-dir D`, rows compared
 with a small host tool; max abs / mean abs / top-1 agreement of the per-position next-token
-logits):
+logits). The ids are generated, not real text: the engine's parity LCG (the default recipe
+behind `--parity-tokens-file`, seed `0x2545F4914F6CDD1D`), uniform over the 131,072-token vocab
+- a real-text prompt routes the experts unevenly and would make its own float noise:
 
 - No flag vs `main` at 4,608: all 4,609 rows byte-identical on both paths (rows_prefill and
   rows_decode) — max abs 0, top-1 agreement 1.0. The default path is exactly main's.
@@ -1022,9 +1024,12 @@ logits):
   within-run reports at both chunks (above) and the first-token agreement.
 
 Plain answer: on this card, 1,024 chunks prefill faster in every shape measured — bigger gains
-where the pool is tighter (the 16 GB-like shape) — and pay 0.5-1.8% on decode. Whether 1,024
-should become the default waits for the same runs on the RTX 5060 Ti (`chudmax`); the default
-stays 512 in this PR.
+where the pool is tighter (the 16 GB-like shape) — and pay 0.5-1.8% on decode. This cross-chunk
+difference is the same effect the "Prefill path vs decode path" section above already measured
+between the chunked and sequential shapes - different GEMM batch shapes over the same math, not
+a new defect. Whether 1,024 should become the default waits for the same runs on the RTX 5060
+Ti (`chudmax`) AND a quality comparison of both chunk sizes against the sequential path - the
+default stays 512 in this PR.
 
 Not run: RTX 5060 Ti, Metal, the 32,768 full-rows dump compare (RAM; the within-run pair plus
 the first-token agreement stand in).
