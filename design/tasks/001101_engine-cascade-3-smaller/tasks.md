@@ -1,0 +1,65 @@
+# Implementation Tasks: Cascade-3 Smaller Routed Experts, Part 1: Q3G64A and Q2G64A Affine Formats with the Quality Numbers
+
+## Code (slice 1 — container, formats, tests)
+
+- [ ] Create a feature branch from current `main`; note the commit it starts from
+- [ ] `quant/c3_q4g32.hpp`: dtype codes `kC3Q4DtypeQ3G64A = 4` / `kC3Q4DtypeQ2G64A = 5`, the two
+      footprint cases in `c3_q4g32_entry_data_bytes`, container constants `kC3Q4Q3GroupBytes = 28` /
+      `kC3Q4Q2GroupBytes = 20`, `c3_q4g32_pack_entry_append` accepts 4/5, the new
+      `c3_q4g32_pack_entry_parse_expert` (max dtype 5) beside the untouched strict and `_q8` parses,
+      refusal known-list tiers updated; comment that the header's `group_size` stays 32 and the
+      per-entry dtype governs the affine group size 64
+- [ ] `quant/c3_qg64a.hpp`: shared affine core + `c3_q3g64a_*` / `c3_q2g64a_*` pack_row, dequant_row,
+      cols_ok, row_bytes, tensor_bytes, expert_bytes helpers; header comment = format spec + byte
+      arithmetic only (no unmeasured speed/residency claims); `static_assert`s against the container
+      constants
+- [ ] `quant/c3_qg64a_test.cpp`: constants + size-arithmetic pins; hand-computed bit-packing
+      patterns; round trip with the worst-case error bound over seeded random + adversarial rows
+      (all-equal, all-zero, min==max, huge range); full-range rows land on q = 0 / qmax; expert-bytes
+      pins (4,365,312 / 3,118,080 per slot, 12,851,478,528 / 9,179,627,520 for 2,944 experts)
+- [ ] `quant/c3_qg64a_test.cpp` container cases: mixed FP32/BF16/Q4G32/Q3G64A/Q2G64A pack round-trips
+      through the new parse; strict parse and `_q8` parse refuse dtypes 4/5 with the clear message;
+      a dtype-6 poke refused by all three parses; a v1-only pack parses identically through all three
+- [ ] Register `c3_qg64a_test` at the cascade3 top-level `CMakeLists.txt` (beside `c3_q8g32_test`)
+- [ ] Slice 1 green: standalone `quant/` CMake + CTest, full `engine/src/cascade3` CPU CMake + CTest
+      (17/17), `python3 tools/check_no_ggml.py --sources` = 0 problems; push slice 1 PR if splitting
+      (per requirements.md Open Question 1's default)
+
+## Code (slice 2 — tool, CPU read, docs)
+
+- [ ] `quant/c3_quantize.cpp`: `--expert-dtype q4g32|q3g64a|q2g64a` (default `q4g32`), expert role
+      maps to the chosen dtype, dtype-aware cols gate (64 for the affine formats), `Stats` buckets
+      4 → 6, `dtype_name` cases, help text; trunk and exact roles untouched; composes with
+      `--q8-trunk` / `--keep-bf16-trunk`
+- [ ] `quant/c3_quantize.cpp`: per-tensor relative RMS (worst-10 list, the Q8 pattern) + per-MoE-block
+      per-role (up/down) relative RMS accumulation for every expert dtype including `q4g32`, with the
+      23-row table printed after the run
+- [ ] `c3_main.cpp`: `PackSource::open` switches to the new parse; `f32_vec_entry` gains the dtype-4/5
+      dequant-at-load branches; `PackSource::dtype_name` gains the cases; the GPU
+      `validate_experts_pack` refusal message names the new dtypes
+- [ ] Slice 2 green: the same fast checks; Docker CUDA compile (sm_89 and sm_120, compile-only,
+      `c3_main.cpp` is shared engine code)
+
+## Measurements (sandbox, detached runs, logs under `.scratch/`)
+
+- [ ] Download the BF16 shards (~55 GB) and the v1 pack (verify sha256
+      `7078e81d36ad1aa97a2ae45118bafc42b06de1417c5dbf21fd0acae4960d6b09`)
+- [ ] Build the Q3G64A-experts pack (`--keep-bf16-trunk --expert-dtype q3g64a`, detached) and the
+      Q2G64A one; record `--dry-run` buckets, measured pack bytes and expert bytes beside Q4G32's
+- [ ] 18 CPU dumps (3 packs x six `*-short.ids`, serial, one `--expert-cache-mb` on every run, each
+      dump exactly 16,777,472 bytes) + the France token file on each pack
+- [ ] 12 `cascade3_pack_compare.py --json` comparisons + overall rows (the `.scratch/overall.py`
+      pattern); the France check (argmax 6993 = " Paris") on each pack
+- [ ] Collect the 23-row per-block RMS tables per format from the quantize logs
+
+## Docs and PR
+
+- [ ] `docs/CASCADE3.md`: section "Smaller routed experts: the quality cost" after the Q8G32 trunk
+      section — format intro, dtype codes 4/5, the build commands, the measured pack/expert bytes,
+      the KL table (per prompt + overall), the RMS tables, the France check, the commands and the
+      machine, the no-speed/no-VRAM line, and the part-2 pointer; replace the design's arithmetic
+      predictions with the measured bytes
+- [ ] Rebase onto `main` (say which commit); fill `.github/pull_request_template.md` in order; the
+      PR body lists every run (command, machine, count) and a "Not run" list (Metal build, GPU run,
+      `tools/check`); no speed or VRAM-fit claims; if a format is bad, the table says so
+- [ ] Clean `.scratch/` artifacts before the final PR push

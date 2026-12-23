@@ -1,0 +1,195 @@
+# Design: Cascade-3 Smaller Routed Experts, Part 1: Q3G64A and Q2G64A Affine Formats with the Quality Numbers
+
+## The formats
+
+A row of `cols` weights splits into `cols/64` groups of 64 consecutive weights. Every group is:
+
+```
+Q3G64A (dtype 4): [2 B FP16 min LE][2 B FP16 scale LE][24 B codes] = 28 B  (3.5 bpw)
+Q2G64A (dtype 5): [2 B FP16 min LE][2 B FP16 scale LE][16 B codes] = 20 B  (2.5 bpw)
+```
+
+Codes are unsigned, LSB-first, little-endian: code `k` of the group occupies bits `[3k, 3k+3)` (Q3)
+or `[2k, 2k+2)` (Q2) of the group's code bytes. 64 x 3 = 192 bits = 24 B and 64 x 2 = 128 bits =
+16 B exactly — no group straddles a byte boundary awkwardly, and a future GPU kernel reads fixed
+strides in place.
+
+Quantization (per group, mirroring Q4G32/Q8G32's canon — q from the float min/scale):
+
+```
+min_f = min(w), max_f = max(w), scale_f = (max_f - min_f) / qmax   (0 when max_f == min_f)
+store min16 = fp16(min_f), s16 = fp16(scale_f)      (c3_fp16_pack / c3_fp16_unpack)
+q_k = clamp(round((w_k - min_f) / scale_f), 0, qmax)   float math; qmax = 7 (Q3), 3 (Q2)
+dequant: w'_k = min16 + q_k * s16
+```
+
+Worst-case error, the three stored-value terms the ctest bounds:
+
+1. quantization step: `|q - q_true| <= 0.5` → `0.5 * scale_f`;
+2. fp16 rounding of `min`: `<= 0.5 * ulp16(min_f)`;
+3. fp16 rounding of `scale`: `q_k * |s16 - scale_f| <= qmax * 0.5 * ulp16(scale_f)`;
+
+plus one float rounding of the dequant sum. A safe ctest bound: `|w' - w| <= 0.5 * s16 * (1 + 2^-9)
++ 2 * ulp16(min16) + qmax * s16 * 2^-11`, derived from the group's own stored values, asserted
+element-wise over random and adversarial rows. An all-equal group (`max_f == min_f`) stores
+`scale = 0`, packs q = 0 codes and dequantizes exactly. A full-range row (min and max weights) must
+land on q = 0 and q = qmax.
+
+Byte arithmetic (predictions, to be replaced by the quantizer's measured output in the PR):
+
+| | Q4G32 (today) | Q3G64A | Q2G64A |
+| --- | --- | --- | --- |
+| row_bytes(2688) | 1,512 | 42 x 28 = 1,176 | 42 x 20 = 840 |
+| row_bytes(1856) | 1,044 | 29 x 28 = 812 | 29 x 20 = 580 |
+| expert slot (up+down) | 5,612,544 B (5.35 MiB) | 2 x 2,182,656 = 4,365,312 B (4.16 MiB) | 2 x 1,559,040 = 3,118,080 B (2.97 MiB) |
+| all 2,944 experts | 16,523,329,536 B (15.39 GiB, measured) | 12,851,478,528 B (~11.97 GiB) | 9,179,627,520 B (~8.55 GiB) |
+| whole pack (BF16 trunk kept) | 20,948,321,024 B (19.51 GiB, measured) | ~17,276,470,016 B (~16.09 GiB) | ~13,604,619,008 B (~12.67 GiB) |
+
+## Key decisions
+
+1. **Dtype codes 4 and 5 live in the container** (`quant/c3_q4g32.hpp`): `kC3Q4DtypeQ3G64A = 4`,
+   `kC3Q4DtypeQ2G64A = 5` join the unnamed enum. `c3_q4g32_entry_data_bytes` gains the two
+   footprints (`rows * (cols/64) * 28` / `* 20`, 0 unless `cols % 64 == 0`). The container stays
+   self-contained: new constants `kC3Q4Q3GroupBytes = 28` and `kC3Q4Q2GroupBytes = 20` beside
+   `kC3Q4Q8GroupBytes`, and `c3_qg64a.hpp` `static_assert`s its own group bytes equal them.
+   `c3_q4g32_pack_entry_append` accepts dtypes 4 and 5.
+
+2. **The container version stays 1 and its header `group_size` stays 32.** The dtype byte is the
+   container's extension point (the Q8G32 ticket's landed learning); a per-entry dtype code governs
+   the group layout, so affine entries carry their own group size 64 while the v1 header field stays
+   pinned at 32. Document this in the container comment (a reader must not assume the header's
+   group_size applies to every entry). No version bump: a bump would make every v1 reader refuse
+   packs that also carry v1 dtypes.
+
+3. **Strict parses stay; one new parse beside them.** `c3_q4g32_pack_entry_parse` (max dtype 2) and
+   `_parse_q8` (max 3) keep their contracts — the Metal engine and shipped builds keep refusing
+   unknown codes with zero metal/ edits, and the existing "dtype 4 refused" test pins stay green.
+   Add `c3_q4g32_pack_entry_parse_expert` (name may differ) wrapping the shared impl with max dtype
+   5; the refusal message's known-list tiers gain "4=Q3G64A, 5=Q2G64A". `PackSource::open`
+   (`c3_main.cpp`) switches to it. A dtype-6 poke is refused by all three parses.
+
+4. **One shared header for both affine formats** (`quant/c3_qg64a.hpp`), not two files: the formats
+   differ only in `qmax` and code width, so the min/scale scan and the affine math are written once
+   with two thin per-format entry points (`c3_q3g64a_pack_row` / `c3_q2g64a_pack_row`, the matching
+   `dequant_row`s, `cols_ok` / `row_bytes` / `tensor_bytes` per format, and
+   `c3_q3g64a_expert_bytes` / `c3_q2g64a_expert_bytes` mirroring `c3_q4g32_expert_bytes` for the
+   future GPU slot layout). Bent one-header-per-format convention on purpose to share the core and
+   stay under the line budget; the header comment carries the format spec and byte arithmetic only
+   (no unmeasured tok/s or residency predictions — the Q8 spike's rewritten-comment lesson).
+
+5. **`--expert-dtype q4g32|q3g64a|q2g64a` (default `q4g32`) maps the expert role only.** `classify()`
+   is unchanged; in the job loop `Role::kExpertQ4` takes the chosen dtype (rename the role enum's
+   usage only if free — the trunk and exact roles keep their dtypes in every mode). The expert cols
+   gate becomes dtype-aware (`% 64` for the affine formats; the trunk's `% 32` gate untouched). The
+   flag composes freely with `--q8-trunk` / `--q8-trunk-no-embed` / `--keep-bf16-trunk`
+   (orthogonal: trunk dtype vs expert dtype); the two existing mutual-exclusion checks stay.
+   `Stats` buckets grow 4 → 6; `dtype_name` and the summary print gain the cases.
+
+6. **Comparison packs keep the trunk BF16**, built as
+   `c3_quantize <model-dir> --keep-bf16-trunk --expert-dtype q3g64a --out …` (and `q2g64a`), so the
+   trunk bytes are identical to the v1 pack's and the harness measures the expert change alone
+   ("Trunk unchanged" in the ticket).
+
+7. **Per-block per-role RMS in the quantizer.** For expert dtypes, accumulate relative RMS
+   `sqrt(sum(dq - w)^2 / sum(w^2))` two ways while packing: per tensor (the existing Q8 pattern,
+   worst-10 list) and **per MoE block per role** — the 128 up_proj matrices of one block pool into
+   one number, the 128 down_proj into another; after the run print a 23-row table (block | up RMS |
+   down RMS) per expert dtype. Run the same accumulator on the default `q4g32` path too (uniform
+   code path, ~10 lines) so part 2 gets the Q4G32 per-block reference table for free.
+
+8. **CPU read = dequantize at load, no new CPU kernels.** `PackSource::f32_vec_entry`
+   (`c3_main.cpp`) gains the dtype-4/5 branches: read the packed rows, dequantize row by row into
+   the FP32 vectors the CPU reference already consumes — the exact road Q4G32 and Q8G32 take. The
+   routed-expert LRU cache holds FP32 vectors regardless of pack dtype, so dump-mode RAM is
+   unchanged from the v1 road. `PackSource::dtype_name` gains the two cases. The GPU
+   `validate_experts_pack` refusal message is updated to name the new dtypes ("no CUDA kernel in
+   this build for Q3G64A/Q2G64A — the experts are Q4G32 in a .c3q pack"); behaviour unchanged, it
+   already refuses non-Q4G32 experts.
+
+9. **ctest strategy (container-level; no real-size pack in CI).** New `quant/c3_qg64a_test.cpp`:
+   format constants and size arithmetic pins (the table above); hand-computed bit-packing patterns;
+   round trip + the error bound over seeded random rows and adversarial rows (all-equal, all-zero,
+   min==max, huge range, tiny/large magnitudes); full-range codes land on 0/qmax; the expert-bytes
+   arithmetic; and the container cases — a mixed pack (FP32 + BF16 + Q4G32 + Q3G64A + Q2G64A)
+   appends, parses back through the new parse, and its affine bytes dequantize to the source floats;
+   the strict parse and `_parse_q8` refuse dtypes 4/5 with the clear message; a dtype-6 poke is
+   refused by all three; a v1-only pack parses identically through all three. Register
+   `c3_qg64a_test` at the cascade3 top-level CMakeLists beside `c3_q8g32_test` (quant/ does not fold
+   into the full build — Fork check's ctest runs it from the top level; full-build ctest goes
+   16/16 → 17/17).
+
+## File-by-file changes
+
+| File | Change | ~Lines |
+| --- | --- | --- |
+| `quant/c3_qg64a.hpp` | new: both affine formats, shared core, expert-bytes helpers | +200 |
+| `quant/c3_qg64a_test.cpp` | new: the ctest cases of Decision 9 | +300 |
+| `quant/c3_q4g32.hpp` | dtype codes, footprints, group-byte constants, append tier, parse variant | +35 |
+| `quant/c3_quantize.cpp` | `--expert-dtype`, dtype-aware gates, 6 buckets, dtype_name, RMS + 23-row tables, help | +100 |
+| `c3_main.cpp` | parse switch, f32_vec_entry branches, dtype_name, GPU refusal message | +25 |
+| `engine/src/cascade3/CMakeLists.txt` | `c3_qg64a_test` target + ctest entry | +8 |
+| `docs/CASCADE3.md` | section "Smaller routed experts: the quality cost" | +65 |
+
+Total ≈ 730 raw. Per requirements.md Open Question 1's default, split into two stacked PRs:
+slice 1 ≈ 540 (header + test + container + CMake), slice 2 ≈ 190 plus the measured numbers and docs.
+
+## Validation plan (this sandbox, all CPU — the GPU stays untouched)
+
+Long runs go detached (`nohup … > .scratch/<name>.log 2>&1 &`), logs and artifacts under
+`.scratch/`, polled across turns (turns are short); nothing model-sized outside `.scratch/`; scratch
+cleaned before the PR.
+
+1. **Fast, before any download:** standalone `quant/` CMake + CTest and the full
+   `engine/src/cascade3` CPU CMake + CTest (`.venv/bin/cmake -S engine/src/cascade3 -B
+   .scratch/build-c3 -G Ninja`), `python3 tools/check_no_ggml.py --sources` (0 problems), Docker
+   CUDA compile (`nvidia/cuda:13.0.2-devel-ubuntu24.04`, sm_89 and sm_120, compile-only —
+   `c3_main.cpp` is shared engine code).
+2. **Downloads** (nothing model-sized survives between tasks on this sandbox):
+   `nvidia/Nemotron-Labs-Cascade-3-30B-A3B` BF16 shards (~55 GB) into `.scratch/`, and the v1 pack
+   `kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata` (19.51 GiB; verify sha256
+   `7078e81d36ad1aa97a2ae45118bafc42b06de1417c5dbf21fd0acae4960d6b09` from docs/CASCADE3.md).
+3. **Quantize x2 (detached, hours each):** `--keep-bf16-trunk --expert-dtype q3g64a` and
+   `q2g64a`. Record: `--dry-run` bucket lines, measured file sizes in bytes, the worst-10 per-tensor
+   RMS lists and the 23-row per-block tables per format.
+4. **Dumps (the long pole):** 3 packs x the six `tools/cascade3_prompts/*-short.ids` through
+   `--logits-dump --backend cpu`, serial (3-way concurrency thrashes the shared pack file — 001091's
+   lesson), the same `--expert-cache-mb 16384` on every run so the comparisons are like-for-like;
+   ~11-15 min a run at ~0.10-0.11 tok/s → ~5-7 h total. Check every dump is exactly 16,777,472
+   bytes before comparing. Plus the France-check token file on each pack (tiny).
+5. **Compare:** `python3 tools/cascade3_pack_compare.py base cand --json` for the 12 pairs; the
+   overall row via the small driver that reuses the module's own `log_softmax` / `read_rows` (the
+   `.scratch/overall.py` pattern from 001091 — the tool exposes aggregates + 5 worst only). Paste
+   the JSONs. The France check: next-token argmax id 6993 = " Paris" on each pack.
+6. **Docs + PR(s):** rebase onto `main`, fill `.github/pull_request_template.md` in order, list every
+   command + machine + count, the "Not run" list (Metal build, any GPU run, `tools/check`), no
+   speed/VRAM claims. If a format is bad (big KL), the docs table says so plainly — a bad result is
+   a finished ticket.
+
+## Implementation Notes (from the landed precedents)
+
+- GCC 15 gotcha: intrinsics-bearing code must not put the body in a lambda inside a
+  target-attributed function (001091). The affine core is scalar; keep it that way.
+- Rebase collisions on `docs/CASCADE3.md` are common (several tickets add sections near the end);
+  keep both sections in order and re-grep for conflict markers after resolving.
+- The full cascade3 build does not fold `quant/` in — new quant tests register at the cascade3 top
+  level (the `c3_q8g32_test` pattern).
+- The harness's baseline dumps do not survive between tasks: all 18 short dumps are made fresh in
+  step 4, the v1 pack among them.
+- Keep `docs/CASCADE3.md` style: plain words, short sentences, measured numbers with their machine;
+  mark the size table's predictions as arithmetic and replace them with the measured bytes.
+
+## Learnings for the next agent
+
+- The `.c3q` container is owned by `quant/c3_q4g32.hpp`: 24-byte header (`C3Q4`, version 1,
+  group_size 32 pinned), 160-byte entries (128-byte name, rows, cols, offset, bytes, dtype @152,
+  zero pad 153..159), 16-byte-aligned data. The dtype byte is the extension point; the strict parse
+  is the v1 reader contract that Metal and shipped builds depend on for refusing what they do not
+  know.
+- All CPU pack roads (`PackSource`, `WeightSource::f32`'s pack branch, the CPU expert LRU) live in
+  `c3_main.cpp`; container-level ctests are the unit-testable surface — the dump binary pins the
+  real 52-block config (vocab 131072), so real-size pack ctests are infeasible in CI.
+- CPU dump speed on the real pack: ~0.10-0.11 tok/s measured (PR #164, 001091 reruns) — serial runs,
+  `--expert-cache-mb 16384`, ~11-15 min per 64-token dump; 18 dumps ≈ 5-7 h, span turns with
+  detached runs.
+- The BF16 shard download (~55 GB) and the pack re-download happen once per task; ~308 GB free, 62 GB
+  host RAM on this sandbox.
