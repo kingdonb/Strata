@@ -120,6 +120,27 @@ After a merge:
 
 Push the upstream tags the fork merged (`v0.2.2`, `v0.2.3.1`, `v0.2.13.1`, `v0.2.14`, `v0.2.14.1`, `v0.2.15`, `v0.2.16`, `v0.2.17`, `v0.2.18`, `v0.2.19`, `v0.2.20`, `v0.2.21`, `v0.2.22`, `v0.2.23`, `v0.2.24`, `v0.2.25`, `v0.2.26`, `v0.2.27`, `v0.2.28`, `v0.2.29`, `v0.2.30`, `v0.2.33`, `v0.2.34`, `v0.2.35`, `v0.2.36`, `v0.2.36.1`, `v0.2.37` so far) to the fork, not every upstream tag.
 
+### Carrying a fix across engines
+
+Strata keeps one engine per model family. Upstream has no Cascade-3 engine, so merging upstream never fixes
+Cascade-3 by itself. The engines still meet the same problems, and a fix upstream makes in one of them is a worked
+answer for ours. The owner's rule (2026-12-23): read every upstream sync for such fixes and carry them over.
+
+At each sync:
+
+1. Read the commit list for fixes in the other engines (`engine/src/nemochonk`, `glimmer`, `dsv41`, `core`,
+   `kernels`): memory growth, expert placement, prefill and decode speed, determinism, Metal memory limits.
+2. For each one, ask whether Cascade-3 has the same problem. Check the code or a log; do not assume.
+3. Write one small ticket per fix. Name the upstream commit. The ticket reproduces or measures the problem in
+   Cascade-3 first, then follows upstream's shape, and its pull request says which of upstream's choices were
+   copied and which did not fit.
+4. Upstream's code is theirs to reuse here under the same licence, but a fix is rewritten for the Cascade-3
+   engine, not pasted: the engines share no types. The cleanroom rule still holds.
+5. When our engine hits a bug, look first at whether upstream has already fixed the same class of bug elsewhere.
+6. Record each use in the session log (`docs/chudmax-sessions/`), so the next sync starts from the list.
+
+The first three uses are in [the 2026-12-23 session log](chudmax-sessions/2026-12-23.md).
+
 ### Names the two sides share
 
 Upstream's model tables are keyed by the bare size name, and Unsloth uses the same size names for different models.
