@@ -2857,6 +2857,25 @@ cudaError_t C3GpuEngine::ensure_kv_capacity_(int slot, int need, cudaStream_t st
     const size_t old_data_bytes = c3_kvq_data_bytes(cfg_.n_slots, old_tier);
     const size_t old_scale_bytes = c3_kvq_scale_bytes(cfg_.n_slots, old_tier);
 
+    // The growth gate's one-line measurement: what the step asks and what the card has free
+    // at the attempt - the numbers the OOM error line and the release fallback carry.
+    {
+        size_t free_b = 0, total_b = 0;
+        const cudaError_t info_rc = cudaMemGetInfo(&free_b, &total_b);
+        const size_t ask_bytes =
+            cfg_.kv_dtype == C3KvDtype::BF16
+                ? slots * (size_t)A::kNLayers * 2u * (size_t)A::kNKVHeads * (size_t)new_tier *
+                      (size_t)A::kHeadDim * 2u
+                : c3_kvq_data_bytes(cfg_.n_slots, new_tier) +
+                      c3_kvq_scale_bytes(cfg_.n_slots, new_tier);
+        std::fprintf(stderr,
+                     "[c3] kv tier %d -> %d: the step asks %.2f MiB, card free %.2f of %.2f MiB%s\n",
+                     old_tier, new_tier, (double)ask_bytes / (1024.0 * 1024.0),
+                     info_rc == cudaSuccess ? (double)free_b / (1024.0 * 1024.0) : 0.0,
+                     info_rc == cudaSuccess ? (double)total_b / (1024.0 * 1024.0) : 0.0,
+                     info_rc == cudaSuccess ? "" : " (cudaMemGetInfo failed)");
+    }
+
     // 1. The new buffers, while everything old is still live.
     __nv_bfloat16* new_bf16 = nullptr;
     uint8_t* new_data = nullptr;
