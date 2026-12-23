@@ -854,6 +854,7 @@ class WolfEndToEnd(unittest.TestCase):
         self.assertEqual(self.left_out_names_in(done.stdout + done.stderr), [])
         sizes = list(dict.fromkeys(size for family in (INKLING, NEMOCHONK, CASCADE, GLIMMER) for size in self.terminal["sizes"][family]))      # a name two families share (UD-Q4_K_XL) is listed once
         self.assertEqual(len(sizes), 18)
+        self.assertEqual([s for s in sizes if "chips" in s.lower() or "kujirachan" in s.lower()], [])       # upstream 0.2.41's packs of a third party are no size of this train
         unknown = self.program("strata.py", "launch", "--plan", "--model", "Q4_K_M")
         self.assertEqual(unknown.returncode, 2, (unknown.stdout[-800:], unknown.stderr[-1500:]))
         self.assertNotIn("Plan for", unknown.stdout)

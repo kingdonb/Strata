@@ -161,6 +161,7 @@ _state: dict = {"read": False, "policy": None, "error": None}
 _scripted: list = []            # the (arch, exe) of the run configs this process serves on the scripted engine (hook "server"): they load no weights
 _applied: dict = {}             # hook name -> the module names it was applied to, in order (the self-test and --show read it)
 _pruned: dict = {}              # module name -> {table name: [family ids taken out]}
+_pruned_sizes: dict = {}        # module name -> {family id: [size names taken out of an allowed family: size_allowed]}
 _net_log: list = []             # network mode "log": the last fetches the rule would have refused (url, reason)
 _NET_LOG_KEEP = 200
 _said: list = []                # network mode "enforce": the addresses whose refusal this process has already said on stderr (each is said once)
@@ -305,6 +306,45 @@ def allowed_family(family_id: Any) -> bool:
     if policy is None:
         return True
     return isinstance(family_id, str) and family_id.strip() in policy["families"]
+
+
+def size_repository(family_id: Any, size: Any) -> str | None:
+    """The hub repository ("owner/name") a size of a family is fetched from, for the sizes whose repository upstream's family module names one by
+    one: every Muse-Glimmer build (glimmer_family.build_repo) and NemoChonk's CHiPS packs (nemochonk_family.CHIPS_REPO).  None for every other
+    size: it comes from the family's own first sources.  Upstream 0.2.41 added packs made by a third party to both families; this is how the
+    train tells them from the maker's.  The answer is read from upstream's modules, so a build upstream adds from one more repository is
+    answered here with no change to this file.  HookError when upstream renamed what is read."""
+    if not isinstance(family_id, str) or not isinstance(size, str) or not size.strip():
+        return None
+    fid, word = family_id.strip(), size.strip()
+    try:
+        from strata_control import glimmer_family, nemochonk_family
+        if fid == nemochonk_family.FAMILY:
+            return nemochonk_family.CHIPS_REPO if nemochonk_family.is_chips_build(nemochonk_family.resolve_build(word) or word) else None
+        if fid == glimmer_family.FAMILY:
+            try:
+                return str(glimmer_family.build_repo(word)[0])
+            except KeyError:                                  # not a Muse-Glimmer build: a file of the person's own
+                return None
+    except (ImportError, AttributeError) as e:
+        raise HookError(f"train policy: the repository of the size {word!r} of {fid} cannot be read ({e}). strata_control/nemochonk_family.py or "
+                        "glimmer_family.py changed; size_repository() has to be looked at again before a release of this train.") from e
+    return None
+
+
+def size_allowed(family_id: Any, size: Any) -> bool:
+    """May this Terminal offer and set up this size of this family.  Without a policy: yes.  With one: the family is allowed, and a size that has a
+    repository of its own (size_repository) is offered only while the policy lists that repository under the family's "repos".  It reads the
+    policy's data only: Wolf lists the makers', ISTA-DASLab's and Unsloth's repositories and not a third party's, so those packs are not on
+    its list; a train that lists them offers them, with no change to the code."""
+    policy = load()
+    if policy is None:
+        return True
+    entry = family(family_id)
+    if entry is None:
+        return False
+    repo = size_repository(entry["id"], size)
+    return repo is None or repo.lower().strip("/") in entry["repos"]
 
 
 def recommend_order() -> tuple:
@@ -681,6 +721,12 @@ def pruned() -> dict:
     return {k: {t: list(ids) for t, ids in v.items()} for k, v in _pruned.items()}
 
 
+def pruned_sizes() -> dict:
+    """{module name: {family id: [size names]}}: the sizes the catalog hooks took out of the tables of the train's own families in this process
+    (size_allowed: a size from a repository the policy does not list)."""
+    return {k: {f: list(names) for f, names in v.items()} for k, v in _pruned_sizes.items()}
+
+
 def _need(namespace: dict, hook_name: str) -> None:
     """HookError unless the module has everything HOOK_NEEDS lists for this hook (`Class.method`: a method of that class)."""
     missing = []
@@ -716,7 +762,9 @@ def _wrap_method(cls: type, method: str, make: Callable) -> None:
 
 def _prune_tables(namespace: dict) -> dict:
     """Take every family the train does not allow out of the module's family tables (dicts named ...FAMILIES, keyed by family id), in place:
-    other names for the same dict (PREVIEW_FAMILIES) and readers that hold it see the change.  Returns {table: [ids taken out]}."""
+    other names for the same dict (PREVIEW_FAMILIES) and readers that hold it see the change.  Returns {table: [ids taken out]}.  Of a family
+    that stays, the sizes the train does not offer (size_allowed) are taken out of its "models" and "legacy_models" the same way; pruned_sizes()
+    lists them."""
     out: dict = {}
     seen: set = set()
     for key, table in list(namespace.items()):
@@ -728,6 +776,18 @@ def _prune_tables(namespace: dict) -> dict:
             del table[fid]
         if gone:
             out[key] = gone
+        # the families that stay: a size from a repository the policy does not list for the family goes too (a third party's packs of an
+        # allowed model), from the offered sizes and from the ones that are only kept working for an install that has them
+        for fid, entry in table.items():
+            for part in ("models", "legacy_models"):
+                sizes = entry.get(part) if isinstance(entry, dict) else None
+                if not isinstance(sizes, dict):
+                    continue
+                for size in [n for n in sizes if not size_allowed(fid, n)]:
+                    del sizes[size]
+                    taken = _pruned_sizes.setdefault(str(namespace.get("__name__")), {}).setdefault(str(fid), [])
+                    if str(size) not in taken:
+                        taken.append(str(size))
     if out:
         _pruned.setdefault(str(namespace.get("__name__")), {}).update(out)
     return out
@@ -1203,7 +1263,7 @@ def _hook_setup(ns: dict) -> None:
         tables = [t for k, t in ns.items() if _FAMILY_TABLE.fullmatch(str(k)) and isinstance(t, dict)]
         for fid in recommend_order():
             entry = next((t[fid] for t in tables if fid in t), None)
-            if entry is not None and any(str(n).lower() == want for n in ns["sizes_of_family"](entry)):
+            if entry is not None and any(str(n).lower() == want and size_allowed(fid, str(n)) for n in ns["sizes_of_family"](entry)):
                 return fid
         return None
 
@@ -1239,6 +1299,12 @@ def _hook_setup(ns: dict) -> None:
                     say(not_offered(f"The model {model}"))
                     return 2
                 sys.argv += ["--family", picked]
+                fam = picked
+            if model and fam and not size_allowed(fam, model):
+                # a size of an allowed family that comes from a repository the policy does not list (a third party's packs): run as a program the
+                # tables are whole, so upstream's installer would know the name; refused here, before anything is looked for or fetched
+                say(not_offered(f"The model {model}"))
+                return 2
             return upstream()
         return main
 
@@ -1678,6 +1744,8 @@ def _hook_mcp(ns: dict) -> None:
                 family = next((f for f in recommend_order() if f in fams and model in self.s.sizes_of(models, f)), None)
                 if family is None:
                     raise tool_error(not_offered(f"The model {model}"))
+            if family is not None and model is not None and not size_allowed(family, model):
+                raise tool_error(not_offered(f"The model {model}"))       # a size of the train's own family from a repository the policy does not list
             return upstream(self, family, model, *args, **kwargs)
         return install_plan
 

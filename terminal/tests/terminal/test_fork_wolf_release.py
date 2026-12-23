@@ -396,7 +396,11 @@ class TrainFile(Scratch):
         self.assertIn("'q5' is not a memory format.", said.getvalue())
         self.assertIn("Choose one of: int8, q4_0, k8v4, fp16, fp8, k8v8, bf16, q8_0, auto, q5_0, q4_1, nvfp4, q8.", said.getvalue())       # q8: Cascade-3's KV dtype; auto/q5_0/q4_1/nvfp4: Muse-Glimmer's words joined the option
         self.assertIn("NemoChonk's Ultra and Compact builds are started without `--kv`", kv)
-        self.assertEqual(nemochonk_family.BUILDS, ("Ultra", "Compact"))
+        self.assertEqual(nemochonk_family.OFFICIAL_BUILDS, ("Ultra", "Compact"))
+        # upstream 0.2.41 added two packs made by a third party; this train does not offer them (test_fork_train_policy.py, Names), and they too are
+        # started without --kv (the loop below runs over all four).  A fifth build fails here, so that the sentence above is read again.
+        self.assertEqual(nemochonk_family.BUILDS, ("Ultra", "Compact") + nemochonk_family.CHIPS_BUILDS)
+        self.assertEqual(nemochonk_family.CHIPS_BUILDS, ("CHiPS-Ultra", "CHiPS-Compact"))
         self.assertNotIn("--kv", nemochonk_fit.PACK_ENGINE_FLAGS.values())
         self.assertNotIn("--kv", nemochonk_fit.METAL_ENGINE_FLAGS.values())
         for build in nemochonk_family.BUILDS:

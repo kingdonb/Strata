@@ -131,6 +131,9 @@ class NoPolicy(PolicyCase):
             self.assertIsNone(tp.check_url(url), url)       # (it would raise)
         self.assertEqual(tp.not_offered("Qwen"), "")
         self.assertTrue(tp.inkling_drafter_allowed())
+        for fam, size in ((NEMOCHONK, "CHiPS-Ultra"), (GLIMMER, "CHiPS-NVFP4"), ("qwen", "q2_0"), (NEMOCHONK, None)):
+            self.assertTrue(tp.size_allowed(fam, size), (fam, size))
+        self.assertEqual(tp.pruned_sizes(), {})
         self.assertEqual(tp.net_log(), [])
 
     def test_every_hook_leaves_its_module_alone(self):
@@ -364,6 +367,75 @@ class PolicyFile(PolicyCase):
 
 
 class Names(PolicyCase):
+    #: upstream 0.2.41's packs made by a third party (Kujirachan's CHiPS-Abliterated), of two of the train's own families: (family, size)
+    THIRD_PARTY = ([(NEMOCHONK, b) for b in nemochonk_family.CHIPS_BUILDS]
+                   + [(GLIMMER, b) for b in glimmer_family.KUJIRACHAN_GSQ_BUILDS + glimmer_family.KUJIRACHAN_UNSLOTH_BUILDS])
+    THIRD_PARTY_REPOS = (nemochonk_family.CHIPS_REPO, glimmer_family.KUJIRACHAN_GSQ_REPO, glimmer_family.KUJIRACHAN_UNSLOTH_REPO)
+
+    def test_a_size_from_a_repository_the_policy_does_not_list_is_not_offered(self):
+        """A size that has a repository of its own is offered only while the policy lists that repository under the family's "repos". Wolf lists the
+        makers', ISTA-DASLab's and Unsloth's, so the packs a third party made of NemoChonk and of Muse-Glimmer are not on its list. This test
+        fails when one of them becomes a size of the train."""
+        tp = self.tp
+        self.assertEqual(len(self.THIRD_PARTY), 2 + 4 + 16)
+        for repo in self.THIRD_PARTY_REPOS:
+            self.assertTrue(repo.startswith("Kujirachan/"), repo)
+            for fam in wolf()["families"]:
+                self.assertNotIn(repo.lower(), [r.lower() for r in fam["repos"]], fam["id"])
+            self.assertFalse(tp.url_allowed(hf(repo)), repo)                 # and nothing is fetched from it: the address rule says the same
+            self.assertEqual(tp.url_reason(hf(repo))[0], "repo", repo)
+        for fam, size in self.THIRD_PARTY + [(NEMOCHONK, "kujirachan-ultra"), (NEMOCHONK, "chips-abliterated-compact"), (NEMOCHONK, "chips-ultra"),
+                                             (GLIMMER, "chips-nvfp4"), (GLIMMER, "gsq-rco-chips-iq3_s")]:
+            self.assertIn(tp.size_repository(fam, size), self.THIRD_PARTY_REPOS, (fam, size))
+            self.assertFalse(tp.size_allowed(fam, size), (fam, size))
+        ours = ([(NEMOCHONK, b) for b in nemochonk_family.OFFICIAL_BUILDS + tuple(nemochonk_family.COMMUNITY_SIZES)]
+                + [(GLIMMER, b) for b in glimmer_family.GSQ_BUILDS + glimmer_family.UNSLOTH_BUILDS + glimmer_family.META_BUILDS]
+                + [(INKLING, b) for b in inkling_family.BUILD_ABOUT] + [(CASCADE, b) for b in cascade3_family.BUILD_ABOUT])
+        for fam, size in ours:
+            self.assertTrue(tp.size_allowed(fam, size), (fam, size))
+        # every Muse-Glimmer build has its repository in upstream's module, and the train offers exactly the ones whose repository the policy lists: a
+        # build upstream adds from one more repository is not offered until the policy lists it
+        listed = set(tp.family(GLIMMER)["repos"])
+        for build in glimmer_family.ALL_BUILDS:
+            self.assertEqual(tp.size_allowed(GLIMMER, build), tp.size_repository(GLIMMER, build).lower() in listed, build)
+        self.assertEqual([b for b in glimmer_family.BUILDS if tp.size_allowed(GLIMMER, b)],
+                         list(glimmer_family.GSQ_BUILDS + glimmer_family.UNSLOTH_PRIMARY_BUILDS + glimmer_family.META_BUILDS))
+        self.assertEqual([b for b in nemochonk_family.BUILDS if tp.size_allowed(NEMOCHONK, b)], ["Ultra", "Compact"])
+        # a family the train leaves out has no size it offers; a name that is no build of the family is a file of the person's own; nothing named is nothing to refuse
+        for fam, size in (("qwen", "q2_0"), ("deepseek41", "Q4_K_M"), ("a-family-of-next-year", "Ultra")):
+            self.assertFalse(tp.size_allowed(fam, size), (fam, size))
+        for fam, size in ((GLIMMER, "a-file-of-my-own"), (NEMOCHONK, "a-file-of-my-own"), (NEMOCHONK, None), (GLIMMER, ""), (NEMOCHONK, 7)):
+            self.assertIsNone(tp.size_repository(fam, size), (fam, size))
+            self.assertTrue(tp.size_allowed(fam, size), (fam, size))
+
+    def test_it_is_the_policys_list_that_decides_those_sizes(self):
+        """The rule reads the policy's data only: a train whose policy lists the repository offers the size, with no change to the code."""
+        data = wolf()
+        next(f for f in data["families"] if f["id"] == NEMOCHONK)["repos"].append(nemochonk_family.CHIPS_REPO)
+        self.use(data)
+        for build in nemochonk_family.CHIPS_BUILDS:
+            self.assertTrue(self.tp.size_allowed(NEMOCHONK, build), build)
+        for build in glimmer_family.KUJIRACHAN_GSQ_BUILDS + glimmer_family.KUJIRACHAN_UNSLOTH_BUILDS:
+            self.assertFalse(self.tp.size_allowed(GLIMMER, build), build)        # (listed for NemoChonk only: each family has its own list)
+
+    def test_the_tables_of_a_family_that_stays_lose_those_sizes(self):
+        """What the catalog hooks do to setup.py's tables (the same shapes, built here from upstream's family modules): the family stays, the third
+        party's sizes go from the offered sizes and from the ones kept for an install that has them, and pruned_sizes() names them."""
+        tp = self.tp
+        ns = {"__name__": "a_setup",
+              "NEMOCHONK_FAMILIES": {NEMOCHONK: {"models": {b: {} for b in nemochonk_family.BUILDS}, "legacy_models": {b: {} for b in nemochonk_family.COMMUNITY_SIZES}}},
+              "GLIMMER_FAMILIES": {GLIMMER: {"models": {b: {} for b in glimmer_family.BUILDS}, "legacy_models": {b: {} for b in glimmer_family.EXTENDED_BUILDS}}},
+              "FAMILIES": {"qwen": {"title": "another family"}, INKLING: {"title": "a table without sizes"}}}
+        self.assertEqual(tp._prune_tables(ns), {"FAMILIES": ["qwen"]})
+        self.assertEqual(list(ns["NEMOCHONK_FAMILIES"][NEMOCHONK]["models"]), ["Ultra", "Compact"])
+        self.assertEqual(list(ns["NEMOCHONK_FAMILIES"][NEMOCHONK]["legacy_models"]), list(nemochonk_family.COMMUNITY_SIZES))
+        self.assertEqual(tuple(ns["GLIMMER_FAMILIES"][GLIMMER]["models"]), glimmer_family.GSQ_BUILDS + glimmer_family.UNSLOTH_PRIMARY_BUILDS + glimmer_family.META_BUILDS)
+        self.assertEqual(tuple(ns["GLIMMER_FAMILIES"][GLIMMER]["legacy_models"]), glimmer_family.UNSLOTH_EXTENDED_BUILDS)
+        self.assertEqual(tp.pruned_sizes(), {"a_setup": {NEMOCHONK: list(nemochonk_family.CHIPS_BUILDS),
+                                                         GLIMMER: list(glimmer_family.KUJIRACHAN_GSQ_BUILDS + glimmer_family.KUJIRACHAN_UNSLOTH_BUILDS)}})
+        self.assertEqual(tp._prune_tables(ns), {})                               # a second time: nothing is left to take out
+        self.assertEqual(sorted(s for _f, names in tp.pruned_sizes()["a_setup"].items() for s in names), sorted(s for _f, s in self.THIRD_PARTY))
+
     def test_a_family_id(self):
         for fam in LEFT_OUT + ("a-family-of-next-year", "QWEN"):
             self.assertTrue(self.tp.family_refused(fam), fam)
@@ -1660,7 +1732,8 @@ with quietly():
             out["resolve"][f"{model} {family}"] = {"error": str(exc)}
     tools = mcp.Tools(strata)
     out["install_plan"] = {}
-    for family, model in (("qwen", "Q2_0"), ("hy4-flash", None), (None, "Q2_0"), ("a-family-of-next-year", None)):
+    for family, model in (("qwen", "Q2_0"), ("hy4-flash", None), (None, "Q2_0"), ("a-family-of-next-year", None),
+                          ("nemochonk", "CHiPS-Ultra"), (None, "CHiPS-Compact"), ("glimmer", "CHiPS-NVFP4"), ("glimmer", "GSQ-RCO-CHiPS-IQ3_S")):
         try:
             tools.install_plan(family, model, None, None, None, None, None, None, None, None, None)
             out["install_plan"][f"{family} {model}"] = "planned"
@@ -1668,7 +1741,7 @@ with quietly():
             out["install_plan"][f"{family} {model}"] = str(exc)
     out["visible"] = sorted(k for k in vars(mcp.Strata) if k.endswith("_visible") and getattr(strata, k)())
     out["scan"] = sorted({str(s.get("family")) for s in model_scan.build_sets()})
-    pruned_at_load = tp.pruned()
+    pruned_at_load, sizes_at_load = tp.pruned(), tp.pruned_sizes()
     # the catalog's own two layers, with setup.py's pruning out of the way.  1: tables() on a catalog whose setup.py still holds every family
     class Unpruned:
         def setup_module(self):
@@ -1725,7 +1798,7 @@ for label, fetch in (("netpolicy.urlopen", lambda u: netpolicy.urlopen(u, timeou
     except tp._refusal_type() as exc:
         out["fetch"][label] = "refused: " + str(exc)
 
-out["applied"], out["pruned"] = tp.applied(), pruned_at_load
+out["applied"], out["pruned"], out["pruned_sizes"] = tp.applied(), pruned_at_load, sizes_at_load
 result(out)
 '''
 
@@ -1982,6 +2055,14 @@ class BakedCopy(unittest.TestCase):
         ["--move-to", "strata-qwen4-35b-a3b-compact.json"],
         ["--inspect", "hf:unsloth/Qwen3.8-Flash-Next-GGUF"],
         ["--inspect=ms:ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF", "IQ3_S"],
+        # a size of one of the train's OWN families that comes from a repository the policy does not list (upstream 0.2.41's packs of a third party):
+        # run as a program setup's tables are whole, so upstream's installer would know these names
+        ["--family", NEMOCHONK, "--model", "CHiPS-Ultra", "--yes"],
+        ["--family", NEMOCHONK, "--model", "kujirachan-compact", "--yes"],
+        ["--model", "CHiPS-Compact", "--yes"],
+        ["--family", GLIMMER, "--model", "CHiPS-UD-Q4_K_XL", "--yes"],
+        ["--family", GLIMMER, "--model", "GSQ-RCO-CHiPS-IQ3_S"],
+        ["--model", "CHiPS-NVFP4"],
     ]
     #: and the ones that reach upstream's main(): (argv, the command line it is reached with)
     REACHED = [
@@ -1995,6 +2076,8 @@ class BakedCopy(unittest.TestCase):
         (["--fam", INKLING, "--model", "SQ-15"], ["--family", INKLING, "--model", "SQ-15"]),            # a shortened option is written out, for every later reader
         ([f"--famil={NEMOCHONK}", "--model", "Ultra"], [f"--family={NEMOCHONK}", "--model", "Ultra"]),
         (["--family", NEMOCHONK, "--family", INKLING, "--model", "SQ-15"], None),
+        (["--family", GLIMMER, "--model", "GSQ-RCO-IQ3_S", "--yes"], None),     # the builds of the repositories the policy lists are reached as before
+        (["--family", GLIMMER, "--model", "UD-Q5_K_L"], None),
         (["--check"], None),
     ]
     COMMANDS = REFUSED + [argv for argv, _reached in REACHED]
@@ -2122,7 +2205,14 @@ class BakedCopy(unittest.TestCase):
         self.assertEqual(baked["sizes"][NEMOCHONK], ["Ultra", "Compact"])
         self.assertEqual(baked["sizes"][INKLING], list(inkling_family.BUILD_ABOUT))
         self.assertEqual(baked["sizes"][CASCADE], list(cascade3_family.BUILD_ABOUT))
-        self.assertEqual(baked["sizes"][GLIMMER], list(glimmer_family.BUILDS))          # the menu holds glimmer_family.BUILDS (UNSLOTH_EXTENDED_BUILDS are legacy_models, off the menu)
+        # the menu holds glimmer_family.BUILDS (UNSLOTH_EXTENDED_BUILDS are legacy_models, off the menu) without the packs a third party made (upstream
+        # 0.2.41's Kujirachan CHiPS-Abliterated builds, from repositories the policy does not list); the same for NemoChonk above
+        self.assertEqual(baked["sizes"][GLIMMER], list(glimmer_family.GSQ_BUILDS + glimmer_family.UNSLOTH_PRIMARY_BUILDS + glimmer_family.META_BUILDS))
+        self.assertEqual([s for names in baked["sizes"].values() for s in names if "chips" in s.lower() or "kujirachan" in s.lower()], [])
+        self.assertIn("strata_setup_for_mcp", baked["pruned_sizes"])
+        for module, taken in baked["pruned_sizes"].items():                     # every copy of setup.py that was loaded for its tables lost the same sizes
+            self.assertEqual(taken, {NEMOCHONK: list(nemochonk_family.CHIPS_BUILDS),
+                                     GLIMMER: list(glimmer_family.KUJIRACHAN_GSQ_BUILDS + glimmer_family.KUJIRACHAN_UNSLOTH_BUILDS)}, module)
         self.assertEqual(baked["visible"], ["cascade3_visible", "glimmer_visible", "inkling_visible", "nemochonk_visible"])
         self.assertLessEqual(set(baked["scan"]), {INKLING, NEMOCHONK, CASCADE, GLIMMER})
         for label, rec in baked["recommend"].items():
