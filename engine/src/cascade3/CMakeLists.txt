@@ -122,6 +122,15 @@ target_compile_options(c3_q8g32_test PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
     $<$<CXX_COMPILER_ID:MSVC>:/W4>)
 
+# The affine expert formats' container test (quant/c3_qg64a_test.cpp): Q3G64A/Q2G64A's round trip
+# with the worst-case error bound, the byte layout pins and the mixed-pack/refusal container cases.
+# Same registration pattern as c3_q8g32_test: the top level, so Fork check's ctest runs it.
+add_executable(c3_qg64a_test quant/c3_qg64a_test.cpp)
+target_include_directories(c3_qg64a_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/quant)
+target_compile_options(c3_qg64a_test PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
+    $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+
 # The six merged subdirs, in merge order.  No target name collides: each subdir's test target is unique
 # (c3_mamba2_ref_test, c3_attn_ref_test, c3_moe_ref_test, c3_weights_spec_test, c3_memory_plan_test,
 # c3_forward_test), and the optional CUDA side of mamba2/, attn/ and moe/ adds c3_<name>_cuda only when CUDA is
@@ -248,6 +257,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR OR STRATA_BUILD_TESTS)
   add_test(NAME c3_cpu_miss_policy_test COMMAND c3_cpu_miss_policy_test)
   add_test(NAME c3_parallel_read_test COMMAND c3_parallel_read_test)
   add_test(NAME c3_q8g32_test COMMAND c3_q8g32_test)
+  add_test(NAME c3_qg64a_test COMMAND c3_qg64a_test)
   set_tests_properties(c3_parallel_read_test PROPERTIES TIMEOUT 120)
   add_test(NAME c3_e2e_test COMMAND c3_e2e_test)
   add_test(NAME c3_logits_dump_test COMMAND c3_logits_dump_test)
