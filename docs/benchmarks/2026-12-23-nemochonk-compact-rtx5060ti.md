@@ -56,12 +56,23 @@ are from the engine log of the `q4g32-128k` launch (engine `0.1.90.1`) and the 2
 | --- | --- | --- |
 | Decode | 44.8 to 45.5 tok/s | 27.6 to 28.1 tok/s (2026-12-21, engine 0.1.89.1) |
 | Prefill near 12K to 16K tokens | 1,233 tok/s at 12,057 tokens | 460 tok/s at 12,288 tokens (2026-12-23 log) |
-| Longest prompt seen to work | 12,057 tokens (this suite) | about 19,700 tokens; fails at 32,768 |
+| Longest prompt seen to work | 39,982 tokens (Hermes, after the suite) | about 19,700 tokens; fails at 32,768 |
+
+## A long conversation, after the suite
+
+The owner then continued a long Hermes conversation against the same server. From the engine log:
+
+- A 39,982-token prompt prefilled in 35.45 s (about 1,130 tok/s) with no error. The same conversation
+  was 44,303 tokens under Cascade-3's tokenizer, where it failed at 32,768.
+- The engine made room as the conversation grew:
+  `elastic pool shrink: hot slots 3696 -> 3600 (freed 0.188 GiB VRAM for KV growth)`, then 3,562.
+- 189.93 GiB of expert data crossed PCIe during that prefill, 5.36 GiB/s on average.
+
+One prompt, read from the log; decode speed at that length was not recorded.
 
 ## Not measured
 
-- A prompt longer than 12,057 tokens. The conversation that broke Cascade-3 was 44,303 tokens; that
-  test has not been run on NemoChonk yet.
+- A prompt longer than 39,982 tokens.
 - Decode speed at long context.
 - Ultra (52.4 GB), other KV formats, drafting forced on, the quick tuner's effect (the launch
   arguments show only the model, the context and the drafter file).
