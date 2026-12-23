@@ -69,12 +69,13 @@
       experts, slice 2: --expert-dtype q3g64a|q2g64a, the CPU read and the quality numbers") —
       awaiting the reviewer's approval; the branch (fast-forward of main `ee831d34d`) carries
       `05117898a` + `08fa1dfa7` and will receive the docs commit when the campaign lands
-- [~] 18 CPU dumps — **7 of 18 done** (v1-prose-01, v1-prose-02, v1-code-01, q3-prose-01,
-      q3-prose-02, q2-prose-01, q2-prose-02; sizes verified), foreground one per `timeout 1500` per
-      the reviewer's instruction after the sandbox stop killed the background campaign; progress
-      file `.scratch/kl-progress.txt`. Solo rate recovered to 0.09-0.12 tok/s (528-712 s/dump).
-      Remaining 11: v1 code-02/json-01/json-02, q3 code-01/code-02/json-01/json-02, q2 code-01/
-      code-02/json-01/json-02 + the v1 France dump
+- [~] 18 CPU dumps — **8 of 18 done** (v1 prose-01/02 + code-01; q3 prose-01/02 + code-01; q2
+      prose-01/02 + code-01; sizes verified), foreground one per `timeout 1500` per the reviewer's
+      instruction; progress file `.scratch/kl-progress.txt`. Solo rate 0.09-0.12 tok/s (528-714
+      s/dump). Remaining per the smaller plan: v1-json-01, q3-json-01, q2-json-01 (next turn),
+      then the docs section; skipped: code-02 x3, json-02 x3, the v1 France dump (the v1 France
+      answer is documented from the Q8G32 ticket's measurement, docs/CASCADE3.md). Main merged to
+      `d99c81fa8` (docs PRs #181/#182), branch pushed
 - [x] **Q4G32 per-block RMS table (the reviewer's addition):** the `--expert-dtype q4g32` run
       FINISHED before the sandbox stop (16:42-16:58Z, full 20,948,321,024 B pack, log has the
       table); table extracted into design.md and kept; `.scratch/cascade3-q4g32-rms.c3q` to delete

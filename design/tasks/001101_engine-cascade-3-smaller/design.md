@@ -287,17 +287,19 @@ cleaned before the PR.
   | --- | --- | --- | --- | --- |
   | v1 -> q3, prose-01 | 0.2986 | 1.2758 | 1.3380 | 76.6% |
   | v1 -> q3, prose-02 | 0.1816 | 1.4755 | 2.6650 | 71.9% |
+  | v1 -> q3, code-01 | 0.1287 | 0.6947 | 0.7722 | 82.8% |
   | v1 -> q2, prose-01 | 1.1582 | 4.8126 | 4.9832 | 53.1% |
   | v1 -> q2, prose-02 | 0.5943 | 3.3010 | 4.2190 | 56.2% |
+  | v1 -> q2, code-01 | 0.5057 | 3.4660 | 5.1536 | 57.8% |
 
-  **Early read (4 of 12 pairs, to be replaced by the full table):** both affine formats cost far
-  more than the Q8G32 trunk did (mean 0.0186, top-1 96.6%): Q3G64A lands at mean 0.18-0.30 with
-  72-77% top-1, and Q2G64A at mean 0.59-1.16 with 53-56% — the 2.5-bpw affine grid badly damages
-  the routed experts. The reconstruction RMS ratio (0.098 -> 0.19 -> 0.45) tracks it. This is the
-  honest answer the ticket was built to produce: the affine min/max grid is a crude 3-bit/2-bit
-  codebook for these weight distributions, which is exactly the case part 2's Lloyd-Max format
-  addresses. The France check still passes on both (one strong-prior token is not sensitive
-  evidence against a large KL).
+  **Early read (6 of 12 pairs; prose-01/02 + code-01 for both formats):** both affine formats cost
+  far more than the Q8G32 trunk did (mean 0.0186, top-1 96.6%): Q3G64A lands at mean 0.13-0.30
+  with 72-83% top-1 (code-01 the best of the three), and Q2G64A at mean 0.51-1.16 with 53-58% —
+  the 2.5-bpw affine grid badly damages the routed experts. The reconstruction RMS ratio (0.098
+  -> 0.19 -> 0.45) tracks it. This is the honest answer the ticket was built to produce: the
+  affine min/max grid is a crude 3-bit/2-bit codebook for these weight distributions, which is
+  exactly the case part 2's Lloyd-Max format addresses. The France check still passes on both
+  (one strong-prior token is not sensitive evidence against a large KL).
 - **c3_quantize stdout is block-buffered when redirected** — a detached run shows nothing until
   exit; monitor by output-file size. The Q3+Q2 pair ran concurrently in ~22 min (the shard loader
   streams; two processes share the 59 GB page cache fine) — the "hours each" estimate was wrong
