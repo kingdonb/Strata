@@ -250,6 +250,34 @@ first"); if a band fails on the real distribution of the deterministic RNG strea
 Size guard: if `git diff --stat` grows past 600 changed lines, stop, push what is green, and say in the task
 what a follow-up ticket should hold (most likely: split tests 8-9 into a follow-up).
 
+## Implementation notes (written during the build, 2026-12-24)
+
+- The accumulator caught two of its own bugs in the split test before any pack test ran: the non-zero
+  tallies were decremented from `rows` (so a zero column tested as "all non-zero"); switched to increment
+  semantics (tally non-zero weights; a zero row/column is a zero tally at the end). The same split test is
+  the regression net for any future change to the column/row state.
+- `h_scale` must use the 65,536-entry pattern table, not the 16-slot code-entropy helper — the first draft
+  reused it and returned 0 for every tensor (the patterns sit far beyond index 16). One entropy helper now
+  takes (counts, length, total); the code entropy calls it with 16, `h_scale` with 65,536.
+- The container's entry parser reads a FILE-shaped buffer (its own 24-byte header first, then the table at
+  +24). A chunk of bare entries therefore fails: every table chunk re-carries the 24 header bytes and the
+  parser is called on the chunk. Caught by test 9 as `dtype 49` ('1' read out of the next entry's name).
+- `std::ifstream` batching: whole-row reads when `row_bytes <= 4 MiB` (every real tensor), whole-group
+  slices otherwise; the accumulator fires row ends on group counts, so both paths agree bit for bit.
+- Merge min/max need explicit first-seen flags: log2 scales can legitimately be exactly 0 (s = 1) and all
+  negative (scales below 1), so "value != 0" is not a "has value" test.
+- Sandbox quirks: cmake/ninja live only in `.venv/bin` (not on PATH) — pass
+  `-DCMAKE_MAKE_PROGRAM=$PWD/.venv/bin/ninja` or put `.venv/bin` on PATH for `tools/check --only cmake-cpu`.
+- Pre-existing reds on clean main `89d7f2462` in this sandbox (verified with a worktree build, not guessed):
+  `arch_defaults_test` fails its two `getenv("STRATA_PF_FUSED") == nullptr` assertions in the cpu-check
+  preset (engine/src/core, no connection to Cascade-3), and `check_no_ggml.py --sources` prints one note
+  about `terminal/tools/strata_tokenizer.py` being listed but gone (0 problems either way).
+- Bench (reviewer change 8, `g++ -O2 -std=c++20` on the sandbox): 20,000 rows × 2,688 cols in memory
+  (1.68M groups, 53.76M weights): 0.173 s warm, 0.171 s first (scale table ~2 ms). Whole pack (458,981,376
+  groups) projects to ~47 s of counting. Packed 28.8 MiB in 1.41 s (the packing is not this tool's work).
+- Final size: 1,775 changed lines (header 758, tool 174, test 814, CMake 29) — over the 600 guideline with
+  the reviewer's blessing ("keep the tests and say the number"); stated in the PR body.
+
 ## Learnings for future agents
 
 - The quant/ directory builds standalone: `cmake -S engine/src/cascade3/quant` needs no GPU, no downloads;
