@@ -286,6 +286,121 @@ class TestCascade3LaunchWiring(unittest.TestCase):
             self.assertNotIn("env", cfg)
 
 
+class TestCascade3SetupAgain(unittest.TestCase):
+    """The run config is the person's file (setup.py write_fork_config): this setup run's choices win, then what the person added and setup does not own; setup's own
+    values are renewed. Before 2026-12-23 a second setup wrote the file whole and kept no copy."""
+
+    ADDED = {"mcp_servers": {"tickets": {"url": "http://127.0.0.1/mcp", "headers": {"Authorization": "Bearer x"}}}, "api_key": "mine", "host": "0.0.0.0", "port": 8095,
+             "allowed_hosts": ["box"], "sampling": {"temperature": 0.3}, "system_prompt": "Be brief."}
+
+    def setUp(self):
+        import setup as st
+        self.st = st
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.data, self.install = Path(tmp.name) / "data", Path(tmp.name) / "install"
+        folder = self.data / "models" / "cascade-3"
+        (folder / "serve_tokenizer").mkdir(parents=True)
+        (folder / F.PACK_FILE).write_bytes(b"pack")
+        (folder / "serve_tokenizer" / "vocab.json").write_text("{}")
+        self.path = self.install / f"strata-{F.TAG}{F.DEFAULT_BUILD.lower()}.json"
+        self.bak = self.path.with_name(self.path.name + ".bak")
+
+    def run_setup(self, context, ram=64.0, env=None, adopted=None, **asked):
+        """install_cascade3 with the engine and the downloads left out; returns (the config, what was said)."""
+        import contextlib
+        import io
+        import types
+        st, said = self.st, io.StringIO()
+        a = types.SimpleNamespace(**{**dict(context=context, kv_dtype=None, kv=None, host=None, port=None, api_key=None, browser=None, model_path=None), **asked})
+        with mock.patch.dict(os.environ, env or {}), mock.patch.object(st, "home", return_value=self.install), mock.patch.object(st, "download"), \
+                mock.patch.object(st, "engine_step"), mock.patch.object(st, "data_folder_for", return_value=(self.data, None)), contextlib.redirect_stdout(said):
+            if env is None:
+                os.environ.pop("STRATA_C3_HOST_SNAP_MB", None)
+            self.assertEqual(st.install_cascade3(a, F.FAMILY, None, False, False, None, [], a.port or 8080, ram, adopted), 0)
+        return json.loads(self.path.read_text(encoding="utf-8")), said.getvalue()
+
+    def edit(self, cfg, **changes):
+        self.path.write_text(json.dumps({**cfg, **changes}), encoding="utf-8")
+
+    def value(self, cfg, flag):
+        return cfg["args"][cfg["args"].index(flag) + 1] if flag in cfg["args"] else None
+
+    def test_what_the_person_added_stays_and_the_earlier_file_is_kept(self):
+        cfg, _ = self.run_setup(131072)
+        args = [*cfg["args"], "--vram-experts-mb", "4000"]                       # typed into the file
+        args[args.index("--ctx") + 1] = "65536"
+        self.edit(cfg, args=args, **self.ADDED)
+        before = json.loads(self.path.read_text(encoding="utf-8"))
+        cfg, said = self.run_setup(262144)
+        self.assertEqual({k: cfg.get(k) for k in self.ADDED}, self.ADDED)
+        self.assertEqual(self.value(cfg, "--vram-experts-mb"), "4000")
+        self.assertEqual((self.value(cfg, "--ctx"), cfg["args"].count("--ctx")), ("262144", 1))      # the context this run asked for, not the hand edit
+        self.assertEqual(cfg["user_args"], ["--vram-experts-mb", "4000"])
+        self.assertEqual(json.loads(self.bak.read_text(encoding="utf-8")), before)
+        for word in ("mcp_servers", "api_key", "host", "--vram-experts-mb", self.bak.name, "--ctx is 262144 now", "the earlier file had 65536"):
+            self.assertIn(word, said)
+        self.assertNotIn("Bearer", said)
+        self.assertNotIn("mine", said)
+        if os.name != "nt":
+            self.assertEqual([p.stat().st_mode & 0o777 for p in (self.path, self.bak)], [0o600, 0o600])
+        again, _ = self.run_setup(131072)                                        # and once more: nothing piles up, nothing goes
+        self.assertEqual({k: again.get(k) for k in self.ADDED}, self.ADDED)
+        self.assertEqual((self.value(again, "--ctx"), again["user_args"]), ("131072", ["--vram-experts-mb", "4000"]))
+        self.assertNotIn("--elastic-kv", again["args"])
+
+    def test_what_this_run_names_wins_over_the_file(self):
+        cfg, _ = self.run_setup(131072)
+        self.edit(cfg, **self.ADDED)
+        cfg, _ = self.run_setup(131072, host="127.0.0.1", port=8081, api_key="new", kv_dtype="q8")
+        self.assertEqual((cfg["host"], cfg["port"], cfg["api_key"], cfg["kv_dtype"], self.value(cfg, "--kv-dtype")), ("127.0.0.1", 8081, "new", "q8", "q8"))
+        self.assertEqual(cfg["mcp_servers"], self.ADDED["mcp_servers"])
+
+    def test_setups_own_options_never_come_back_from_the_file(self):
+        """A config of an earlier Strata has no "args_written": its --elastic-kv was setup's. In "user_args" the three choices would beat every later run."""
+        cfg, _ = self.run_setup(262144)
+        self.assertEqual(self.value(cfg, "--elastic-kv"), "on")
+        old = {k: v for k, v in cfg.items() if k not in ("args_written", "state_epoch", "user_args")}
+        for extra in ({}, {"user_args": ["--ctx", "8192", "--kv-dtype", "fp8", "--elastic-kv", "off", "--vram-reserve-mib", "900", "--cpu-fallback"]}):
+            with self.subTest(extra=extra):
+                self.path.write_text(json.dumps({**old, **extra}), encoding="utf-8")
+                new, _ = self.run_setup(131072)
+                self.assertEqual((self.value(new, "--ctx"), self.value(new, "--kv-dtype"), self.value(new, "--elastic-kv")), ("131072", None, None))
+                self.assertNotIn("--vram-reserve-mib", new["args"])             # the engine stops at an option it does not know
+                self.assertEqual(new.get("user_args"), ["--cpu-fallback"] if extra else None)
+
+    def test_the_snapshot_budget_is_setups_until_the_person_changes_it(self):
+        name = "STRATA_C3_HOST_SNAP_MB"
+        cfg, _ = self.run_setup(131072)
+        self.assertEqual(cfg["env"], {name: "4096"})
+        self.edit(cfg, env={**cfg["env"], "STRATA_X": "1"})
+        self.assertEqual(self.run_setup(131072, ram=16.0)[0]["env"], {"STRATA_X": "1"})          # less memory: setup's own value goes, the person's entry stays
+        for value in ("4096", "1024"):
+            self.edit(cfg, env={name: value})
+            new, said = self.run_setup(131072, env={name: "8192"})
+            self.assertNotIn("env", new)                                                          # exported: this run's choice, the config must not hide it
+            self.assertNotIn(name, said)
+        self.edit(cfg, env={name: "1024"})
+        self.assertEqual(self.run_setup(131072)[0]["env"], {name: "1024"})
+
+    def test_a_new_copy_takes_them_from_the_earlier_install(self):
+        cfg, _ = self.run_setup(131072)
+        earlier = self.data / self.path.name
+        earlier.write_text(json.dumps({**cfg, **self.ADDED}), encoding="utf-8")
+        self.path.unlink()
+        cfg, _ = self.run_setup(131072, adopted=earlier)
+        self.assertEqual({k: cfg.get(k) for k in self.ADDED}, self.ADDED)
+        self.assertFalse(self.bak.exists())
+
+    def test_no_other_family_gets_this_rule(self):
+        self.assertEqual(self.st.fork_choice_flags({"arch": "ling32"}), frozenset())
+        self.assertEqual(self.st.fork_choice_flags({"arch": "qwen35moe"}), frozenset())           # Qwen3.6 on a PC is upstream's
+        old = {"args": ["--ctx", "1"], "args_written": ["--ctx", "2"]}
+        cfg = {"arch": "ling32", "args": ["--ctx", "2"]}
+        self.st.carry_user_args(old, cfg)
+        self.assertEqual(cfg["user_args"], ["--ctx", "1"])
+
+
 class TestCascade3FamilyAlone(unittest.TestCase):
     """`strata launch --family cascade-3` with no --model (the commands of docs/CASCADE3.md) starts Cascade-3, never the computer's general recommendation."""
 
