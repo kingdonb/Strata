@@ -371,8 +371,12 @@ The Terminal picks these knobs up, so you never hand-edit a run config to use th
   re-runs setup and rewrites the run config, like a context change does. setup.py also takes `--kv-dtype` directly.
 - The conversation-snapshot budget scales itself on high-RAM hosts: from 32 GB of RAM, setup writes
   `STRATA_C3_HOST_SNAP_MB=4096` into the run config, so a 512K snapshot (about 1,608 MiB on q8, 3,120 MiB on
-  bf16) fits cleanly instead of being refused by the 2,048 default. Your own exported `STRATA_C3_HOST_SNAP_MB`
-  always wins. The numbers: 128K 0.75 GiB / 0.38 GiB, 256K 1.50 / 0.76, 512K 3.00 / 1.52 (bf16 / q8, per slot).
+  bf16) fits cleanly instead of being refused by the 2,048 default. If you have exported your own
+  `STRATA_C3_HOST_SNAP_MB` when setup runs, setup writes none, and the engine reads what is exported when the
+  server starts. Once the run config holds a value, that value wins: exporting another one later changes nothing.
+  To change it then, edit `env` in the run config, or run setup again with yours exported (setup writes the file
+  anew, so an edit by hand does not survive it). The numbers: 128K 0.75 GiB / 0.38 GiB, 256K 1.50 / 0.76, 512K
+  3.00 / 1.52 (bf16 / q8, per slot).
 - Quality past the trained 131K is unverified (the engine and the TUI say so); no speed claim exists yet for
   q8/fp8 or for 256K/512K.
 
