@@ -171,8 +171,10 @@ runs is in `terminal/strata_control/mac_q36.py` and nowhere else.
   the way `setup.py` does for this family on a PC: `"arch": "qwen35moe"`, `--max-context`, `--mtp` as a draft count.
   A run config written before the merge has no `"arch"`, so the rest of Strata reads it as a Flash-Next config: run
   setup again (the model file is found where it is and not downloaded again), or add `"arch": "qwen35moe"` by hand.
-  `strata launch` from this checkout installs upstream's packaged Metal engine, which has no Qwen3.6 path: use
-  `./setup.sh` until the fork publishes its own engine package. An installed fork release has no Mac engine at all.
+  `strata launch` on a Mac installs upstream's packaged Metal engine, which has no Qwen3.6 path: use `./setup.sh`
+  from this checkout until the fork publishes its own engine package. An installed fork release has no Mac engine at
+  all. The model list, the app's installer and `strata_install` say so (`SOURCE_ONLY` in
+  `terminal/strata_control/mac_q36.py`), and the app lists the model on a Mac only once it is installed.
 - **Qwen3.6 names in the app.** Settled (task 000861, 2026-11-19): the sizes are labelled through their family
   (`QWEN36_LABELS` in `app/host/src/lib/native-catalog.ts`, resolved by `sourceFamily`, a test in
   `app/host/tests/qwen36-labels.test.mjs`); the bare-name map stays Flash-Next's.

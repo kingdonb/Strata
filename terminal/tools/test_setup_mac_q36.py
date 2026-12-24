@@ -101,6 +101,45 @@ class Chosen(unittest.TestCase):
         self.assertEqual(self.route("--model", "Q2_0"), ("Mac setup", ["--model", "Q2_0"]))
 
 
+class NotFromTheApp(unittest.TestCase):
+    """The app and `strata launch` cannot install Qwen3.6 on a Mac. The model list said it fits, and the installers named models and sizes that did not help."""
+
+    HOW = "./setup.sh --setup --family qwen36"
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "tools"))
+        self.addCleanup(sys.path.remove, str(ROOT / "tools"))
+        import strata_mcp
+        self.M = strata_mcp
+
+    def row(self, *have, control=False):
+        with mock.patch.object(self.M, "CONTROL", control):
+            table = object.__new__(self.M.Strata)._mac_qwen36({"qwen36": S.OWN_PATH_FAMILIES["qwen36"]}, set(have), 24.0)
+        return table and table["sizes"][0]
+
+    def test_the_list_says_how_until_it_is_installed(self):
+        self.assertIn(self.HOW, self.row()["about"])
+        self.assertIsNone(self.row(control=True), "the app does not list what it cannot install")
+        for name in ("qwen36-ud-q2_k_xl", "q36_q2"):
+            for control in (False, True):
+                row = self.row(name, control=control)
+                self.assertEqual((row["installed"], row["id"], row["about"]), (True, name, Q.MAC_SIZES["UD-Q2_K_XL"]["about"]))
+
+    def test_the_installers_say_how(self):
+        from strata_control import mac_fit
+        a, said = types.SimpleNamespace(family="qwen36", model="UD-Q2_K_XL", check=False, models_dir=None), io.StringIO()
+        with mock.patch.object(mac_fit, "mac_info", return_value={"chip": "Apple M2", "ram_gb": 24, "macos": "15.0"}), mock.patch.object(mac_fit, "mac_problems", return_value=[]), \
+                mock.patch.object(S, "data_folder_for", return_value=(ROOT, [])), mock.patch.object(S, "free_gb", return_value=100.0), contextlib.redirect_stdout(said), self.assertRaises(SystemExit):
+            S.mac_control_setup(a)
+        self.assertIn(self.HOW, said.getvalue())
+        s = mock.Mock()
+        s.tables.return_value = ({}, {"qwen36": S.OWN_PATH_FAMILIES["qwen36"]}, [], None)
+        s.hardware.return_value = {"mac": True, "ram_gb": 24}
+        for model in ("UD-Q2_K_XL", "UD-Q4_K_XL"):
+            with self.assertRaisesRegex(self.M.ToolError, self.HOW):
+                self.M.Tools(s).install_plan("qwen36", model, None, None, None, None, None, None, None, None, None)
+
+
 class Files(unittest.TestCase):
     def test_the_model_file_is_found_where_earlier_setups_put_it(self):
         name = Q.gguf_name("UD-Q2_K_XL")

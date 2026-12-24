@@ -15975,6 +15975,9 @@ def mac_control_setup(a) -> int:
 
     step(2, "your choices")
     app_sizes = [m for f in MF.all_families() for m in MF.app_sizes(f)]   # Gyro: one file, no repack; Unsloth's sets: the repack below (round 0214)
+    if a.family == "qwen36":                            # kingdonb fork: the model list has it (strata_mcp.py _mac_qwen36)
+        from strata_control import mac_q36
+        fail(*mac_q36.SOURCE_ONLY)
     if a.family not in (None, *MF.all_families()):
         fail(f"the app on a Mac runs the Qwen3.8-Flash-Next sizes ({', '.join(app_sizes)}); {a.family} is not one of them",
              "choose Qwen3.8-Flash-Next")
