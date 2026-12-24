@@ -22,13 +22,13 @@ One check in `settings_from_args` (`cmd.py`), placed before the `--model` resolu
 
 ## Validation
 
-Machine: Helix sandbox, Linux (no GPU used; the plan road only — no model downloaded, no server started). Base `ffcbf92c7` (origin/main at branch time) → candidate `3c6973e71` (fix) + `8e6253eea` (tests).
+Machine: Helix sandbox, Linux (no GPU used; the plan road only — no model downloaded, no server started). Base `ffcbf92c7` (origin/main at branch time) → candidate `3c6973e71` (fix) + `8e6253eea`/`0e889bbaa` (tests; `0e889bbaa` adds an isolated `Home()` for every test and pins the PC family-only road against the same computer's plain plan instead of a named size, per review).
 
 **Passed:**
 
-- `.venv/bin/python -m pytest terminal/tests/terminal/test_launch_qwen36_mac.py -q` → **7 passed, 2 subtests** (`8e6253eea`).
-- The launch set that reads the changed functions: `test_launch_qwen36_mac.py test_launch.py test_launch_qwen36_rows.py test_cascade3_control.py test_tui2_023_plan.py` → **197 passed, 67 subtests**, after `8e6253eea`; before, at `ffcbf92c7` without the new file: **190 passed, 65 subtests** (same single pre-existing failure, listed under Failed).
-- The neighbouring launch sets: `test_qwen4_launch.py test_launch_hy4_flash.py test_nemochonk_launch_plan.py test_inkling_default_context.py test_backend_choice.py` → **259 passed, 117 subtests**, identical before (`ffcbf92c7`) and after (`8e6253eea`) apart from the same pre-existing failure listed under Failed.
+- `.venv/bin/python -m pytest terminal/tests/terminal/test_launch_qwen36_mac.py -q` → **7 passed, 2 subtests** (`0e889bbaa`; every test runs inside an isolated `Home()`).
+- The launch set that reads the changed functions: `test_launch_qwen36_mac.py test_launch.py test_launch_qwen36_rows.py test_cascade3_control.py test_tui2_023_plan.py` → **197 passed, 67 subtests**, after `0e889bbaa`; before, at `ffcbf92c7` without the new file: **190 passed, 65 subtests** (same single pre-existing failure, listed under Failed).
+- The neighbouring launch sets: `test_qwen4_launch.py test_launch_hy4_flash.py test_nemochonk_launch_plan.py test_inkling_default_context.py test_backend_choice.py` → **259 passed, 117 subtests**, identical before (`ffcbf92c7`) and after (`0e889bbaa`) apart from the same pre-existing failure listed under Failed.
 - `python3 tools/check_no_ggml.py --sources` → **0 problems**.
 - End-to-end through `cli.main` with the hardware faked (scratch script under `.scratch/`, not committed): Mac `--plan --family qwen36 --output json` → exit 2, `{"ok": false, "error": {"code": 2, "message": <the SOURCE_ONLY sentence>}}`; Mac `--yes --no-tui` (Runner.run replaced by a sentinel) → exit 2, sentinel never reached; Mac with `UD-Q2_K_XL` and with `UD-Q4_K_XL` → the same refusal, nothing resolved; PC roads byte-identical to before (family-only → `qwen/IQ3_S` with today's warn notice, `UD-Q4_K_XL` → resolves, `UD-Q2_K_XL` → the shared table's "has no size" words); MCP `install_plan` on a Mac → SOURCE_ONLY for no model, `UD-Q2_K_XL` and `UD-Q4_K_XL` alike (unchanged); own files → the files' own words (exit 5), never the refusal; a saved preset with a model → plan ok (exit 0).
 
