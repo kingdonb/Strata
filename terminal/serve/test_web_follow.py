@@ -2,8 +2,7 @@
 
 The page used to pull the view back to the bottom on every frame when it was within 120 px of it, so one wheel notch
 (about 100 px) could not scroll up while an answer streamed. Pins, with node, the page's own rule and that the wheel,
-touch and keyboard listeners are wired, and (this fork) that the box of a later round of thinking follows its own end
-the same way: the page's fillRoundThinking, run on a stand-in box.  Skipped without node.
+touch and keyboard listeners are wired.  Skipped without node.
 
     python -m unittest serve.test_web_follow -v
 """
