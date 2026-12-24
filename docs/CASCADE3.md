@@ -1005,6 +1005,89 @@ Not ranked, because nothing here sizes it: a look at the full-attention prefill 
 
 Not run: RTX 5060 Ti, Metal.
 
+### What limits the attention kernel: measured (2026-12-24, no kernel change)
+
+The "not ranked" item above, sized. Machine: the Helix sandbox RTX 4000 SFF Ada 20 GB (`sm_89`,
+6,144 CUDA cores by NVIDIA's datasheet, so 48 SMs of 128; driver 590.48.01, CUDA 13.0.2), ncu 2025.3.1.0. The kernel is the
+shipped `c3_gpu_attn_prefill_tiled_kernel<4>`: one block per (KV head, 4-token query tile), 512
+threads, grid (2, 128) for a 512-token chunk. `c3_gpu_attn_prefill_cuda_test` drives it once per
+case on a synthetic cache; counting matching launches from 0, launch 31 is position 4,096 with 512
+tokens and launch 39 is position 16,384 with 512 (the sector counts below confirm both). Full
+profiling is refused on this sandbox — `ERR_NVGPUCTRPERM - The user does not have permission to
+access NVIDIA GPU Performance Counters on the target device 0` (fix needs an administrator, see
+https://developer.nvidia.com/ERR_NVGPUCTRPERM) — so the numbers below come from ncu's
+permission-free source metrics plus timed runs. The card ran at its power envelope during the
+measurements: 68 W drawn, SM 1,860 of 3,105 MHz, memory 6,801 of 7,001 MHz (272 of 280 GB/s).
+
+Registers (`ptxas --resource-usage`, CUDA 13.0.2, Release; both heights are always compiled, the
+shipped one is 4):
+
+| arch | height 4 | height 8 |
+| --- | --- | --- |
+| `sm_89` (this card) | 72 regs | 128 regs |
+| `sm_120` (5060 Ti) | 64 regs | 96 regs |
+
+No spill in any row, 8 KiB shared memory per block. The `sm_120` rows reproduce the earlier
+report; `sm_89` was never recorded before. At height 4 on `sm_89` one block takes 36,864 of the
+SM's 65,536 registers — one block per SM, 16 of 48 warps resident (33% occupancy, 4 warps per
+scheduler).
+
+Counters per launch (one profile each; a sector is 32 bytes):
+
+| case | warp instructions | L2 sectors | K/V read volume | predicted |
+| --- | --- | --- | --- | --- |
+| pos 4,096, 512 tok | 4.884 G | 18.358 M | 0.587 GB | 0.57 GB |
+| pos 16,384, 512 tok | 18.668 G | 68.690 M | 2.198 GB | 2.18 GB |
+
+The instruction count grows 3.82x with position — the same factor as the time (next table), so
+the kernel's cost is its instructions, not its memory traffic: the 2.198 GB of requests over
+~115 ms is 19 GB/s, 7% of the card's 272 GB/s, and the launch's unique bytes are only ~16 MB.
+
+Timed twin runs (same kernel body, but the K/V token index wrapped so every read lands in L2, or
+in L1; 10 launches each, two passes, sync around every launch; means of 20, spread in parens):
+
+| pos 16,384 | mean ms | vs shipped | pos 4,096 | mean ms | vs shipped |
+| --- | --- | --- | --- | --- | --- |
+| shipped | 114.8 (110.7-119.0) | — | shipped | 30.6 (28.0-34.5) | — |
+| reads land in L2 (wrap 1,024) | 113.7 (111.1-116.1) | -1.0% | wrap 1,024 | 29.5 | -3.6% |
+| reads land in L1 (wrap 16) | 111.7 (110.3-113.3) | -2.7% | wrap 16 | 29.3 | -4.2% |
+
+The twin instruction counts match the shipped kernel's within 1% (18.685 G and 18.549 G against
+18.668 G), so the compiler did not drop the wrapped reads. Time ratio 16,384/4,096 = 3.75x
+(arithmetic said 3.8x).
+
+**Which reading holds: the second one — the kernel is limited inside the core, not by memory.**
+Wrapping every K/V read into L1 (the strongest possible memory fix) saves only ~3%. Issue slots
+are not saturated either: 18.668 G warp-instructions over 114.8 ms against 48 SMs x 4 schedulers
+x the measured 1.86 GHz is ~46% busy (derived from measured time and clock — the profiled
+"issue slots busy" was refused, so treat 46% as arithmetic, not a counter). It is an average over the
+whole launch: 256 blocks on 48 SMs, one at a time, leave part of the card idle in the last round. The
+rest of the time the core waits, and only one block (16 warps) is there to fill the gap.
+
+**What to try next: raise occupancy — fewer registers per thread or smaller blocks, so more warps
+are resident.** This is the best candidate, not a proven cause: nothing here ran with more warps, and
+46% lies between the ticket's two marks (under "mostly idle" it wanted less, for an instruction diet 70% or
+more). A taller tile is ruled out on this card: with every read served from L1 the kernel is only ~3% faster.
+**On the RTX 5060 Ti the case is different already:** `sm_120` needs 64 registers, so by arithmetic two blocks
+fit on an SM there. Time the kernel on that card before changing it for that card. Any change that follows from this still needs the
+full quality gates — Golden-36 KLD/top-1 and greedy parity — because a shape change moves the
+floating-point order.
+
+Commands (from the repository root; the `sm_120` build is compile-only and never runs):
+
+```sh
+mkdir -p .scratch/cudalibs
+for A in 89 120; do docker run --rm -v "$PWD:/w" -w /w nvidia/cuda:13.0.2-devel-ubuntu24.04 sh -c "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cmake ninja-build >/dev/null && cmake -S engine/src/cascade3/gpu -B .scratch/attn-$A -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=$A -DCMAKE_CUDA_FLAGS=--resource-usage && cmake --build .scratch/attn-$A --target c3_gpu_attn_prefill_cuda_test && cp -a /usr/local/cuda/lib64/libcudart.so.13* /usr/local/cuda/lib64/libcublas.so.13* /usr/local/cuda/lib64/libcublasLt.so.13* /usr/lib/x86_64-linux-gnu/libstdc++.so.6* .scratch/cudalibs/"; done
+export LD_LIBRARY_PATH="$PWD/.scratch/cudalibs"
+timeout 120 .scratch/attn-89/c3_gpu_attn_prefill_cuda_test
+timeout 600 .scratch/ncu/ncu -k c3_gpu_attn_prefill_tiled_kernel -s 31 -c 1 --clock-control none --metrics inst_executed,thread_inst_executed,memory_l2_theoretical_sectors_global --log-file .scratch/fallback-4096.txt .scratch/attn-89/c3_gpu_attn_prefill_cuda_test
+# again with -s 39; the twin-timing harness is throwaway scratch and is not committed
+```
+
+Not run: the full ncu section set (refused, needs an administrator), the RTX 5060 Ti (`sm_120`,
+compile-only here), Metal, a served model (no pack was downloaded), height 8 execution, and the
+KV-quant kernels.
+
 ## Serving prefill in 1,024-token chunks, opt-in (2026-12-23)
 
 The chunk knob from the ranked list above is now a real option: `strata-cascade3 --serve
