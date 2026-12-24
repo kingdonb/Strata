@@ -2692,7 +2692,7 @@ class Runner:
             for flag, label in (("--pack", "the model's prepared data"), ("--mtp", "the draft layer")):
                 if flag in args and args.index(flag) + 1 < len(args):
                     value = args[args.index(flag) + 1]
-                    if value.isdigit():
+                    if value.isdigit() or value.lower().endswith(".c3q"):      # kingdonb fork: a .c3q is the file the person named
                         continue
                     place = Path(value).expanduser().resolve()
                     if not _inside(place, want):

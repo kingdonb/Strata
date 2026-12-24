@@ -553,6 +553,9 @@ class TestCascade3OwnPack(unittest.TestCase):
         for folder, same in ((None, True), (self.data, True), (self.data.parent / "elsewhere", False)):      # --data-dir too: the folder of Strata's own part counts
             r.s.data_dir = folder and str(folder)
             self.assertIs(r.installed_serves_request(self.path), same, folder)
+        r.s.data_dir, r.notices, r.emit = str(self.data), [], mock.Mock()
+        r.say_reused_data(self.path)
+        self.assertEqual(r.notices, [], "the person named that file: it is not Strata's prepared data in another folder")
         r.s.data_dir = None
         other = self.own.with_name("other.c3q")
         other.write_bytes(small_pack())
