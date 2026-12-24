@@ -216,6 +216,8 @@ job, in this order:
    the class `PerRoundThinkingIsCarriedOntoTheRedesign` of `test_frontend.py`; the other classes of that file are
    not run).
 5. The Cascade-3 engine's CPU build with its CTest.
+6. `engine/metal/tests/prefix_plan_test.cpp`, built with g++ and run: which prompt tokens Qwen3.6 on a Mac reads again.
+   It needs no Mac and no model.
 
 Step 4 also runs `tools/test_metal_kernel_braces.py`: every `.metal` file must close the braces it opens. The Mac engine
 compiles its kernels when it starts, so a build that links proves nothing about them. The v0.2.20 merge (2026-11-22,

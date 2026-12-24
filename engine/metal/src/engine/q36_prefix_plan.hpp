@@ -8,6 +8,8 @@
 // they reflect the END of the live sequence, so a divergence at an earlier index needs the state as of that
 // index - which exists only where the session saved a checkpoint.  The serve loop checkpoints each request's
 // prompt end (depth 2) and restores the deepest checkpoint that still prefixes a diverging request.
+// `live` is what the model has read, not what it has shown: live.size() is the state's position.  A reply's last
+// token is shown but never read, so it is not in `live`, and a request that continues the reply reads it first.
 
 #pragma once
 
@@ -46,7 +48,9 @@ inline size_t match_len(const std::vector<int>& a, const std::vector<int>& b) {
 }
 
 // The request-start decision.  A request that continues the live sequence (reuse == live.size(), a fresh
-// session's first request included) evaluates only its delta from the live state.  A diverging request resumes
+// session's first request included) evaluates only its delta from the live state.  A request equal to the live
+// sequence has no delta, and the live state may have no next-token logits for it (an MTP window leaves them in
+// its own buffer), so it resumes from a checkpoint, as a diverging one does.  A diverging request resumes
 // from the deepest checkpoint whose tokens still prefix it; anything else (no checkpoint, none that prefixes,
 // or one deeper than the request itself) is the old full reset.  Chain entries are only read through .pos and
 // .tokens, so the serve loop can pass its own richer entry type.
@@ -54,7 +58,7 @@ template <typename Chain>
 PrefixPlan plan_prefix(const std::vector<int>& live, const Chain& chain, const std::vector<int>& ids) {
     PrefixPlan plan;
     plan.reuse = match_len(live, ids);
-    if (plan.reuse == live.size()) {
+    if (plan.reuse == live.size() && plan.reuse < ids.size()) {
         plan.eval_start = plan.reuse;   // the delta starts at the live end
         return plan;
     }
