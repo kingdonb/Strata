@@ -785,6 +785,31 @@ void test_cli(const char* tool) {
         std::error_code ec;
         std::filesystem::remove(out, ec);
     }
+    {  // --only keeps the matching entries: 2 tensor rows (the routed pair), the other kinds gone
+        const std::string out = tmp + "/only.tsv";
+        const std::string cmd = tool_q + " \"" + good + "\" --only mixer.experts. --tsv \"" + out + "\"";
+        check_eq(run_cmd(cmd, errf), 0, "cli: --only run exits 0");
+        std::ifstream f(out);
+        size_t tensor_rows = 0;
+        std::string line;
+        std::getline(f, line);  // the header
+        while (std::getline(f, line)) tensor_rows += (line.rfind("tensor\t", 0) == 0);
+        check_eq(static_cast<long long>(tensor_rows), 2, "cli: --only keeps the two routed tensors");
+        std::error_code ec;
+        std::filesystem::remove(out, ec);
+    }
+    {  // --only with no match: exit 0, the header row only
+        const std::string out = tmp + "/none.tsv";
+        const std::string cmd = tool_q + " \"" + good + "\" --only no_such_tensor --tsv \"" + out + "\"";
+        check_eq(run_cmd(cmd, errf), 0, "cli: --only with no match exits 0");
+        std::ifstream f(out);
+        size_t lines = 0;
+        std::string line;
+        while (std::getline(f, line)) ++lines;
+        check_eq(static_cast<long long>(lines), 1, "cli: --only with no match leaves the header only");
+        std::error_code ec;
+        std::filesystem::remove(out, ec);
+    }
     {  // a --tsv path in a folder that does not exist: exit 1, one line, not a silent success
         const std::string cmd = tool_q + " \"" + good + "\" --tsv \"" + tmp + "/no_such_dir/x.tsv\"";
         check_eq(run_cmd(cmd, errf), 1, "cli: an unwritable --tsv exits 1");
