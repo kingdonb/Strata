@@ -93,6 +93,8 @@ if("CUDA" IN_LIST _c3_gpu_languages)
     # joined when the call returns, and the next call must not race them.  Same
     # skip-without-a-card shape as the sampler's test.
     add_executable(c3_gpu_join_guard_cuda_test c3_gpu_join_guard_cuda_test.cu)
+    target_include_directories(c3_gpu_join_guard_cuda_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/..)
     target_link_libraries(c3_gpu_join_guard_cuda_test PRIVATE c3_gpu_engine)
     add_test(NAME c3_gpu_join_guard_cuda_test COMMAND c3_gpu_join_guard_cuda_test)
     # The --prefill-parity conv gate's drift probe: the chunked prefill's in_proj GEMM

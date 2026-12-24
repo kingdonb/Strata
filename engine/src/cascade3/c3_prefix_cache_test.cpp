@@ -533,12 +533,40 @@ void test_attention_boundary_equivalence() {
           "the live token range's K/V planes are bitwise equal after the boundary rewrite");
 }
 
+// --- the checkpoint-pair failure decision (F6) ---
+
+void test_ckpt_pair_failure_decision() {
+    std::printf("c3_prefix_cache_test: the checkpoint-pair failure decision\n");
+    using D = strata::cascade3::C3CkptPairDecision;
+    // The final save (after a fully-read prompt): an out-of-memory pair allocation reuses
+    // the oldest saved state, or skips when the ring has nothing to give; every other
+    // error keeps its road (the request fails).
+    check(c3_ckpt_pair_failure_decision(true, true, true) == D::ReuseOldest,
+          "final save + OOM + a ring entry: reuse the oldest saved state");
+    check(c3_ckpt_pair_failure_decision(true, true, false) == D::Skip,
+          "final save + OOM + an empty ring: skip the save");
+    check(c3_ckpt_pair_failure_decision(true, false, true) == D::Fail,
+          "final save + a non-OOM error: the request fails (its road)");
+    check(c3_ckpt_pair_failure_decision(true, false, false) == D::Fail,
+          "final save + a non-OOM error, empty ring: fail");
+    // The interior save: any take failure skips - a turn checkpoint is never evicted for it.
+    check(c3_ckpt_pair_failure_decision(false, true, true) == D::Skip,
+          "interior save + OOM: skip, never evict a turn checkpoint");
+    check(c3_ckpt_pair_failure_decision(false, false, true) == D::Skip,
+          "interior save + a non-OOM error: skip");
+    check(c3_ckpt_pair_failure_decision(false, true, false) == D::Skip,
+          "interior save + OOM, empty ring: skip");
+    check(c3_ckpt_pair_failure_decision(false, false, false) == D::Skip,
+          "interior save + a non-OOM error, empty ring: skip");
+}
+
 }  // namespace
 
 int main() {
     test_decision_logic();
     test_ring_logic();
     test_ring_interior_entries();
+    test_ckpt_pair_failure_decision();
     test_mamba2_restore_equivalence();
     test_attention_boundary_equivalence();
     std::printf("c3_prefix_cache_test: %d checks, %d failures\n", checks, failures);

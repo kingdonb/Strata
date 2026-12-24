@@ -126,6 +126,23 @@ inline bool c3_ring_evict_lru(C3PrefixRing& ring, size_t* evicted_tag) {
     return true;
 }
 
+// The checkpoint-pair decision when take_ckpt_pair_ failed (F6).  The final save runs after
+// the prompt was read to its end - the client's tokens are already good - so an
+// out-of-memory pair allocation must not fail the request: the road reuses the oldest saved
+// state of the same slot (the ring's LRU entry gives up its pair for this save), or, when
+// the ring has nothing to give, skips the save with one log line; the next turn then
+// re-reads more, but correctly.  Every other error keeps its road: the request fails (a
+// fatal error ends the engine first, at the caller's check).  The interior save never
+// evicts a turn checkpoint (its own rule, see save_interior_checkpoint_'s comment): any
+// take failure there takes the Skip road with its log line and the prefill goes on.
+enum class C3CkptPairDecision { ReuseOldest, Skip, Fail };
+inline C3CkptPairDecision c3_ckpt_pair_failure_decision(bool final_save, bool alloc_oom,
+                                                        bool ring_has_entry) {
+    if (!final_save) return C3CkptPairDecision::Skip;  // the interior save's never-evict rule
+    if (!alloc_oom) return C3CkptPairDecision::Fail;   // every other error keeps its road
+    return ring_has_entry ? C3CkptPairDecision::ReuseOldest : C3CkptPairDecision::Skip;
+}
+
 // Saves one checkpoint into the ring: the entry index it lives at afterwards.  An entry with
 // identical tokens is refreshed in place (stamp, kv_pos, tag) and its displaced old tag is
 // reported through *evicted_tag so the caller recycles the pair it just filled; otherwise

@@ -184,9 +184,21 @@ int c3_gpu_bridge_save_slot_kv_prefix(C3GpuBridge engine, int slot, void* dst_ho
 int c3_gpu_bridge_restore_slot_kv_prefix(C3GpuBridge engine, int slot, const void* src_host,
                                          int kv_pos, void* stream);
 
+// The host-snapshot restore's all-or-nothing wrapper (F4): 0 = restored; -1 = failed but
+// back at the reset state (the caller's full prefill from 0 is safe); >0 = the re-zero
+// failed too, with this CUDA error in *first_err (the caller fails the request and marks
+// the slot dirty).  Sits beside the plain two-step restore, which stays working.
+int c3_gpu_bridge_restore_host_snap_slot(C3GpuBridge engine, int slot, const void* src_conv_host,
+                                         const void* src_ssm_host, const void* src_kv_host,
+                                         int kv_pos, void* stream, int* first_err);
+
 // Sets a slot's KV position (the prefix-cache restore rewinds it to the checkpoint boundary;
 // the caller only ever sets a position the slot has actually reached).
 void c3_gpu_bridge_set_kv_pos(C3GpuBridge engine, int slot, int pos);
+
+// The F5 flag: the last tail readback's row carried a non-finite logit (fresh per step; the
+// caller reads it right after the step's sync and refuses the row like the CPU road does).
+int c3_gpu_bridge_last_logits_nonfinite(C3GpuBridge engine);
 
 // The one entry point a serving loop calls: one token through the whole trunk for one
 // slot, on `stream`, writing the greedy argmax token id to *out_token.  The slot's Mamba-2
