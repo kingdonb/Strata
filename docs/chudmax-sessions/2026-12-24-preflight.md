@@ -5,8 +5,8 @@ from reading the code and the session logs. "Guess" marks a time nobody measured
 
 ## First box
 **These must exist before you start:**
-- [ ] These are merged: #194 (the web page's thinking boxes), #188 (Qwen3.6 did not start on a Mac), and the rest of the
-      Cascade-3 out-of-memory fix. That last one had no pull request yet when this was written. Number: ______
+- [ ] #205, the rest of the Cascade-3 out-of-memory fix, is merged. (#194, the web page's thinking boxes, and #188, Qwen3.6
+      starts on a Mac, are in since 12-23.)
 - [ ] The commit you tag; write it here: ________________ (`git fetch fork && git rev-parse fork/main`). Fork check is
       green on it. That check runs on pull requests, so start it by hand if this commit has no run.
 - [ ] The release folder `~/rc-0.2.41` on this PC, made from that commit with steps 1 to 3 of ["Releasing from the fork"](../FORK.md#releasing-from-the-fork)
@@ -134,7 +134,7 @@ No second box at all only means that the model did not think again: ask again. A
 strata launch --status; strata launch --stop --preset nemochonk-compact-128k
 strata launch --family cascade-3 --model q4g32 --context 128k --access lan --port 8080     # in your tmux
 ```
-Keep `--model q4g32`: at `16501a405` Strata drops a bare `--family cascade-3` and takes the model it recommends for this PC, download included.
+Keep `--model q4g32`. A bare `--family cascade-3` should do the same since #201, but nobody has run that on this PC.
 
 **7a. Start and tool call.**
 ```sh
@@ -144,7 +144,10 @@ find ~ -path '*Strata-data*' -name 'strata-*.json' -newer ~/rc-before/before.txt
 - **Good:** the first line holds `0.1.93.1`, `--ctx 131072` and `--slots 1`. `PASS` twice. `find` prints nothing: settings do not belong
   in the model folder.
 - **Bad:** `--mtp` or `--prompt-cache-spread` in the first line. `--prefill-chunk` should not be there either: this list checks the default, 512.
-- **Write down:** tool check ____
+- **New since the last release:** Cascade-3's default temperature is 1.0, as NVIDIA's model card says (#204). It was 0.6. Nobody has
+  measured what that does to tool calls. If the tool check or a tool call in Hermes fails, try the same once with
+  `"sampling": {"temperature": 0.6}` in the model's run config, and write down whether that helps.
+- **Write down:** tool check ____ at 1.0 ____ at 0.6, if tried ____
 
 **7b. The long conversation** that failed on 12-23 at 32,768 of 44,303 tokens. Give Hermes Cascade-3's name (`strata connect hermes`; its key:
 `strata launch --show-key`), go on with it, then `look q4g32-128k`. No conversation at hand?
