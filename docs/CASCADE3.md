@@ -368,6 +368,9 @@ The Terminal picks these knobs up, so you never hand-edit a run config to use th
 
 - `strata launch --family cascade-3 --context 256k` (or `512k`) installs and serves that context. The menu
   (the context screen in the TUI) lists 256K and 512K too. The default stays 128K, the trained context.
+- The family name is enough: Cascade-3 has one build (`Q4G32`), so `--model` is not needed. On a computer where Strata
+  finds no NVIDIA card (a Mac, an AMD or Intel PC) the launch says that the model is not offered there and stops. It
+  does not take another model.
 - With no format named, a serve **above** the trained 131K runs the quantized KV (`--kv-dtype q8 --elastic-kv on`
   in the run config: the BF16 planes would cost 1.5-3 GiB there). At 131K and below nothing changes - the exact
   flags the measured numbers used.
