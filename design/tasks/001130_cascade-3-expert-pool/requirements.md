@@ -60,37 +60,49 @@ Downloading the pack or any model file is forbidden in this sandbox.
 3. Policies on the same lookups reproduce the hand-worked numbers exactly
    (see design.md for the traces):
    - micro trace (1 block, 8 experts, `--chunk 1`, five 1-token passes), 3
-     slots: `lru` = 3 hits, 7 copies, 4 evictions; `best` = 5 hits, 5 copies;
-     8 slots: both 5 copies; overlap 2 of 8; `--top 2` covers 7 of 10 lookups.
+     slots: `lru` = 3 hits, 7 copies, 4 evictions; `best` = 5 hits, 5
+     copies, 0 evictions (all three pinned — ties skip the new expert, per
+     review point 4); 8 slots: all four policies 5 copies; overlap 2 of 8;
+     `--top 2` covers 7 of 10 lookups.
    - engine-rule trace (2 blocks, 8 experts, top-2, 5 slots, two passes):
      14 lookups, 3 hits, 11 copies, 0 evictions, seated `{0,1,2}` and
      `{5,6}`; with `{0,1}` and `{5,6}` seated before (the same trace with
      `--warm-bos`): 7 hits, 7 copies.
-4. The engine-rule trace gives identical numbers from both input formats.
-5. A cut-off file is refused with a one-line error on stderr and exit 1 (for
-   both formats; no traceback, no partial report).
+4. The engine-rule trace gives equal `results`, `overlap`, `top_n` and pass
+   segmentation from both input formats (whole-JSON equality cannot hold:
+   path, format and sha256 differ — review point 6).
+5. A cut-off, oversized, out-of-range (layer ≥ 23 or expert id ≥ 128), or
+   unreadable file is refused with a one-line error on stderr and exit 1
+   (both formats; no traceback, no partial report).
 6. `--warm-bos` first seats the distinct experts of token 0 (≤ 138 = 23×6)
    the way the server's startup BOS step does — seat while a free slot
    remains, no per-block quota — and those seats are not counted in the
-   report.
+   report. A slot count below the warm expert count is refused with a
+   one-line error and exit 1 (the engine's decode step would evict, not
+   skip — review point 2).
 7. The report prints, per slot count: lookups, hits, copies, evictions for
    each policy; the per-pass room bound `min(1, slots / distinct experts of
    the pass)`; the share of a pass's experts that the pass before also used;
-   and the share of lookups going to each block's `--top N` most-used experts
-   (default 64).
-8. `--json FILE` writes every printed number (options, per-pass stats,
+   and the share of lookups going to each block's `--top N` most-used
+   experts (default 64). The block count is printed and put into the JSON
+   (dump header, or records' highest layer + 1, or `--blocks N`; review
+   point 3).
+8. `--slots` is required with no default; running without it exits 2
+   (review point 7).
+9. `--json FILE` writes every printed number (options, per-pass stats,
    per-policy rows).
-9. `--help` contains the exact calibration command block for the coordinator
-   (trace with `--path-parity`, serve with `GEN 1`, both CPU switches off,
-   the replay command with `--warm-bos`, and the pass/fail rule for the
-   `[c3] perf` comparison).
-10. `tools/test_cascade3_route_replay.py` passes and is listed in the
+10. `--help` contains the exact calibration command block for the coordinator
+    (trace with `--path-parity`, serve with `GEN 1`, both CPU switches off,
+    the replay command with `--warm-bos`, and the pass/fail rule for the
+    `[c3] perf` comparison; `resident_experts=`/`[c3] perf` grepped in the
+    stderr file and `DONE` in the stdout file — review point 5).
+11. `tools/test_cascade3_route_replay.py` passes and is listed in the
     fork-check pytest list beside the other `tools/test_cascade3_*.py`
     entries.
-11. A synthetic trace of real size (23 blocks, 128 experts, top 6, 4,608
+12. A synthetic trace of real size (23 blocks, 128 experts, top 6, 4,608
     tokens, fixed seed) replays in under 60 s; the measured time is reported
     in the PR.
-12. `python3 tools/check_no_ggml.py --sources` reports 0 problems; no file
+13. `python3 tools/check_no_ggml.py --sources` reports 0 problems; no file
     under `engine/` is touched; `terminal/data/settings-register.json` is not
     regenerated.
 
@@ -105,13 +117,6 @@ Downloading the pack or any model file is forbidden in this sandbox.
 
 ## Open Questions
 
-- `best`'s eviction tie-break is not pinned by the ticket (the hand-worked
-  micro case has no tie). design.md picks "evict the least-recently-seated
-  among the tied farthest residents" and pins only the ticket's stated
-  numbers in tests. If the coordinator's own hand simulation assumed a
-  different tie-break, only `best`'s unpinned eviction counts could differ —
-  hits and copies cannot.
-- Should the tool also accept several trace files in one run (upstream's
-  `bench_eviction` takes `traces...`)? The design says one trace per run
-  (simplest, and calibration is per prompt). Say the word if you want
-  multi-trace.
+None — both were answered by the design review: `best` skips the new expert
+on a tie (compare with `>=`, review point 4), and the tool takes exactly one
+trace per run.

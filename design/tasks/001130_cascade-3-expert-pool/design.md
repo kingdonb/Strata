@@ -78,11 +78,21 @@ free-slot count. Per pass, per block in order:
 ```python
 sys.path.insert(0, str(REPO / "terminal" / "tools"))   # REPO = tools/..'
 import bench_eviction
-codes = [bench_eviction.encode(b, e) for b, e in lookups]
-rows = bench_eviction.run(codes, n_layers=23, n_expert=128,
+kw = {}
+if warm_pairs is not None:                       # --warm-bos (see below)
+    kw["prefill_pairs"] = list(reversed(warm_pairs))  # head lands MRU (reviewer R1)
+rows = bench_eviction.run(codes, n_layers=n_blocks, n_expert=128,
                           slots_list=slots_list, per_layer=False,
-                          policy_names=["lru", "lfu-decay"])
+                          policy_names=["lru", "lfu-decay"], **kw)
 ```
+
+`prefill_pairs` entries are `(layer, expert)` tuples (upstream's `prefill`
+unpacks them), and upstream reads the list as a ranking whose head lands at
+the MRU end — so the chronological seat list is passed reversed. The review
+requires the equivalence test: on the engine-rule trace at 5 slots, lru with
+`--warm-bos` (via `prefill_pairs`) must equal a hand loop that looks the four
+warm experts up first and then zeroes the counters — both give 2 hits,
+12 copies, 11 evictions, and the test pins that.
 
 `per_layer=False` gives the single shared pool the engine has. `run()`'s two
 known limits (flat list without passes; oracle must seat every miss) do not
@@ -104,9 +114,10 @@ reverse scan of the whole lookup list (never used again = ∞). On a miss:
   evict a resident with the farthest next use (ties: the least-recently
   seated).
 
-Hand-check on the micro trace at 3 slots gives 5 hits, 5 copies, 2 evictions;
-the ticket pins only hits and copies for `best`, so the test pins those and
-leaves `best`'s evictions unpinned.
+Hand-check on the micro trace at 3 slots gives 5 hits, 5 copies, **0
+evictions** — the tie rule (`>=`, not `>`, per the review) means the never-
+again experts are skipped rather than swapped for each other, and the test
+pins all three numbers.
 
 ## `--warm-bos`
 
@@ -118,7 +129,10 @@ seats show up only as pool state. Replay equivalent: for blocks 0..22, token
 0's distinct experts in first-seen order, **seat while a free slot remains**
 (the decode warm rule — no per-block quota; with 1,784 or 2,592 slots every
 block's quota ≥ 77 > 6, so this equals the prefill rule's seating), then
-reset all counters and replay the file's passes as usual. Token 0's experts:
+reset all counters and replay the file's passes as usual. If a requested slot
+count is **below the warm expert count, refuse** with a one-line error and
+exit 1: the engine's decode step would evict, not skip (review point 2).
+Token 0's experts:
 format 1 → `arr[:, 0, :]`; format 2 → the first record of each layer-run
 inside pass 1. Without `--warm-bos`, no warm seats (and the calibration match
 is then expected to fail — say so in `--help`).
@@ -127,30 +141,46 @@ is then expected to fail — say so in `--help`).
 
 ```
 python3 tools/cascade3_route_replay.py TRACE [--chunk 512] [--slots N]...
-            [--warm-bos] [--top 64] [--json FILE]
+            [--warm-bos] [--blocks N] [--top 64] [--json FILE]
 ```
 
 Auto-detect the format from the first 8 bytes (`C3PARDMP` → dump, else
-upstream records). Repeatable `--slots` (also accept a comma list, like
-upstream). Exit codes: 0 clean, 1 refusal (one-line stderr reason), 2 usage
-(argparse) — the house convention `cascade3_block_compare.py` documents.
-Stdout: an input line (path, format, sha256, shape, pass count), then per
-slot count a 4-row policy table plus the three stats; per-pass room bounds
-one compact line per pass. `--json` writes every printed number:
+upstream records). `--slots` is **required, no default** (review point 7: a
+silent default would be some other card's number; missing → exit 2);
+repeatable, and a comma list is accepted. The block count comes from the
+dump's header, or for records from the highest layer + 1; it is printed and
+put into the JSON (`blocks`, `blocks_source`); `--blocks N` overrides a
+records trace that lacks the last blocks (must cover every observed layer,
+max 23; a dump refuses a mismatching `--blocks`). Layers ≥ 23 and expert ids
+≥ 128 are refused in both formats. Exit codes: 0 clean, 1 refusal (one-line
+stderr reason), 2 usage (argparse) — the house convention
+`cascade3_block_compare.py` documents. Stdout: an input line (path, format,
+sha256, block count and source, shape, pass count), then per slot count a
+4-row policy table plus the per-pass room bounds; the overlap and top-N
+lines print once above the tables. `--json` writes every printed number:
 
 ```json
 {"tool": "cascade3-route-replay",
  "input": {"path": "...", "format": "dump", "sha256": "...", "blocks": 23,
-           "experts_per_block": 128, "topk": 6, "tokens": 4608,
-           "passes": 9, "chunk": 512, "warm_bos": true, "warm_experts": 138},
- "top": 64,
+           "blocks_source": "header", "experts_per_block": 128,
+           "tokens": 4608, "topk": 6, "passes": 9, "chunk": 512,
+           "warm_bos": true, "warm_experts": 138},
  "results": [{"slots": 1784, "policy": "engine", "lookups": 22104,
               "hits": 8124, "copies": 13980, "evictions": 0,
               "room_bound_per_pass": [0.73], "room_bound_min": 0.71,
               "room_bound_mean": 0.72}],
+ "passes": [{"tokens": 512, "experts": 2449, "per_block": [107, ...]}],
  "overlap": {"shared": 1234, "of": 2601, "share": 0.474,
              "per_pass": [[1, 2], [1, 2], [0, 2]]},
  "top_n": {"n": 64, "lookups": 18210, "of": 22104, "share": 0.824}}
+```
+
+A records file's per-pass count is under the key `records` (each record is
+one (token, block) pair) instead of `tokens` — the two formats count
+different units, so the two-format test compares the pass list on its
+segmentation (`experts`, `per_block`, pass count), and `results`/`overlap`/
+`top_n` wholesale (review point 6: whole-JSON equality cannot hold — path,
+format and sha256 differ).
 ```
 
 Top-N ranks each block's experts by lookup count desc, expert id asc at the
@@ -176,18 +206,21 @@ bits and then some ids):
   echo "GEN 1 $(tr -s '[:space:]' ',' < .scratch/prose.ids)" | \
     timeout 600 $C3 --serve --pack P.c3q --ctx 8192 --slots 1 \
     --vram-experts-mb 9549 > .scratch/prose.out 2> .scratch/prose.err
-  grep -E "resident_experts=|DONE|\[c3\] perf" .scratch/prose.err
+  grep -E "resident_experts=|\[c3\] perf" .scratch/prose.err
+  grep "DONE" .scratch/prose.out
   python3 tools/cascade3_route_replay.py .scratch/dump/routes_prefill.bin \
     --slots 1784 --warm-bos --json .scratch/prose.json
 
 Keep routes_prefill.bin, delete the rest of the dump dir. The ids file is
-whitespace-separated; the server wants them comma-joined (the tr above).
-resident_experts= must say 1784 slots and DONE must count 4,608 prompt
-tokens. The [c3] perf line's hits= and misses= must equal the engine policy
-row (hits == hits, lookups == hits + misses). A gap up to 0.1% may be ids
-that flipped between the two runs - report it; a larger gap means the replay
-is wrong: stop and find out why. Repeat one prompt with --vram-experts-mb
-13874 and --slots 2592.
+whitespace-separated; the server wants them comma-joined (the tr above). The
+engine prints its protocol lines (DONE among them) on stdout and its
+diagnostics (resident_experts=, [c3] perf) on stderr, hence the two greps
+(review point 5). resident_experts= must say 1784 slots and DONE must count
+4,608 prompt tokens. The [c3] perf line's hits= and misses= must equal the
+engine policy row (hits == hits, lookups == hits + misses). A gap up to 0.1%
+may be ids that flipped between the two runs - report it; a larger gap means
+the replay is wrong: stop and find out why. Repeat one prompt with
+--vram-experts-mb 13874 and --slots 2592.
 ```
 
 Assumptions baked into the match (state them in the help too): the plain
@@ -204,14 +237,17 @@ test). `--chunk 1` makes the micro trace one pass per token.
 
 | Case | Pinned |
 |---|---|
-| micro, 3 slots | `lru` 3/7/4 (hits/copies/evictions), `best` 5 hits 5 copies |
-| micro, 8 slots | both policies 5 copies (5 hits) |
+| micro, 3 slots | `lru` 3/7/4 (hits/copies/evictions); `best` 5/5/**0**, all three pinned (review point 4) |
+| micro, 8 slots | all four policies 5 copies (5 hits) |
 | micro stats | overlap 2 of 8; `--top 2` → 7 of 10 lookups |
 | engine rule, 5 slots | 14 lookups, 3 hits, 11 copies, 0 evictions, seated {0,1,2}+{5,6} |
-| engine rule + `--warm-bos` | 7 hits, 7 copies (token 0 = (0,1) block 0, (5,6) block 1) |
-| both formats | engine-rule trace as dump (`--chunk 4`) and as records → identical JSON |
-| cut-off files | truncated dump payload and truncated record both exit 1, one-line stderr |
-| real size | 23×128×6, 4,608 tokens, `random.Random(42)`; `--slots 1784 2592`, all policies; finishes < 60 s; `lookups == hits + copies` per row; `engine` evictions == 0 |
+| engine rule + `--warm-bos` | 7 hits, 7 copies (token 0 = (0,1) block 0, (5,6) block 1); slots 3 < 4 warm experts → refused, exit 1 (review point 2) |
+| both formats | dump (`--chunk 4`) vs records → equal `results`, `overlap`, `top_n` and pass segmentation (review point 6) |
+| lru warm mechanism | `prefill_pairs=reversed(warm)` equals the hand-loop-then-zero counters, both 2/12/11 (review point 1) |
+| refusals | truncated dump, truncated record, oversized dump, missing file, layer 23, expert 128 — all exit 1, one-line stderr, no traceback |
+| `--blocks` | records `--blocks 23` accepted (blocks=23); `--blocks 1` refused (trace has layer 1); dump `--blocks 3` refused (header says 2) |
+| `--slots` | missing → exit 2 (review point 7) |
+| real size | 23×128×6, 4,608 tokens, `random.Random(42)`; `--slots 1784,2592`, all policies; < 60 s (measured 0.29 s); `lookups == hits + copies` per row; `engine` evictions == 0 |
 
 The real-size trace is uniform-random ids (a worst case for distinct-expert
 counts; the real traces are the coordinator's). Expected tool cost: ~26k
@@ -226,9 +262,18 @@ seconds, not minutes; the 60 s bound has ample margin.
   full, never evict during prefill. Getting the resident-subtraction wrong is
   the easy mistake (it is why the "seated before" variant gives 7/7, not 8/6).
 - `bench_eviction.Lru.prefill(pairs)` treats its list as a *ranking* (head
-  ends up MRU), not a chronology — feeding warm seats through plain `lookup()`
-  calls on an empty pool is the exact chronological equivalent and avoids the
-  reversal trap.
+  ends up MRU), not a chronology — `prefill_pairs=list(reversed(warm))` is
+  the way to hand it chronological seats (review point 1), and the hand-loop
+  equivalence test proves the two agree (2/12/11 both ways).
+- Keep every sim in ONE code space: the `best` sim first mixed BE-encoded
+  int codes (play) with `(block, expert)` tuples (warm) and crashed on heap
+  ties (`'<' not supported between int and tuple`). The BE-encoded list is
+  only for `bench_eviction.run`; the sims work on tuples.
+- A parity dump is `[blocks][tokens][topk]` — block-major. A fixture written
+  token-major reads as a different, perfectly valid trace: no error, only
+  wrong numbers.
+- The engine prints protocol lines (DONE) on stdout and diagnostics
+  (resident_experts=, [c3] perf) on stderr — grep each in its own file.
 - The `[c3] perf` line's counters are cleared at each request's prefill, so a
   `GEN 1` request reports prefill-only numbers; the startup BOS seats persist
   as pool state but are not counted. This is why `--warm-bos` exists and why
