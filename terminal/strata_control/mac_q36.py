@@ -24,6 +24,9 @@ MAC_SIZES = {
                    "download_gb": 12.6, "ram_gb": 16, "arena_gb": 11.7},
 }
 DEFAULT = "UD-Q2_K_XL"
+# The app and `strata launch` install upstream's packaged Metal engine, which has no Qwen3.6 path.  What the model list and the installers say:
+SOURCE_ONLY = ("Qwen3.6 on a Mac is set up from the Strata source folder, not by the app or `strata launch`",
+               "run there: ./setup.sh --setup --family qwen36")
 
 # The names earlier setups of this fork gave the run config of a size (strata-<id>.json): a model set up then is
 # still shown as installed, under the id its config has.

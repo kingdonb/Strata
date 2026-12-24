@@ -15975,6 +15975,9 @@ def mac_control_setup(a) -> int:
 
     step(2, "your choices")
     app_sizes = [m for f in MF.all_families() for m in MF.app_sizes(f)]   # Gyro: one file, no repack; Unsloth's sets: the repack below (round 0214)
+    if a.family == "qwen36":                            # kingdonb fork: the model list has it (strata_mcp.py _mac_qwen36)
+        from strata_control import mac_q36
+        fail(*mac_q36.SOURCE_ONLY)
     if a.family not in (None, *MF.all_families()):
         fail(f"the app on a Mac runs the Qwen3.8-Flash-Next sizes ({', '.join(app_sizes)}); {a.family} is not one of them",
              "choose Qwen3.8-Flash-Next")
@@ -16228,6 +16231,12 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     if hip or amd:
         fail("Nemotron-Labs-Cascade-3-30B-A3B currently runs on NVIDIA CUDA 13 cards only.")
     fam = CASCADE3_FAMILIES[family]
+    own = whose = None                                 # a pack that is already here, used where it is
+    if getattr(a, "gguf_dir", None):                   # the person's own: a .c3q file or its folder (`strata launch --model-path` sends it here too)
+        try:
+            own, whose = cascade3_family.own_pack(a.gguf_dir), "your own file"
+        except ValueError as e:
+            fail(str(e), "nothing was downloaded, and your files were left as they are")
     step(4, "the Cascade-3 engine")
     SHAPE_ENGINE.clear()
     SHAPE_ENGINE["shape"], SHAPE_ENGINE["title"] = cascade3_family.SHAPE, fam["title"]
@@ -16237,10 +16246,12 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     model_dir = data / "models" / cascade3_family.FAMILY
     model_dir.mkdir(parents=True, exist_ok=True)
     base_url = (cascade3_family.load_sources().get("sources") or [{}])[0].get("base", "").rstrip("/")
+    tag = cascade3_family.TAG + cascade3_family.DEFAULT_BUILD.lower()
+    out_cfg = home() / f"strata-{tag.lower()}.json"
     pack_path = model_dir / cascade3_family.PACK_FILE
-    if getattr(a, "model_path", None):
-        cand = Path(a.model_path)
-        pack_path = cand if cand.is_file() else (cand / cascade3_family.PACK_FILE)
+    if own is None and not pack_path.is_file():        # a later run that does not name the file again
+        own, whose = cascade3_family.pack_of_config(out_cfg if out_cfg.is_file() else adopted), "named in your earlier run config"
+    pack_path = own or pack_path
     step(5, f"downloading {fam['title']} {cascade3_family.DEFAULT_BUILD}")
     if not pack_path.is_file():
         if not base_url:
@@ -16251,7 +16262,7 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
         dest = model_dir / fname
         if not dest.is_file() and base_url:
             download(f"{base_url}/{fname}", dest, what=fname)
-    ok(f"model file: {pack_path}")
+    ok(f"model file: {pack_path}" + (f" ({whose}: used where it is, never moved or changed)" if own else ""))
 
     step(6, "preparing the model for Strata")
     tok_dir = model_dir / "serve_tokenizer"
@@ -16268,7 +16279,6 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     chosen = cascade3_family.KV_DTYPE_ALIASES.get(str(getattr(a, "kv_dtype", None) or getattr(a, "kv", None) or "").strip().lower(), "")
     auto_q8 = chosen not in cascade3_family.KV_DTYPE_RATES and ctx >= cascade3_fit.AUTO_KV_DTYPE_MIN_CONTEXT
     dtype = chosen or ("q8" if auto_q8 else None)
-    tag = cascade3_family.TAG + cascade3_family.DEFAULT_BUILD.lower()
     cfg = {
         "model_name": tag,
         "title": cascade3_family.TITLE,
@@ -16299,7 +16309,6 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
         cfg["api_key"] = a.api_key
     if getattr(a, "browser", None) is not None:
         cfg["open_browser"] = a.browser
-    out_cfg = home() / f"strata-{tag.lower()}.json"
     write_fork_config(a, out_cfg, cfg, adopted if adopted is not None and adopted.name == out_cfg.name else None)
     ok(f"saved Cascade-3 run config to {out_cfg}")
     return 0
@@ -17423,6 +17432,8 @@ def main() -> int:
     _dsv41_ask = _peek("--family") in DSV41_FAMILIES or bool(_peek("--model") and dsv41_family.resolve_build(_peek("--model")) in dsv41_family.BUILDS)
     _ink_ask = _ink_ask or _q4_ask                    # Qwen4-35B-A3B goes on below like Inkling-2-Mini (its own Mac path, mac_qwen4_setup)
     _ling_ask = _ling_ask or _nemo_ask or _dsv41_ask  # NemoChonk & DeepSeek-V4.1-Flash-1214 go on below like Ling-3.2-Air (their own Mac paths)
+    if sys.platform == "darwin" and not CONTROL and _peek("--family") == "qwen36":      # kingdonb fork: also with a --model (UD-Q2_K_XL and UD-Q4_K_XL are Inkling sizes too, so _ink_ask took them)
+        return mac_setup(sys.argv[1:])
     if sys.platform == "darwin" and not CONTROL and not _hy4_ask and not _ink_ask and not _ling_ask:       # a Mac: metal/setup_mac.py (the Metal engine); the app (Control mode), Hy4-Flash and Inkling-2-Mini go on below.
         return mac_setup(sys.argv[1:])                 # (after the retired names above, so a Mac gets the same sentence and exit 2, M1 11-16)
     if (_peek("--family") and _peek("--family") not in {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES, **CASCADE3_FAMILIES, **GLIMMER_FAMILIES, **DSV41_FAMILIES}) \

@@ -1761,6 +1761,8 @@ class Strata:
         files = [Path(a[i + 1]) for i, x in enumerate(a[:-1]) if x in self.FILE_FLAGS and not a[i + 1].startswith("--")]
         files += [Path(x) for x in a if x.lower().endswith((".gguf", ".strata"))]
         dirs = [Path(a[i + 1]) for i, x in enumerate(a[:-1]) if x in self.DIR_FLAGS and not a[i + 1].startswith("--")]      # a Hy4-Flash GGUF's --mtp is a switch, not a folder
+        packs = [d for d in dirs if d.suffix.lower() == ".c3q"]      # kingdonb fork: Cascade-3's --pack is the model file, not a folder Strata prepared: Delete asks who it belongs to
+        files, dirs = files + packs, [d for d in dirs if d not in packs]
         for key in self.CONFIG_PATH_KEYS:                    # Delete took only the PLE file of a Qwen4 .strata build: the model, the draft layer, the Loop file and the picture reader are named elsewhere
             value = cfg.get(key)
             if isinstance(value, str) and value:
@@ -2581,7 +2583,10 @@ class Strata:
         for m, d in mac_q36.MAC_SIZES.items():
             tag = (fam.get("tag", "") + m).lower()
             ids = [i for i in (tag, *mac_q36.EARLIER_IDS.get(m, ())) if i in have]     # a config an earlier setup wrote keeps its own name
-            sizes.append({"model": m, "about": d["about"], "download_gb": d["download_gb"], "experimental": False, "images": False,
+            if CONTROL and not ids:                     # the packaged app cannot install it, shows no "about" and reads its own install folder, not the checkout ./setup.sh writes to
+                continue
+            about = d["about"] if ids else "; ".join((d["about"], *mac_q36.SOURCE_ONLY))
+            sizes.append({"model": m, "about": about, "download_gb": d["download_gb"], "experimental": False, "images": False,
                           "ram_needed_gb": d["ram_gb"], "experts_gb": d["arena_gb"], "mem_total": True, "memory_gb": float(d["ram_gb"]),
                           "on_this_pc": ("fits" if ram >= d["ram_gb"] else "may run slower") if ram else None,
                           "installed": bool(ids), "id": ids[0] if ids else tag, "engine_min": None})
@@ -4078,6 +4083,9 @@ class Tools:
             family = "qwen" if "qwen" in fams else fams[0]
         if family not in families:
             raise ToolError(f"unknown family {family}; the families: {', '.join(families)}")
+        if family == "qwen36" and hw.get("mac"):        # kingdonb fork: setup.py mac_control_setup says the same
+            from strata_control import mac_q36
+            raise ToolError("; ".join(mac_q36.SOURCE_ONLY))
         sizes = s.sizes_of(models, family)
         if model not in sizes:
             raise ToolError(f"{families[family]['title']} has no {model}; its sizes: {', '.join(sizes)}")

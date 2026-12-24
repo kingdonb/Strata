@@ -47,6 +47,8 @@ strata-server.out
 /stop-*.sh
 /terminal/strata-*.json
 /strata-*.json
+/terminal/strata-*.json.*
+/strata-*.json.*
 /terminal/strata-*.log
 /strata-*.log
 /terminal/build-strata.bat

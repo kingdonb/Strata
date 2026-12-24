@@ -2102,7 +2102,7 @@ class Runner:
                 args.append("--set-default-data-dir")
         if s.model_path:
             p = Path(s.model_path)
-            if (fam in ("inkling-2-mini", "nemochonk") or s.custom_label) and p.is_file():
+            if (fam in ("inkling-2-mini", "nemochonk", "cascade-3") or s.custom_label) and p.is_file():
                 args += ["--gguf-dir", str(p)]                # a custom or NemoChonk file build names its one file (the folder may hold Compact and Ultra together)
             else:
                 args += ["--gguf-dir", str(p if p.is_dir() else p.parent)]
@@ -2274,13 +2274,13 @@ class Runner:
             if s.model_path:
                 want = Path(s.model_path).expanduser().resolve()
                 folder = want if want.is_dir() else want.parent
-                model_files = [Path(a) for a in args if a.lower().endswith((".gguf", ".strata"))]
+                model_files = [Path(a) for a in args if a.lower().endswith((".gguf", ".strata", ".c3q"))]
                 if not model_files or not all(_inside(g.resolve(), folder) for g in model_files):
                     return False
                 if want.is_file() and not any(g.resolve() == want for g in model_files):
                     return False
                 if s.data_dir:
-                    packs = [Path(args[i + 1]) for i, a in enumerate(args[:-1]) if a == "--pack"]
+                    packs = [Path(cfg.get("tokenizer_dir") or args[i + 1]) if args[i + 1].lower().endswith(".c3q") else Path(args[i + 1]) for i, a in enumerate(args[:-1]) if a == "--pack"]      # kingdonb fork: a .c3q is the person's file itself
                     return all(_inside(pk.resolve(), Path(s.data_dir).expanduser().resolve()) for pk in packs)
                 return True
             from strata_control import discovery
@@ -2692,7 +2692,7 @@ class Runner:
             for flag, label in (("--pack", "the model's prepared data"), ("--mtp", "the draft layer")):
                 if flag in args and args.index(flag) + 1 < len(args):
                     value = args[args.index(flag) + 1]
-                    if value.isdigit():
+                    if value.isdigit() or value.lower().endswith(".c3q"):      # kingdonb fork: a .c3q is the file the person named
                         continue
                     place = Path(value).expanduser().resolve()
                     if not _inside(place, want):
@@ -2941,6 +2941,14 @@ class Runner:
         takes the files of that model out of the folder by name, as it always did (0.1.45), and says what is wrong when it cannot."""
         from strata_control import models
         s = self.s
+        if s.family == "cascade-3" or (s.family is None and str(s.model_path).lower().endswith(".c3q")):      # kingdonb fork: a Cascade-3 pack, which the code below does not know
+            from strata_control import cascade3_family
+            try:
+                s.model_path = str(cascade3_family.own_pack(s.model_path))
+            except ValueError as e:
+                raise LaunchError(f"{e}.", "Nothing was downloaded, and your files were left as they are.", 2) from None
+            s.family, s.model = cascade3_family.FAMILY, cascade3_family.DEFAULT_BUILD
+            return
         problem = models.own_path_problem(s.model_path)
         if problem:                                          # before the engine or setup are touched, with the path as typed
             raise LaunchError(problem[0], problem[1], 2)
