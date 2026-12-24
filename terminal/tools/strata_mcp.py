@@ -2583,7 +2583,7 @@ class Strata:
         for m, d in mac_q36.MAC_SIZES.items():
             tag = (fam.get("tag", "") + m).lower()
             ids = [i for i in (tag, *mac_q36.EARLIER_IDS.get(m, ())) if i in have]     # a config an earlier setup wrote keeps its own name
-            if CONTROL and not ids:                     # the app shows no "about": there the row comes once ./setup.sh has installed it
+            if CONTROL and not ids:                     # the packaged app cannot install it, shows no "about" and reads its own install folder, not the checkout ./setup.sh writes to
                 continue
             about = d["about"] if ids else "; ".join((d["about"], *mac_q36.SOURCE_ONLY))
             sizes.append({"model": m, "about": about, "download_gb": d["download_gb"], "experimental": False, "images": False,

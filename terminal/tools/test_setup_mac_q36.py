@@ -206,7 +206,7 @@ class SetupAgain(unittest.TestCase):
         a, said = types.SimpleNamespace(**{"host": None, "api_key": None, "port": port, **asked}), io.StringIO()
         with mock.patch.object(Q, "ROOT", self.root / "engine"), mock.patch.object(S, "home", return_value=self.root / "terminal"), contextlib.redirect_stdout(said):
             path = Q.save_config(a, self.NAME, cfg)
-        self.assertEqual(path, self.root / "terminal" / self.NAME, "where the Terminal, the app and upstream's setup look (S.home())")
+        self.assertEqual(path, self.root / "terminal" / self.NAME, "where strata launch and upstream's setup look (S.home())")
         self.assertEqual(json.loads(path.read_text(encoding="utf-8")), cfg, "main() reads the port and open_browser from the dict it passed")
         return cfg, said.getvalue()
 
@@ -272,7 +272,7 @@ class SetupAgain(unittest.TestCase):
         return path
 
     def test_the_rest_of_strata_finds_the_config(self):
-        """In engine/ the model was not installed for the app, for strata launch and for setup's own list."""
+        """In engine/ the model was not installed for strata launch and for setup's own list."""
         self.save(32768)
         with mock.patch.object(S, "home", return_value=self.root / "terminal"):
             self.assertEqual(S.installed_configs(), [self.root / "terminal" / self.NAME])

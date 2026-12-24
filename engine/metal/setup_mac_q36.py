@@ -116,7 +116,7 @@ def earlier(name: str) -> Path | None:
 
 
 def save_config(a, name: str, cfg: dict) -> Path:
-    """The run config, in terminal/ like every other family's, so the Terminal, the app and the tools find it.  It is written like the
+    """The run config, in terminal/ like every other family's, so setup's own list and `strata launch` find it.  It is written like the
     Cascade-3 one (setup.py write_fork_config): what the person put in an earlier one stays.  The web page's Chat settings, which the server
     keeps beside the config, come along."""
     cfg_path = S.home() / name
