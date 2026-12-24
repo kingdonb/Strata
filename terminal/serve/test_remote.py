@@ -732,6 +732,8 @@ class UnfinishedCall(ScriptedBase):
             self.assertEqual(answer("tool_calls", whole),
                              ("tool_calls", [{"name": "own_tool", "arguments": whole}]))
         self.assertEqual(answer("stop", '{"q": "ha'), ("stop", []))
+        # the host closes the JSON of a call it refused ("no readable parameter", #6032): only the finish says so
+        self.assertEqual(answer("stop", "{}"), ("stop", [{"name": "own_tool", "arguments": "{}"}]))
         self.assertEqual(answer("length", '{"q": "ha'), ("length", []))
         self.assertEqual(answer("tool_calls", '{"q": "ha'), ("stop", []))
 
