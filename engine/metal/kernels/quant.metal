@@ -818,6 +818,7 @@ template <> inline float deq<T_Q3_K>(device const uchar* b, int ui, thread float
         q[l + 16] = dl1 * float(val1);
     }
     return 1.0f;
+}
 
 // NVFP4: UE4M3 scale * 0.5 (since kvalues_fp4 holds doubled E2M1 values 0,1,2,3,4,6,8,12), NaN (0x7F) -> 0
 static inline float ue4m3_to_f32_half(uchar x) {

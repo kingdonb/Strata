@@ -216,6 +216,12 @@ job, in this order:
    not run).
 5. The Cascade-3 engine's CPU build with its CTest.
 
+Step 4 also runs `tools/test_metal_kernel_braces.py`: every `.metal` file must close the braces it opens. The Mac engine
+compiles its kernels when it starts, so a build that links proves nothing about them. The v0.2.20 merge (2026-11-22,
+`594a266e5`) lost one brace in `engine/metal/kernels/quant.metal`, and no Metal library that begins with that file has
+compiled since, up to and including `v0.2.38-mbp.rtx.1`. After a sync, run `q36_compile_test` on a Mac as well: it is the
+test that compiles the kernels, and it needs no model.
+
 The file is the fork's, so it cannot conflict either. Add a test to it when the fork's own work needs one, and take
 it out when it does not.
 
