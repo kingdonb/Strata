@@ -357,6 +357,14 @@ inline uint64_t c3_q4g32_entry_data_bytes(uint8_t dtype, uint64_t rows, uint64_t
     }
 }
 
+// True when the footprint above does not fit 64 bits for a table entry's shape.  One row's
+// bytes never wrap (the table's cols field is 32 bits wide), so the row count against it is
+// the whole test.
+inline bool c3_q4g32_entry_data_bytes_overflow(uint8_t dtype, uint32_t rows, uint32_t cols) {
+    const uint64_t row_bytes = c3_q4g32_entry_data_bytes(dtype, 1, cols);
+    return row_bytes != 0 && rows > UINT64_MAX / row_bytes;
+}
+
 namespace detail {
 
 inline void store_u32_le(uint8_t* p, uint32_t v) {
@@ -508,6 +516,14 @@ inline bool c3_q4g32_pack_entry_parse_impl(const uint8_t* data, size_t size, siz
                   "writer?)";
             return false;
         }
+    }
+    // The shape is the table's own claim.  One whose footprint wraps (2^31 rows of 2^31 FP32
+    // columns are 2^64 bytes, which is 0) would match whatever data_bytes the same table
+    // claims, and the entry would name a tensor no file can hold.
+    if (c3_q4g32_entry_data_bytes_overflow(e.dtype, e.rows, e.cols)) {
+        err = "entry '" + e.name + "': " + std::to_string(e.rows) + " x " +
+              std::to_string(e.cols) + " overflows a byte count (a corrupt table)";
+        return false;
     }
     const uint64_t expect = c3_q4g32_entry_data_bytes(e.dtype, e.rows, e.cols);
     if (expect != e.data_bytes) {

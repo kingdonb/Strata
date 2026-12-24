@@ -541,6 +541,18 @@ struct Reader {
             return false;
         }
         const long long size = std::ftell(f_);
+        // The row count is the file's own claim.  One that overflows rows * row_bytes (2^63
+        // rows of 2 bytes wrap to 0) would pass the exact-size gate below on a file that holds
+        // no such rows, and read_row sizes its buffer from the header.  row_bytes is vocab * 2
+        // here, never 0 (parse_header).
+        const uint64_t most = static_cast<uint64_t>(INT64_MAX) - kHeaderBytes;
+        if (header.rows > most / header.row_bytes) {
+            err = path + ": " + std::to_string(header.rows) + " rows of " +
+                  std::to_string(header.row_bytes) +
+                  " bytes overflow a file size (a corrupt header)";
+            close();
+            return false;
+        }
         const long long want = static_cast<long long>(kHeaderBytes) +
                                static_cast<long long>(header.rows) *
                                    static_cast<long long>(header.row_bytes);
