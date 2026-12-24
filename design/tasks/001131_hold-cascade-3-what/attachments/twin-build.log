@@ -1,0 +1,85 @@
+
+==========
+== CUDA ==
+==========
+
+CUDA Version 13.0.2
+
+Container image Copyright (c) 2016-2023, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+This container image and its contents are governed by the NVIDIA Deep Learning Container License.
+By pulling and using the container, you accept the terms and conditions of this license:
+https://developer.nvidia.com/ngc/nvidia-deep-learning-container-license
+
+A copy of this license is made available in this container at /NGC-DL-CONTAINER-LICENSE for your convenience.
+
+WARNING: The NVIDIA Driver was not detected.  GPU functionality will not be available.
+   Use the NVIDIA Container Toolkit to start this container with GPU support; see
+   https://docs.nvidia.com/datacenter/cloud-native/ .
+
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN49_GLOBAL__N__9f88443f_20_twin_attn_prefill_cu_main27c3_attn_prefill_twin_kernelILi4ELi15EEEvPK13__nv_bfloat16PKfPfiiiifi' for 'sm_89'
+ptxas info    : Function properties for _ZN49_GLOBAL__N__9f88443f_20_twin_attn_prefill_cu_main27c3_attn_prefill_twin_kernelILi4ELi15EEEvPK13__nv_bfloat16PKfPfiiiifi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers, 8192 bytes smem, 400 bytes cmem[0]
+ptxas info    : Compile time = 54.296 ms
+ptxas info    : Compiling entry function '_ZN49_GLOBAL__N__9f88443f_20_twin_attn_prefill_cu_main27c3_attn_prefill_twin_kernelILi4ELi1023EEEvPK13__nv_bfloat16PKfPfiiiifi' for 'sm_89'
+ptxas info    : Function properties for _ZN49_GLOBAL__N__9f88443f_20_twin_attn_prefill_cu_main27c3_attn_prefill_twin_kernelILi4ELi1023EEEvPK13__nv_bfloat16PKfPfiiiifi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 72 registers, used 1 barriers, 8192 bytes smem, 400 bytes cmem[0]
+ptxas info    : Compile time = 41.944 ms
+/usr/bin/ld: .scratch/attn-89/libc3_gpu_engine.a(c3_gpu_engine.cu.o): in function `strata::cascade3::gpu::C3GpuBlas::gemv_bf16(__nv_bfloat16 const*, __nv_bfloat16 const*, float*, int, int, CUstream_st*) const':
+tmpxft_0000026d_00000000-6_c3_gpu_engine.cudafe1.cpp:(.text+0xae1d): undefined reference to `cublasSetStream_v2'
+/usr/bin/ld: tmpxft_0000026d_00000000-6_c3_gpu_engine.cudafe1.cpp:(.text+0xae76): undefined reference to `cublasGemmEx'
+/usr/bin/ld: .scratch/attn-89/libc3_gpu_engine.a(c3_gpu_engine.cu.o): in function `strata::cascade3::gpu::C3GpuBlas::gemv_f32(float const*, float const*, float*, int, int, CUstream_st*) const':
+tmpxft_0000026d_00000000-6_c3_gpu_engine.cudafe1.cpp:(.text+0xaf11): undefined reference to `cublasSetStream_v2'
+/usr/bin/ld: tmpxft_0000026d_00000000-6_c3_gpu_engine.cudafe1.cpp:(.text+0xaf56): undefined reference to `cublasSgemv_v2'
+/usr/bin/ld: .scratch/attn-89/libc3_gpu_engine.a(c3_gpu_engine.cu.o): in function `strata::cascade3::gpu::C3GpuBlas::gemm_bf16(__nv_bfloat16 const*, __nv_bfloat16 const*, float*, int, int, int, CUstream_st*) const':
+tmpxft_0000026d_00000000-6_c3_gpu_engine.cudafe1.cpp:(.text+0xb003): undefined reference to `cublasSetStream_v2'
+/usr/bin/ld: tmpxft_0000026d_00000000-6_c3_gpu_engine.cudafe1.cpp:(.text+0xb05c): undefined reference to `cublasGemmEx'
+/usr/bin/ld: .scratch/attn-89/libc3_gpu_engine.a(c3_gpu_engine.cu.o): in function `strata::cascade3::gpu::C3GpuEngine::graphs_fail_(cudaError)':
+tmpxft_0000026d_00000000-6_c3_gpu_engine.cudafe1.cpp:(.text+0xcae2): undefined reference to `cublasSetWorkspace_v2'
+/usr/bin/ld: .scratch/attn-89/libc3_gpu_engine.a(c3_gpu_engine.cu.o): in function `strata::cascade3::gpu::C3GpuEngine::destroy()':
+tmpxft_0000026d_00000000-6_c3_gpu_engine.cudafe1.cpp:(.text+0x160c3): undefined reference to `cublasDestroy_v2'
+/usr/bin/ld: .scratch/attn-89/libc3_gpu_engine.a(c3_gpu_engine.cu.o): in function `strata::cascade3::gpu::C3GpuEngine::init(strata::cascade3::gpu::C3GpuConfig const&, int, CUstream_st*, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >&)':
+tmpxft_0000026d_00000000-6_c3_gpu_engine.cudafe1.cpp:(.text+0x194f1): undefined reference to `cublasCreate_v2'
+/usr/bin/ld: tmpxft_0000026d_00000000-6_c3_gpu_engine.cudafe1.cpp:(.text+0x19504): undefined reference to `cublasSetPointerMode_v2'
+/usr/bin/ld: tmpxft_0000026d_00000000-6_c3_gpu_engine.cudafe1.cpp:(.text+0x1a602): undefined reference to `cublasSetWorkspace_v2'
+/usr/bin/ld: .scratch/attn-89/libc3_gpu_engine.a(c3_gpu_engine.cu.o): in function `strata::cascade3::gpu::C3GpuEngine::run_expert_section_(int, int, CUstream_st*)':
+tmpxft_0000026d_00000000-6_c3_gpu_engine.cudafe1.cpp:(.text+0x1bba7): undefined reference to `cublasSetStream_v2'
+/usr/bin/ld: tmpxft_0000026d_00000000-6_c3_gpu_engine.cudafe1.cpp:(.text+0x1bc1b): undefined reference to `cublasGemmEx'
+/usr/bin/ld: tmpxft_0000026d_00000000-6_c3_gpu_engine.cudafe1.cpp:(.text+0x1d196): undefined reference to `cublasSetStream_v2'
+/usr/bin/ld: tmpxft_0000026d_00000000-6_c3_gpu_engine.cudafe1.cpp:(.text+0x1d213): undefined reference to `cublasGemmEx'
+/usr/bin/ld: tmpxft_0000026d_00000000-6_c3_gpu_engine.cudafe1.cpp:(.text+0x1d5b7): undefined reference to `cublasSetStream_v2'
+/usr/bin/ld: tmpxft_0000026d_00000000-6_c3_gpu_engine.cudafe1.cpp:(.text+0x1d629): undefined reference to `cublasGemmEx'
+collect2: error: ld returned 1 exit status
+
+==========
+== CUDA ==
+==========
+
+CUDA Version 13.0.2
+
+Container image Copyright (c) 2016-2023, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+This container image and its contents are governed by the NVIDIA Deep Learning Container License.
+By pulling and using the container, you accept the terms and conditions of this license:
+https://developer.nvidia.com/ngc/nvidia-deep-learning-container-license
+
+A copy of this license is made available in this container at /NGC-DL-CONTAINER-LICENSE for your convenience.
+
+WARNING: The NVIDIA Driver was not detected.  GPU functionality will not be available.
+   Use the NVIDIA Container Toolkit to start this container with GPU support; see
+   https://docs.nvidia.com/datacenter/cloud-native/ .
+
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN49_GLOBAL__N__9f88443f_20_twin_attn_prefill_cu_main27c3_attn_prefill_twin_kernelILi4ELi15EEEvPK13__nv_bfloat16PKfPfiiiifi' for 'sm_89'
+ptxas info    : Function properties for _ZN49_GLOBAL__N__9f88443f_20_twin_attn_prefill_cu_main27c3_attn_prefill_twin_kernelILi4ELi15EEEvPK13__nv_bfloat16PKfPfiiiifi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers, 8192 bytes smem, 400 bytes cmem[0]
+ptxas info    : Compile time = 43.727 ms
+ptxas info    : Compiling entry function '_ZN49_GLOBAL__N__9f88443f_20_twin_attn_prefill_cu_main27c3_attn_prefill_twin_kernelILi4ELi1023EEEvPK13__nv_bfloat16PKfPfiiiifi' for 'sm_89'
+ptxas info    : Function properties for _ZN49_GLOBAL__N__9f88443f_20_twin_attn_prefill_cu_main27c3_attn_prefill_twin_kernelILi4ELi1023EEEvPK13__nv_bfloat16PKfPfiiiifi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 72 registers, used 1 barriers, 8192 bytes smem, 400 bytes cmem[0]
+ptxas info    : Compile time = 43.049 ms

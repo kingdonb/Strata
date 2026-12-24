@@ -1,0 +1,10 @@
+c3_gpu_attn_prefill_tiled_kernel<kQTile> — ptxas --resource-usage, CUDA 13.0.2 (nvidia/cuda:13.0.2-devel-ubuntu24.04), CMAKE_BUILD_TYPE=Release
+Command: cmake -S engine/src/cascade3/gpu -B .scratch/attn-<A> -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=<A> -DCMAKE_CUDA_FLAGS=--resource-usage && cmake --build .scratch/attn-<A> --target c3_gpu_attn_prefill_cuda_test
+
+arch   | kQTile (Br) | regs/thread | spill | smem   | cmem[0] | barriers | regs/block (x512 thr) | blocks/SM by regs (65,536)
+sm_89  | 4           | 72          | 0 B   | 8192 B | 400 B   | 1        | 36,864                | 1
+sm_89  | 8           | 128         | 0 B   | 8192 B | 400 B   | 1        | 65,536                | 1 (exactly full)
+sm_120 | 4           | 64          | 0 B   | 8192 B | -       | 1        | 32,768                | 2 (exactly on the edge)
+sm_120 | 8           | 96          | 0 B   | 8192 B | -       | 1        | 49,152                | 1
+
+sm_120 rows match the earlier report (001088 tasks.md:37: sm_120 64/96, sm_80 80/128). sm_89 sits near sm_80's shape (72/128).
