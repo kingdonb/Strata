@@ -352,8 +352,10 @@ The steps of a release `vX-mbp.rtx.N`:
    python tools/fork/fork_release.py audit RELEASE --upstream-feed strata-feed.json -n N
    ```
 
-   Publish only when `audit` ends with `ok:`. It does not ask the network whether an address answers, and it says
-   nothing when the feed has no `strata-cascade3`: look for that yourself.
+   Publish only when `audit` ends with `ok:`, and look yourself at what it does not see. It does not ask the network whether
+   an address answers, and it does not open the Control archives. It does not notice a missing drafter or engine, not even
+   `strata-cascade3`: compare the numbers `build-feed` prints with the names `carry` listed, plus the fork's own. It does
+   not read `install-manifest.txt`, the two installers, or the feed's channel, expiry date and old `dsv41` member.
 
 4. Tag the commit `vX-mbp.rtx.N` and publish a normal (not pre-release) GitHub release on `kingdonb/Strata` with
    `strata-feed.json`, `strata-feed.json.sig`, `install-manifest.txt`, `install.sh`, `install.ps1`, the two
