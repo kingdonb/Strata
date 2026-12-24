@@ -111,6 +111,7 @@ def cmd_blocks(a_path, b_path, threshold):
     means = np.zeros(points)
     for p in range(points):
         d = np.abs(a[p] - b[p])
+        d[a[p] == b[p]] = 0.0  # inf - inf is NaN, but the values are equal
         maxes[p] = d.max()
         means[p] = d.mean()
         print(f"  {p:5d} | {maxes[p]:.6g} | {means[p]:.6g}")
