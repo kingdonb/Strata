@@ -7,19 +7,23 @@ Work in `/home/retro/work/Strata` on a branch from the newest `main`. Commit sub
 split it. Every new test is run red against the unmodified tree first and the run is recorded
 in the PR draft.
 
-- [~] Record the red runs: check out `main`, run the three test steps below against the
+- [x] Record the red runs: check out `main`, run the three test steps below against the
       unmodified tree (plan-binary comparisons, die-stderr cases, kind tests), paste the
-      outputs into the PR draft's Validation section.
-- [ ] Step 1 — `feat(cascade3): take --vram-reserve-mib`: `Args.vram_reserve_mib` (-1 default),
-      parse branch with the three rejections, `usage()` block, comment-block sentence,
-      `plan_line()` feeds `in.vram_reserve_bytes`, `kC3EngineVersion` → `0.1.93.3`, and the
-      `docs/FORK.md` version line. Extend `c3_die_stderr_test.cpp` with the three parsing
-      cases (pin the new phrases). Build + run `c3_die_stderr_test`; commit; push.
-- [ ] Step 2 — `feat(cascade3): the pool and the plan keep the named reserve`: thread the
+      outputs into the PR draft's Validation section.  Recorded in `.scratch/red_record.md`:
+      all four engine cases exit 2 ("unknown argument"); the kind assert fails (the flag
+      passes through today); baseline CTest 22/22.
+- [x] Step 1 — `feat(cascade3): take --vram-reserve-mib` (97c0fdcc0): `Args.vram_reserve_mib`
+      (-1 default), parse branch with the three rejections, `usage()` block, the
+      comment-block sentence, `plan_line()` feeds `in.vram_reserve_bytes`,
+      `kC3EngineVersion` → `0.1.93.3`, the `docs/FORK.md` version line, and the three parsing
+      cases in `c3_die_stderr_test.cpp`.  CTest 22/22 green; the 512-identity and the deltas
+      eyeballed green before commit.
+- [~] Step 2 — `feat(cascade3): the pool and the plan keep the named reserve`: thread the
       reserve through `load`/`load_pack` → `compute_resident_slots` (both `slots_for` calls,
-      `largest_holdable_tokens`), the too-big refusal before the `--vram-experts-mb` cap, and
-      add `c3_plan_reserve_test.cpp` + its CMake entry (the 512-identity, 0, 2048,
-      card-sized comparisons through `--plan-only`). CPU CMake + CTest green; commit; push.
+      `largest_holdable_tokens`), the too-big refusal (only when the option was given) before
+      the `--vram-experts-mb` cap, and add `c3_plan_reserve_test.cpp` + its CMake entry (the
+      512-identity, 0, 2048, card-sized comparisons through `--plan-only`).  CPU CTest green;
+      commit; push.
 - [ ] Step 3 — `fix(serve): an older strata-cascade3 starts without the saved reserve`:
       in `cascade3_kind.py` an `exe_version()` probe in the `hy4_kind.probe()` shape
       (`<exe> --version`, lib_dirs + quiet_crash_env, 10 s, cached per file (path, mtime,
@@ -44,5 +48,5 @@ in the PR draft.
       and rebase onto `main` (say which commit) before handing it to the coordinator.
 
 Not in this ticket (say so in the PR): any change to `ensure_kv_capacity_`/`rebuild_pool`
-(the still-short road waits for the owner's answer on the proposed reserve floor),
-`runconfig.py`, any other family, any benchmark sweep.
+(the owner answered: none — the unwind runs before the rebuild), `runconfig.py`, any other
+family, any benchmark sweep.
