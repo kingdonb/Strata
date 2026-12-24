@@ -505,6 +505,10 @@ class TestCascade3OwnPack(unittest.TestCase):
             F.own_pack(self.own.parent / "gone.c3q")
         with self.assertRaisesRegex(ValueError, "no Cascade-3 pack"):
             F.own_pack(self.data)
+        other_name = self.own.with_name("my-pack.bin")
+        other_name.write_bytes(small_pack())                                     # whole, but the launch and Delete know a pack by .c3q
+        with self.assertRaisesRegex(ValueError, "no Cascade-3 pack"):
+            F.own_pack(other_name)
         (self.own.parent / "second.c3q").write_bytes(small_pack())
         with self.assertRaisesRegex(ValueError, "several .c3q files"):
             F.own_pack(self.own.parent)
@@ -521,6 +525,23 @@ class TestCascade3OwnPack(unittest.TestCase):
         self.own.unlink()                                                        # gone: setup repairs the config
         cfg, _ = self.run_setup(131072)
         self.assertEqual((self.value(cfg, "--pack"), self.downloads()), (str(self.published), [F.PACK_FILE]))
+
+    def test_the_pack_an_adopted_config_names_is_used(self):
+        """A new Strata folder has no config yet: setup hands over the one of another folder."""
+        cfg, _ = self.run_setup(131072, gguf_dir=str(self.own))
+        adopted = self.data / self.path.name
+        adopted.write_text(json.dumps(cfg), encoding="utf-8")
+        self.path.unlink()
+        cfg, _ = self.run_setup(131072, adopted=adopted)
+        self.assertEqual((self.value(cfg, "--pack"), self.downloads()), (str(self.own), []))
+
+    def test_a_pack_cut_short_after_setup_is_replaced_and_left_alone(self):
+        self.run_setup(131072, gguf_dir=str(self.own))
+        cut = small_pack()[:-1]
+        self.own.write_bytes(cut)
+        cfg, _ = self.run_setup(131072)
+        self.assertEqual((self.value(cfg, "--pack"), self.downloads()), (str(self.published), [F.PACK_FILE]))
+        self.assertEqual(self.own.read_bytes(), cut)
 
     def test_the_data_folder_is_the_one_with_stratas_part_not_the_one_around_the_file(self):
         """The next launch gave setup the folder two above the pack as --data-dir: ~ for ~/Downloads/x.c3q, / for /mnt/x.c3q."""
