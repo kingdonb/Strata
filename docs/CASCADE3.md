@@ -845,17 +845,24 @@ sampled requests. Pack: `kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata`
 
 ## Where prefill time goes, by block kind (2026-12-23)
 
-Machine: the Helix sandbox RTX 4000 SFF Ada 20 GB (`sm_89`, CUDA 13.0.2) — not the 5060 Ti, where
-Cascade-3 prefills 525 → 356 tok/s from 4,096 → 32,768 while NemoChonk Compact stays flat at
-1,092-1,233 tok/s (`docs/chudmax-sessions/2026-12-23.md`); NemoChonk activates more parameters per
-token (A7B vs A3B), so "less work" is not the explanation. Command:
+Machine: the Helix sandbox RTX 4000 SFF Ada 20 GB (`sm_89`, CUDA 13.0.2) — not the 5060 Ti. The
+question came from the 5060 Ti (`docs/chudmax-sessions/2026-12-23.md`): there a 44,303-token
+Cascade-3 prompt averaged 356 tok/s over its first 32,768 tokens and then ran out of memory.
+NemoChonk Compact read the same conversation (39,982 tokens in its tokenizer) at about 1,130 tok/s,
+and prompts of 2,999 and 12,057 tokens at 1,092 and 1,233 tok/s. NemoChonk activates more parameters
+per token (A7B vs A3B), so "less work" is not the explanation.
+
+Measured on the engine of `main` `0f6fb4ce5` (0.1.90.1; the commit is from the ticket's notes on
+the `helix-specs` branch, not from the runs' output) with local patches that are not in the tree: a
+profiler for the per-kind and per-chunk numbers, and changed constants for Table 3's 1,024 row. So
+these tables cannot be made again from a commit alone. The driver version was not written down.
+Command:
 `STRATA_CPU_EXPERTS=0 STRATA_CPU_PREFILL_MAX_TOKENS=0 strata-cascade3 --serve --pack
 cascade3-q4g32-bf16trunk.c3q --ctx 65536`, then stdin `GEN 1 seed=77 <ids>`; ids are the engine's
-own parity LCG (`c3_main.cpp:3031`), 4,608 and 32,768 long. A profiler patch
-(`STRATA_C3_BLOCK_PROF=1`) wraps every block kind's segments in CUDA events on the engine's stream
-and prints one line per chunk; it is an uncommitted
-measurement patch (like "Host syncs in prefill" above) and the committed tree of this section is
-docs-only. Events measure queue-to-finish on the stream, not pure kernel time; copy events ride
+own parity LCG (the default prompt of `--prefill-parity`, seed `0x2545F4914F6CDD1D`), 4,608 and
+32,768 long. The profiler patch (`STRATA_C3_BLOCK_PROF=1`, a switch no committed build has) wraps
+every block kind's segments in CUDA events on the engine's stream and prints one line per chunk.
+Events measure queue-to-finish on the stream, not pure kernel time; copy events ride
 whichever stream the copy is on, so copy time overlaps compute and shares need not add to 100%.
 Three fresh-process runs per number below (medians); the profiler costs +1.4% (unset 5,072 /
 5,103 / 5,082 ms, set 5,173 / 5,144 / 5,155 ms on the 4,608-token prompt) — under the 2% gate, so
@@ -902,25 +909,27 @@ Per-chunk tok/s across the 32,768-token prompt (stock chunk 512, median of 3): 1
 ms/chunk at position 1,024 → 1,376 at 32,768, linear); Mamba-2 (85-91) and the resident GEMMs
 (196-242) stay flat.
 
-The chunk knob is three compile-time constants with no flag: `kC3ServePrefillChunk = 512`
-(`c3_main.cpp:2368`), `kC3GpuPrefillMaxTokens = 512` (`c3_gpu_engine.hpp:563`), and the serve
-loop's 1,024-token checkpoint grid clip. Testing 1,024 meant locally patching those constants
-(plus the scratch budget 192 → 384 MiB and `kGpuScratchBytes` 240 → 432 MiB), uncommitted like
-the profiler:
+At that commit the chunk knob was three compile-time constants with no flag:
+`kC3ServePrefillChunk = 512` (`c3_main.cpp`), `kC3GpuPrefillMaxTokens = 512`
+(`c3_gpu_engine.hpp`), and the serve loop's 1,024-token checkpoint grid clip. (It is an option now:
+the next section.) Testing 1,024 meant locally patching those constants (plus the scratch budget
+192 → 384 MiB and `kGpuScratchBytes` 240 → 432 MiB), uncommitted like the profiler:
 
 | chunk | 4,608 median | tok/s | 32,768 | tok/s | pool slots the engine printed |
 | --- | --- | --- | --- | --- | --- |
 | 512 (stock) | 5,082 (profiler off) | 907 | 69,656 | 470 | 2,592 |
 | 1,024 (constants patched, uncommitted) | 4,703 | 980 | 61,974 | 529 | 2,510 |
 
-+9.6% at 4,608 and +12.4% at 32,768 for 82 fewer pool slots. NemoChonk runs 1,024-4,096 chunks
-on this class of card.
++8.1% at 4,608 (4,703 against 5,082 ms) and +12.4% at 32,768 for 82 fewer pool slots. This section
+said +9.6% at 4,608 before: that is against 5,155 ms, the 512 median with the profiler on. Whether
+the profiler was on for the 1,024 runs and for the two 32,768 medians was not written down.
+NemoChonk runs 1,024-4,096 chunks on this class of card.
 
 ### How NemoChonk does the same three things (read, not copied)
 
 - **Grouped MoE prefill on tensor cores.** The grouped prefill experts path
   (`ncx_expert_grouped.inc`, TF32 mma grouped by expert; `ncx_expert_grouped_i8.inc`, INT8
-  mma.sync m16n8k32 — the task's `ncx_iq_experts.cuh` name does not exist in this tree) runs all
+  mma.sync m16n8k32; `ncx_iq_experts.cuh` was not in the tree then and was not read) runs all
   experts' rows for a chunk through one grouped mma pass instead of per-group GEMM calls. Upstream
   measured it where it applies: 3090 4096-token prefill 745 → 1,192 tok/s, DGX Spark 181 → 884
   (`ncx_arch.hpp`, measured table). Cascade-3 has no equivalent: it runs a dequant pass plus two
@@ -928,14 +937,14 @@ on this class of card.
   attack at most: the resident-GEMM share (57% of a 4,608 prefill, 22% at 32,768).
 - **Prefill chunk auto-scaling by VRAM headroom.** NemoChonk picks a per-class `default_tmax`
   (2,048 for Ada and small Blackwell, measured "prefill 32K +15%, decode -2%" on the 5060 Ti
-  class) and clamps it down when the plan is tight (`ncx_main.cu:1529-1553`: auto Q8_0 KV →
+  class) and clamps it down when the plan is tight (`plan_tight` in `ncx_main.cu`: auto Q8_0 KV →
   Tmax 512 → auto Q4_0 KV → Tmax 256); its pool prefill defaults to 4,096 (`NCX_PP_CHUNK`).
-  Cascade-3's chunk is one fixed 512 with no headroom coupling. Table 3's knob row sizes the
-  ceiling of the simplest version: +9.6% / +12.4% measured for a fixed 1,024.
+  Cascade-3's chunk was one fixed 512 with no headroom coupling at that commit. Table 3's knob row
+  sizes the ceiling of the simplest version: +8.1% / +12.4% measured for a fixed 1,024.
 - **Borrowing hot expert slots for prefill staging ("[pp-pool]").** For a prefill, NemoChonk
   evicts the coldest hot slots and carves the big-chunk row scratch out of their VRAM, so every
   expert streamed over PCIe serves 4,096 rows instead of the decode-time Tmax, and the first
-  decode step puts the same slots back (`ncx_main.cu:522-545`, log lines at 2886-2957).
+  decode step puts the same slots back (`Engine::pp_begin` and `Engine::pp_end` in `ncx_main.cu`).
   Cascade-3 allocates its row scratch once at init and never borrows pool VRAM for it; on a
   16 GB-shaped pool the streaming cost is the measured room-limited delta (28% at 4,608), which
   a borrow path plus a bigger chunk attacks.
@@ -955,7 +964,7 @@ an architecture force — its ceiling is the Mamba-2 share, 8% at 32,768 / 15% a
 
 Follow-up tickets, ranked by the share of prefill time they attack (no speed promise in any):
 
-1. Raise or auto-scale the serving chunk (the constants above; measured +9.6% / +12.4% as a
+1. Raise or auto-scale the serving chunk (the constants above; measured +8.1% / +12.4% as a
    local patch). Attacks the per-chunk overheads and the streaming amortization.
 2. Grouped/tensor-core resident-expert prefill (or dequant-once per chunk). Attacks the
    resident-GEMM share: 57% at 4,608, 22% at 32,768.
