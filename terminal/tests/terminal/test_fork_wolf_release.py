@@ -1842,6 +1842,22 @@ class MbpRelease(Scratch):
         self.assertIn("needs --pub", str(stop.exception))
 
 
+class Cascade3Script(unittest.TestCase):
+    """tools/fork/cascade3_release.sh, read as text. The build itself needs a CUDA container, so no test runs it."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = (REPO / "tools" / "fork" / "cascade3_release.sh").read_text(encoding="utf-8")
+
+    def test_it_builds_in_a_new_folder_and_compares_the_engine_with_the_source(self):
+        self.assertLess(self.text.index("\nrm -rf /w/build\n"), self.text.index("\ncmake -S engine/src/cascade3 -B /w/build "))
+        sed = re.search(r"^ver=\$\(sed -n 's/(\^.+\.\*)/\\1/p' (\S+)\)$", self.text, re.M)
+        source = (REPO / sed.group(2)).read_text(encoding="utf-8")
+        read = re.findall(sed.group(1).replace("\\(", "(").replace("\\)", ")"), source, re.M)       # sed writes a group as \( \)
+        self.assertEqual(read, [fr._CASCADE3_VERSION.search(source).group(1)])       # the line the script looks for is in the source once
+        self.assertLess(self.text.index('[ "$got" = "$ver" ] || {'), self.text.index('cp "$exe" "$stage/"'))      # nothing is staged before the two agree
+
+
 class Notes(Release):
     """The notes are written for a tag on this tree's own version (the tool compares the two), so every tag here is made from it. The feeds are
     the scratch ones of Release: their sequence comes from the scratch upstream feed, 160, whatever the version is called."""
