@@ -7029,6 +7029,8 @@ class Service:
             "concurrency": {"serving": max(1, int(getattr(self.engine, "batch", 0) or 0)),
                             "requested": getattr(self, "requested_slots", max(1, int(getattr(self.engine, "batch", 0) or 0)))},
             "dialects": ["/v1/chat/completions", "/v1/completions", "/v1/messages", "/v1/responses"],
+            # --engine remote: the three routes this front-end delegates; raw /v1/completions is refused there (_post)
+            **({"dialects": [remote_api.OPENAI_, remote_api.ANTHROPIC_, remote_api.RESPONSES_]} if remote_api.is_remote(self) else {}),
             "vision": {"enabled": images, "available": images, "error": None},
             "image_generation": self.images.status() if self.images is not None else {"enabled": False},
             "activity": {"requests": totals["requests"] + running,
@@ -9985,6 +9987,16 @@ def make_handler(svc: Service):
                                            "message": f"this front-end delegates the engine at "
                                                       f"{svc.engine.redacted_url()}; this control belongs to the "
                                                       "engine host"}})
+                return
+            if remote_api.is_remote(svc) and path == "/v1/completions":
+                # Raw completions are not delegated: the route would tokenize with this front-end's own tokenizer and
+                # call an engine it does not have.  A 400, as the logprobs refusal on the delegated chat route, not the
+                # controls' 503 above: a client retries a 503, and this call never works here.  Answered before the
+                # admission count and the monitor record, so a refused call leaves no trace in either.
+                message = ("this front-end delegates /v1/chat/completions, /v1/messages and /v1/responses to the engine "
+                           f"at {svc.engine.redacted_url()}; send a raw /v1/completions request to the engine host itself")
+                print(f"[strata] 400 invalid request: {message}", flush=True)
+                self._json(400, {"error": {"type": "invalid_request_error", "message": message}})
                 return
             if path == "/settings":
                 self._settings()
