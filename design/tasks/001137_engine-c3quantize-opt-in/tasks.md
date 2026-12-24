@@ -6,17 +6,19 @@ after it so the `c3_pack_stats` edits land on top of it. Keep scratch artifacts 
 
 ## Setup
 
-- [ ] Verify git state: on a fresh branch from current `main`; note the base commit SHA for the PR body.
-- [ ] Baseline: build + ctest the cascade3 standalone tree (`.venv/bin/cmake -S engine/src/cascade3 -B .scratch/build-c3 -G Ninja && .venv/bin/cmake --build .scratch/build-c3 -j && .venv/bin/ctest --test-dir .scratch/build-c3 --output-on-failure`) and record the pass counts as the before picture.
+- [x] Verify git state: branch `feature/001137-add-opt-in-q4g32-scale` checked out at `origin/main` e0ddef962; Part B (001134) not merged yet - rebase late if it lands.
+- [x] Baseline: build + ctest the cascade3 standalone tree - recorded in `.scratch/baseline-ctest.txt` (see tasks below for the command).
 
 ## Search core (`c3_q4g32.hpp`, header-only, std-only; `c3_q4g32_pack_row` untouched)
 
-- [ ] Add `c3_q4_round_half_away(float)` (trunc + exact-fraction correction, ties away from zero) with the
-      bit-exact-with-`std::round` comment and no libm call in the hot path.
+- [~] Add `c3_q4_round_half_away(float)` (ratio clamped to [-9, 9] first, then int conversion - no guard,
+      no branch - then ties away from zero; per reviewer point 3) with the bit-exact-with-`std::round`
+      comment and no libm call in the hot path.
 - [ ] Add the 24-entry `constexpr` k-grid (0.62 to 1.16 inclusive).
-- [ ] Add `c3_q4g32_search_pack_group` / `c3_q4g32_search_pack_row` implementing the per-group search exactly
-      as design.md specifies (candidate order, uniform FP16-scale evaluation, <= 2 fit passes, tie rule, the
-      all-zero / FP16-zero / non-finite edge cases).
+- [~] Add `c3_q4g32_search_pack_group` / `c3_q4g32_search_pack_row`: candidate 1 is byte-for-byte what
+      `c3_q4g32_pack_row` writes (reviewer point 2 - never-worse is then true by construction); every other
+      candidate and the fit passes evaluate codes at their FP16-stored scale; the error sum uses 8 fixed
+      lanes added up in a fixed order (reviewer point 4, lanes are part of the definition).
 - [ ] Update the `c3_q4g32.hpp` header comment: what a searched pack holds vs today's.
 
 ## Search unit tests (`c3_q4g32_test.cpp`)
