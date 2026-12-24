@@ -2967,8 +2967,11 @@ cudaError_t C3GpuEngine::ensure_kv_capacity_(int slot, int need, cudaStream_t st
         cudaError_t settle = cudaStreamSynchronize(stream);
         if (settle == cudaSuccess && h2d_stream_ != nullptr)
             settle = cudaStreamSynchronize(h2d_stream_);
-        if (settle != cudaSuccess)
+        if (settle != cudaSuccess) {
+            cudaGetLastError();  // the synchronize's error: returned to the caller
+                                 // (looked at) - every exit reads what it leaves
             return settle;  // the request errors; the pool stays, serving continues
+        }
         lru_.reset(0, total_experts_);
         free_dev_((void**)&d_expert_pool_, pool_before_bytes);
         resident_slots_ = 0;
@@ -3000,7 +3003,7 @@ cudaError_t C3GpuEngine::ensure_kv_capacity_(int slot, int need, cudaStream_t st
         else
             std::snprintf(buf, sizeof buf,
                           "KV tier %d->%d needs %.0f MiB free, card has %.0f MiB; no expert "
-                          "pool to release (--vram-experts-mb 0), still short; prompt reached "
+                          "pool to release (0 slots), still short; prompt reached "
                           "%d tokens; lower --ctx (%lld) or free VRAM and retry",
                           old_tier, new_tier, (double)ask_bytes / (1024.0 * 1024.0),
                           (double)free_at_gate / (1024.0 * 1024.0), pos,
@@ -3014,6 +3017,12 @@ cudaError_t C3GpuEngine::ensure_kv_capacity_(int slot, int need, cudaStream_t st
     cudaError_t copy_rc = run_copy_walk_(stream, old_tier, new_tier, new_bf16, new_data,
                                          new_scale);
     if (copy_rc != cudaSuccess) {  // the same way out as the failed synchronize below
+        // The walk can fail at copy 40 while copies 1-39 still run on the stream; the
+        // frees must wait for them, or the pool rebuild can take the same memory back
+        // while those copies still write into it (the pool-release rule).  The
+        // synchronize's own result does not matter: the request already fails with
+        // copy_rc.
+        cudaStreamSynchronize(stream);
         unwind_new_buffers();
         if (pool_freed_early) rebuild_pool();
         cudaGetLastError();  // the copy's own error: returned to the caller (looked at)
