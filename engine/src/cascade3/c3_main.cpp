@@ -82,7 +82,8 @@
 //   --vram-experts-mb N  the cuda backend's VRAM expert-pool budget in MB.  Default -1: the
 //                        count is computed to fit - the card's free VRAM after the trunk, minus
 //                        the KV planes, the per-slot Mamba-2 states, a scratch and cuBLAS
-//                        workspace allowance and the plan's 512 MiB reserve, divided by one
+//                        workspace allowance and the reserve (--vram-reserve-mib N when
+//                        given, else the plan's 512 MiB), divided by one
 //                        expert's bytes.  Given, it caps that count (0 empties the pool, and
 //                        every routed-expert step then fails).
 //   --cpu-fallback       on a failed cuda start (no GPU or driver, a failed engine init or
@@ -235,7 +236,7 @@ constexpr long long kDefaultCtx = 131072;            // the config's context_len
 constexpr long long kElasticAutoCtx = 65536;
 constexpr double kDefaultExpertCacheMb = 4096.0;     // the serve default (the parity check's is 2048)
 constexpr double kDefaultVramExpertsMb = -1.0;       // -1: the pool fits the free VRAM (see the gpu section)
-constexpr char kC3EngineVersion[] = "0.1.93.2";      // what --version prints and the INFO engine= carries; the upstream engine lineage at the merged v0.2.41 (release.json engine_version 0.1.93) plus the fork's patch digit
+constexpr char kC3EngineVersion[] = "0.1.93.3";      // what --version prints and the INFO engine= carries; the upstream engine lineage at the merged v0.2.41 (release.json engine_version 0.1.93) plus the fork's patch digit
 
 // ---- exit paths ---------------------------------------------------------------
 
@@ -267,6 +268,7 @@ struct Args {
     std::string backend;  // "", "cpu", "cuda" or "metal"; "" is the compiled default (never metal)
     double expert_cache_mb = kDefaultExpertCacheMb;
     double vram_experts_mb = kDefaultVramExpertsMb;  // -1: derive the VRAM pool from free VRAM
+    long long vram_reserve_mib = -1;  // -1: the engine's 512 MiB reserve (kGpuVramReserveBytes)
     bool cpu_fallback = false;  // a failed cuda start serves on the CPU references instead of exiting
     std::string kv_dtype;       // "", "bf16", "q8" or "fp8" ("" = bf16: the exact reference path)
     std::string elastic_kv;     // "", "on", "off" or "auto" ("" = auto: on from --ctx 65536)
@@ -350,6 +352,9 @@ void usage() {
         "                       knob, the cuda backend pins the whole expert set instead\n"
         "  --vram-experts-mb N  the cuda backend's VRAM expert-pool budget in MB (default: fit\n"
         "                       the free VRAM after the trunk, the KV planes and the states)\n"
+        "  --vram-reserve-mib N the VRAM in MiB the cuda backend leaves free for other programs\n"
+        "                       (0 or more; default 512; sizes the expert pool and the plan\n"
+        "                       line, so --plan and the serve agree)\n"
         "  --cpu-fallback       a failed cuda start serves on the CPU references instead of\n"
         "                       exiting 2\n"
         "  --prefill-parity N   the parity mode: prefill N prompt tokens through the GPU\n"
@@ -487,6 +492,12 @@ Args parse_args(int argc, char** argv) {
             if (end == nullptr || *end != '\0' || errno == ERANGE || !std::isfinite(v) || v < 0.0)
                 die("--vram-experts-mb: a finite number of MB, 0 or more");
             a.vram_experts_mb = v;
+        } else if (name == "--vram-reserve-mib") {
+            const long long v = int_value(name);
+            if (v < 0)
+                die("--vram-reserve-mib: a whole number of MiB, 0 or more, not " +
+                    std::to_string(v));
+            a.vram_reserve_mib = v;
         } else if (name == "--cpu-fallback") {
             a.cpu_fallback = true;
         } else if (name == "--prefill-parity") {
@@ -601,6 +612,8 @@ std::string plan_line(const Args& a) {
     if (resolve_elastic_kv(a, in.max_ctx))
         in.kv_initial_tier_tokens = c3plan::kv_initial_tier(true, in.max_ctx);
     in.scratch_bytes = c3plan::c3_serve_scratch_bytes(a.prefill_chunk);
+    if (a.vram_reserve_mib >= 0)
+        in.vram_reserve_bytes = static_cast<uint64_t>(a.vram_reserve_mib) << 20;
     const c3plan::C3MemoryPlan p = c3plan::plan_c3_memory(in);
     return c3plan::format_plan_line(in, p);
 }
@@ -2430,8 +2443,8 @@ int run_session_with_stop_reader(c3serve::C3ServeSession& session) {
 //
 // The resident slot count (the plan's resident_experts) is computed, not guessed: the card's
 // free VRAM after the trunk is up, minus the KV the config sizes, the per-slot states, a
-// scratch and cuBLAS workspace allowance and the plan's 512 MiB reserve, divided by one
-// expert's bytes - and --vram-experts-mb caps that count when given.  0 lands as a startup
+// scratch and cuBLAS workspace allowance and the reserve (--vram-reserve-mib when given,
+// else the plan's 512 MiB), divided by one expert's bytes - and --vram-experts-mb caps that count when given.  0 lands as a startup
 // error through the warmup (every routed-expert step would fail) with the reason in the line.
 //
 // Sampling: greedy (temperature <= 0) keeps the on-card argmax path; a GEN with temperature > 0
@@ -2443,7 +2456,7 @@ int run_session_with_stop_reader(c3serve::C3ServeSession& session) {
 // own length cap keeps every write inside the KV planes it sized.
 
 constexpr int kGpuFallBack = -1;  // run_serve_gpu's "serve on the CPU references" return
-constexpr uint64_t kGpuVramReserveBytes = static_cast<uint64_t>(512) << 20;  // the plan's reserve
+constexpr uint64_t kGpuVramReserveBytes = static_cast<uint64_t>(512) << 20;  // the pool's default reserve (--vram-reserve-mib overrides it)
 // The pool sizing's scratch estimate (c3plan::c3_serve_scratch_bytes of the served chunk):
 // the chunked prefill's row scratch (165.4 MiB at the 512 default, 330.9 at 1024 - the
 // engine allocates chunk x kC3PrefillChunkScratchPerToken at init) plus the decode step
@@ -2761,7 +2774,8 @@ public:
 
     // The checkpoint -> the card: validate every header, upload the trunk, size the expert
     // pool from the free VRAM, init the engine, attach, and fill the pinned expert store.
-    bool load(const std::string& model_dir, double vram_experts_mb, std::string& err) {
+    bool load(const std::string& model_dir, double vram_experts_mb, long long vram_reserve_mib,
+              std::string& err) {
         if (!src_.open(model_dir, err)) {
             err = model_dir + ": " + err;
             return false;
@@ -2774,7 +2788,7 @@ public:
         if (!validate_experts(err)) return false;
         if (!load_trunk(err)) return false;
         int resident = 0;
-        if (!compute_resident_slots(vram_experts_mb, resident, err)) return false;
+        if (!compute_resident_slots(vram_experts_mb, vram_reserve_mib, resident, err)) return false;
         if (!init_engine(resident, err)) return false;
         if (!fill_pinned_experts(err)) return false;
         loaded_ = true;
@@ -2792,7 +2806,8 @@ public:
     // alloc_trunk_pack gates and sizes every trunk tensor off the table alone, the engine
     // (and with it the pinned expert store) comes up exactly as it always did, and
     // load_tail_pack then uploads the trunk while the parallel reader pool fills the store.
-    bool load_pack(const std::string& pack_path, double vram_experts_mb, std::string& err) {
+    bool load_pack(const std::string& pack_path, double vram_experts_mb, long long vram_reserve_mib,
+                   std::string& err) {
         if (!pack_.open(pack_path, err)) {
             err = pack_path + ": " + err;
             return false;
@@ -2807,7 +2822,7 @@ public:
         if (!validate_experts(err)) return false;
         if (!alloc_trunk_pack(err)) return false;
         int resident = 0;
-        if (!compute_resident_slots(vram_experts_mb, resident, err)) return false;
+        if (!compute_resident_slots(vram_experts_mb, vram_reserve_mib, resident, err)) return false;
         if (!init_engine(resident, err)) return false;
         if (!load_tail_pack(err)) return false;
         loaded_ = true;
@@ -4240,7 +4255,8 @@ private:
     // config sizes, the per-slot Mamba-2 states, the scratch/workspace allowance and the
     // plan's reserve, in whole experts - the plan's resident_experts, measured where it can
     // be.  --vram-experts-mb caps the count when given (0 empties the pool).
-    bool compute_resident_slots(double vram_experts_mb, int& resident, std::string& err) {
+    bool compute_resident_slots(double vram_experts_mb, long long vram_reserve_mib, int& resident,
+                                std::string& err) {
         size_t free_b = 0, total_b = 0;
         const cudaError_t rc = cudaMemGetInfo(&free_b, &total_b);
         if (rc != cudaSuccess) {
@@ -4262,9 +4278,12 @@ private:
         // The pool arithmetic as a lambda: the ask's scratch and the default's scratch run
         // the same shape, so the fallback compares like with like.
         const uint64_t int_max = static_cast<uint64_t>(std::numeric_limits<int>::max());
+        const uint64_t reserve_bytes = vram_reserve_mib >= 0
+                                           ? static_cast<uint64_t>(vram_reserve_mib) << 20
+                                           : kGpuVramReserveBytes;
         const int total = cfg_.num_moe * cfg_.n_experts;
         const auto slots_for = [&](uint64_t scratch) -> int {
-            const uint64_t fixed = kv_bytes_ + state_bytes_ + scratch + kGpuVramReserveBytes;
+            const uint64_t fixed = kv_bytes_ + state_bytes_ + scratch + reserve_bytes;
             uint64_t room = 0;
             if (static_cast<uint64_t>(free_b) > fixed) room = static_cast<uint64_t>(free_b) - fixed;
             uint64_t slots = room / expert_bytes_;
@@ -4291,6 +4310,22 @@ private:
                 count = pool_def;  // serve on the 512 plan's pool: the bigger scratch's VRAM goes back
             }
         }
+        // --vram-reserve-mib that leaves no room for a single expert: refuse before the pool
+        // is built (the person named the number, so the sentence names it and the card).
+        // Without the option the start is exactly as it was: an empty room fails later, at
+        // the warmup, the way it always did.
+        if (vram_reserve_mib >= 0 &&
+            slots_for(c3plan::c3_serve_scratch_bytes(prefill_chunk_serve_)) == 0) {
+            char buf[256];
+            std::snprintf(buf, sizeof buf,
+                          "--vram-reserve-mib %lld leaves no room for a routed expert: the card "
+                          "has %.0f MiB free after the trunk and one expert needs %.2f MiB; "
+                          "lower the reserve",
+                          vram_reserve_mib, static_cast<double>(free_b) / (1024.0 * 1024.0),
+                          static_cast<double>(expert_bytes_) / (1024.0 * 1024.0));
+            err = buf;
+            return false;
+        }
         if (vram_experts_mb >= 0.0) {
             const uint64_t budget = static_cast<uint64_t>(vram_experts_mb * 1024.0 * 1024.0);
             const int by_budget = static_cast<int>(std::min<uint64_t>(budget / expert_bytes_, int_max));
@@ -4304,7 +4339,7 @@ private:
         if (elastic_kv_) {
             const long long holdable = c3plan::largest_holdable_tokens(
                 free_b, state_bytes_, c3plan::c3_serve_scratch_bytes(prefill_chunk_serve_),
-                kGpuVramReserveBytes, c3_kv_bytes_per_token(kv_dtype_), n_slots_, kv_cap_);
+                reserve_bytes, c3_kv_bytes_per_token(kv_dtype_), n_slots_, kv_cap_);
             if (holdable < static_cast<long long>(kv_cap_)) {
                 char buf[192];
                 std::snprintf(buf, sizeof buf,
@@ -5069,9 +5104,9 @@ int run_serve_gpu(const Args& a, const C3Config& cfg) {
         const auto t0 = std::chrono::steady_clock::now();
         bool loaded = false;
         if (!a.pack_path.empty())
-            loaded = engine.load_pack(a.pack_path, a.vram_experts_mb, err);
+            loaded = engine.load_pack(a.pack_path, a.vram_experts_mb, a.vram_reserve_mib, err);
         else
-            loaded = engine.load(a.model_dir, a.vram_experts_mb, err);
+            loaded = engine.load(a.model_dir, a.vram_experts_mb, a.vram_reserve_mib, err);
         if (!loaded) return gpu_fail("the engine start failed: " + err, a.cpu_fallback);
         const double secs =
             std::chrono::duration_cast<std::chrono::duration<double>>(std::chrono::steady_clock::now() - t0)
@@ -5234,8 +5269,8 @@ int run_parity_gpu(const Args& a, const C3Config& cfg) {
     GpuEngine engine(cfg, a.slots, a.ctx, resolve_kv_dtype(a), false, a.prefill_chunk);
     std::string err;
     const bool loaded = a.pack_path.empty()
-                            ? engine.load(a.model_dir, a.vram_experts_mb, err)
-                            : engine.load_pack(a.pack_path, a.vram_experts_mb, err);
+                            ? engine.load(a.model_dir, a.vram_experts_mb, a.vram_reserve_mib, err)
+                            : engine.load_pack(a.pack_path, a.vram_experts_mb, a.vram_reserve_mib, err);
     if (!loaded) die("the engine start failed: " + err);
     {
         char buf[160];
@@ -5287,8 +5322,8 @@ int run_path_parity_gpu(const Args& a, const C3Config& cfg) {
     GpuEngine engine(cfg, a.slots, a.ctx, resolve_kv_dtype(a), false, a.prefill_chunk);
     std::string err;
     const bool loaded = a.pack_path.empty()
-                            ? engine.load(a.model_dir, a.vram_experts_mb, err)
-                            : engine.load_pack(a.pack_path, a.vram_experts_mb, err);
+                            ? engine.load(a.model_dir, a.vram_experts_mb, a.vram_reserve_mib, err)
+                            : engine.load_pack(a.pack_path, a.vram_experts_mb, a.vram_reserve_mib, err);
     if (!loaded) die("the engine start failed: " + err);
     if (!engine.path_parity(a.parity_tokens_file, err, a.parity_dump_dir,
                             a.parity_prefill_twice))
@@ -5337,8 +5372,8 @@ int run_graphs_parity_gpu(const Args& a, const C3Config& cfg) {
         GpuEngine engine(cfg, a.slots, a.ctx, resolve_kv_dtype(a), false, a.prefill_chunk);
         std::string err;
         const bool loaded = a.pack_path.empty()
-                                ? engine.load(a.model_dir, a.vram_experts_mb, err)
-                                : engine.load_pack(a.pack_path, a.vram_experts_mb, err);
+                                ? engine.load(a.model_dir, a.vram_experts_mb, a.vram_reserve_mib, err)
+                                : engine.load_pack(a.pack_path, a.vram_experts_mb, a.vram_reserve_mib, err);
         if (!loaded) die("the engine start failed: " + err);
         {
             char buf[200];
@@ -5473,9 +5508,10 @@ int run_serve_metal(const Args& a, const C3Config& cfg) {
     log_line("gpu: prefill in chunks of up to " + std::to_string(engine.prefill_chunk_capacity()) +
              " tokens (one pass over each matrix, the experts read ahead from the SSD); decode one token "
              "per step; greedy = the kernels' argmax, temperature > 0 samples on the host");
-    if (a.expert_cache_mb != kDefaultExpertCacheMb || a.vram_experts_mb != kDefaultVramExpertsMb)
-        log_line("gpu: --expert-cache-mb and --vram-experts-mb do nothing on metal (the page cache is the "
-                 "expert cache)");
+    if (a.expert_cache_mb != kDefaultExpertCacheMb || a.vram_experts_mb != kDefaultVramExpertsMb ||
+        a.vram_reserve_mib >= 0)
+        log_line("gpu: --expert-cache-mb, --vram-experts-mb and --vram-reserve-mib do nothing on metal "
+                 "(the page cache is the expert cache and the Metal engine keeps no VRAM reserve)");
 
     mt::C3MetalServe serve(engine, cfg);
 

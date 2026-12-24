@@ -264,6 +264,17 @@ if(STRATA_CASCADE3_MAIN)
     target_compile_options(c3_die_stderr_test PRIVATE
         $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
         $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+    # The reserve's plan arithmetic on the built binary (--plan-only needs no card and no
+    # weights): the default line and --vram-reserve-mib 512 are the same bytes, and 0 /
+    # 2048 / a card-sized number move the budget and the resident count by the hand-computed
+    # amounts.  The add_test lives in the tests block below.
+    add_executable(c3_plan_reserve_test c3_plan_reserve_test.cpp)
+    add_dependencies(c3_plan_reserve_test strata-cascade3)
+    target_compile_definitions(c3_plan_reserve_test PRIVATE
+        C3_PLAN_TEST_BINARY="$<TARGET_FILE:strata-cascade3>")
+    target_compile_options(c3_plan_reserve_test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
+        $<$<CXX_COMPILER_ID:MSVC>:/W4>)
     # The fatal-GPU road: the decision (c3_gpu_fatal_text), the end (c3_die_gpu_fatal
     # under fork) and the whole road on the built binary (C3_INJECT_FATAL=1: the engine
     # ends with the server's line and exit 3).  The road part needs the card to start the
@@ -328,6 +339,10 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR OR STRATA_BUILD_TESTS)
   if(TARGET c3_die_stderr_test)
     add_test(NAME c3_die_stderr_test COMMAND c3_die_stderr_test)
     set_tests_properties(c3_die_stderr_test PROPERTIES TIMEOUT 60)
+  endif()
+  if(TARGET c3_plan_reserve_test)
+    add_test(NAME c3_plan_reserve_test COMMAND c3_plan_reserve_test)
+    set_tests_properties(c3_plan_reserve_test PROPERTIES TIMEOUT 60)
   endif()
   if(TARGET c3_fatal_gpu_test)
     add_test(NAME c3_fatal_gpu_test COMMAND c3_fatal_gpu_test)
