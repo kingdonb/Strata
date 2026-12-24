@@ -1008,7 +1008,7 @@ Not run: RTX 5060 Ti, Metal.
 ### What limits the attention kernel: measured (2026-12-24, no kernel change)
 
 The "not ranked" item above, sized. Machine: the Helix sandbox RTX 4000 SFF Ada 20 GB (`sm_89`,
-AD104, 60 SMs by datasheet, driver 590.48.01, CUDA 13.0.2), ncu 2025.3.1.0. The kernel is the
+6,144 CUDA cores by NVIDIA's datasheet, so 48 SMs of 128; driver 590.48.01, CUDA 13.0.2), ncu 2025.3.1.0. The kernel is the
 shipped `c3_gpu_attn_prefill_tiled_kernel<4>`: one block per (KV head, 4-token query tile), 512
 threads, grid (2, 128) for a 512-token chunk. `c3_gpu_attn_prefill_cuda_test` drives it once per
 case on a synthetic cache; counting matching launches from 0, launch 31 is position 4,096 with 512
@@ -1058,15 +1058,18 @@ The twin instruction counts match the shipped kernel's within 1% (18.685 G and 1
 
 **Which reading holds: the second one — the kernel is limited inside the core, not by memory.**
 Wrapping every K/V read into L1 (the strongest possible memory fix) saves only ~3%. Issue slots
-are not saturated either: 18.668 G warp-instructions over 114.8 ms against 60 SMs x 4 schedulers
-x the measured 1.86 GHz is ~36% busy (derived from measured time and clock — the profiled
-"issue slots busy" was refused, so treat 36% as arithmetic, not a counter). What is left is
-waiting with too few warps: 72 registers per thread put only one block (16 warps) on an SM.
+are not saturated either: 18.668 G warp-instructions over 114.8 ms against 48 SMs x 4 schedulers
+x the measured 1.86 GHz is ~46% busy (derived from measured time and clock — the profiled
+"issue slots busy" was refused, so treat 46% as arithmetic, not a counter). It is an average over the
+whole launch: 256 blocks on 48 SMs, one at a time, leave part of the card idle in the last round. The
+rest of the time the core waits, and only one block (16 warps) is there to fill the gap.
 
-**Recommendation: raise occupancy — fewer registers per thread or smaller blocks, so more warps
-are resident.** Not a taller tile (the memory reading is measured false on this card: DRAM is at
-~0.05% of peak for the unique bytes, 7% even counting every L2 request), and not a per-key
-instruction diet (issue is at ~36%, not 70%+). Any change that follows from this still needs the
+**What to try next: raise occupancy — fewer registers per thread or smaller blocks, so more warps
+are resident.** This is the best candidate, not a proven cause: nothing here ran with more warps, and
+46% lies between the ticket's two marks (under "mostly idle" it wanted less, for an instruction diet 70% or
+more). A taller tile is ruled out on this card: with every read served from L1 the kernel is only ~3% faster.
+**On the RTX 5060 Ti the case is different already:** `sm_120` needs 64 registers, so by arithmetic two blocks
+fit on an SM there. Time the kernel on that card before changing it for that card. Any change that follows from this still needs the
 full quality gates — Golden-36 KLD/top-1 and greedy parity — because a shape change moves the
 floating-point order.
 
