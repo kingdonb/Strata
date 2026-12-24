@@ -18,13 +18,14 @@ in the PR draft.
       `kC3EngineVersion` → `0.1.93.3`, the `docs/FORK.md` version line, and the three parsing
       cases in `c3_die_stderr_test.cpp`.  CTest 22/22 green; the 512-identity and the deltas
       eyeballed green before commit.
-- [~] Step 2 — `feat(cascade3): the pool and the plan keep the named reserve`: thread the
-      reserve through `load`/`load_pack` → `compute_resident_slots` (both `slots_for` calls,
-      `largest_holdable_tokens`), the too-big refusal (only when the option was given) before
-      the `--vram-experts-mb` cap, and add `c3_plan_reserve_test.cpp` + its CMake entry (the
-      512-identity, 0, 2048, card-sized comparisons through `--plan-only`).  CPU CTest green;
-      commit; push.
-- [ ] Step 3 — `fix(serve): an older strata-cascade3 starts without the saved reserve`:
+- [x] Step 2 — `feat(cascade3): the pool and the plan keep the named reserve` (2eaae3d5d):
+      the reserve threaded through `load`/`load_pack` → `compute_resident_slots` (both
+      `slots_for` calls, `largest_holdable_tokens`), the too-big refusal (only when the
+      option was given) before the `--vram-experts-mb` cap, and `c3_plan_reserve_test.cpp` +
+      CMake entry.  CTest 23/23 green.  Note: at the plan line (scratch 240 MiB included)
+      the 0-vs-512 delta is 96 experts, not the scratch-less 95 (the slack); 287 fewer at
+      2048 matches the review's hand check.
+- [~] Step 3 — `fix(serve): an older strata-cascade3 starts without the saved reserve`:
       in `cascade3_kind.py` an `exe_version()` probe in the `hy4_kind.probe()` shape
       (`<exe> --version`, lib_dirs + quiet_crash_env, 10 s, cached per file (path, mtime,
       size), compared with `_version_key`, min "0.1.93.3"), the drop-and-note in
