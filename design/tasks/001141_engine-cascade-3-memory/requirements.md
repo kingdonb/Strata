@@ -67,21 +67,18 @@ change. Not `runconfig.py`, no other family (upstream's).
 
 ## Open Questions
 
-1. **The version gate's blind spot (point 5).** Proposed: read the installed engine's version
-   from its component manifest (`shape_engine.installed("cascade3")`), the same way
-   `qwen4_family.engine_has()` does — no subprocess, and it covers the fault scenario (a
-   released engine installed as a component). When no cascade3 component is installed at all
-   (a dev binary served by a custom path), no version is readable and the gate would drop the
-   flag with the log line. OK to err that way, or should the gate additionally probe
-   `exe --version` when the config's exe names a real file (the `hy4_kind.probe()` way)?
-2. **Too-big reserve vs `--cpu-fallback`.** The check rides the engine's existing failure road
-   (`compute_resident_slots` returns false → `gpu_fail`), so with `--cpu-fallback` given the
-   start hands the serve to the CPU references (which have no VRAM pool and would serve)
-   instead of exiting. Is that the wanted shape, or must a too-big reserve always end the
-   start with exit 2 even under `--cpu-fallback`?
-3. **The KV still-short road's smallest fix (point 2).** Proposed: floor `rebuild_pool`'s
-   shrink loop at the reserve (`never re-pool below R / expert_bytes slots`). Confirm before
-   any growth-road change lands, or say to leave the road as it is and document only.
-4. **CPU backend of a CUDA build.** The option changes the PLAN line's numbers there, but the
-   CPU serve has no VRAM pool (its experts live in host RAM). The ticket asks for a no-op line
-   only on Metal — is the silent no-op on the CPU road acceptable?
+Answered by the design review (2026-12-24):
+1. The gate asks the **program itself** (`<exe> --version`, the `hy4_kind.probe()` shape,
+   cached per file); not the component manifest (two engines can sit side by side). No
+   `cascade3_family.py` change.
+2. Too-big + `--cpu-fallback`: the existing road is fine.
+3. The growth: **no change** to `ensure_kv_capacity_`/`rebuild_pool` — the still-short road
+   ends with free back at F0 (the unwind runs before the rebuild); the design's road 4 is
+   corrected. One sentence in docs/CASCADE3.md covers the dip.
+4. CPU backend: no extra line; `--help` says "cuda backend".
+
+Plus one review change: the "no room for a single expert" refusal stands behind
+`vram_reserve_mib >= 0` — without the option the start is exactly today's, also on a filled
+card.
+
+None outstanding.

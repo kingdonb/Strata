@@ -60,19 +60,22 @@ and uses it at:
 numbers the pool will size. Without the option the struct default stands: not one byte of the
 plan changes.
 
-Too-big check (requirements 5): in `compute_resident_slots`, after the `--prefill-chunk`
-fallback picks the served chunk and **before** the `--vram-experts-mb` cap, recompute the
-free-VRAM road for the served chunk and refuse when it holds no expert:
+Too-big check (requirements 5) — **only when the person gave the option** (the reviewer's
+change: without it the start stays exactly as it is today, also on a card other programs have
+filled, where "lower the reserve" would point at the wrong cause): in
+`compute_resident_slots`, after the `--prefill-chunk` fallback picks the served chunk and
+**before** the `--vram-experts-mb` cap, recompute the free-VRAM road for the served chunk and
+refuse when it holds no expert AND `vram_reserve_mib >= 0`:
 
 ```cpp
-if (slots_for(c3plan::c3_serve_scratch_bytes(prefill_chunk_serve_)) == 0) {
+if (vram_reserve_mib >= 0 &&
+    slots_for(c3plan::c3_serve_scratch_bytes(prefill_chunk_serve_)) == 0) {
     char buf[256];
     std::snprintf(buf, sizeof buf,
-        "--vram-reserve-mib %s leaves no room for a routed expert: the card has %.0f MiB free "
+        "--vram-reserve-mib %lld leaves no room for a routed expert: the card has %.0f MiB free "
         "after the trunk and one expert needs %.2f MiB; lower the reserve",
-        vram_reserve_mib >= 0 ? std::to_string(vram_reserve_mib).c_str()
-                              : "512 (the engine's default)",
-        double(free_b) / (1024.0 * 1024.0), double(expert_bytes_) / (1024.0 * 1024.0));
+        vram_reserve_mib, double(free_b) / (1024.0 * 1024.0),
+        double(expert_bytes_) / (1024.0 * 1024.0));
     err = buf;
     return false;
 }
@@ -110,25 +113,20 @@ whole allocation. At startup the pool was sized subtracting R, and R is **not an
    from host RAM. With R = 512 (default) the 64K→128K crossing (N = 805 MiB) takes this road;
    with R = 2048 everything to 256K (N = 1'611 MiB) stays in the normal road and only
    256K→512K (N = 3'221 MiB) takes it.
-4. **Still-short road** (the retry after the release also fails): `rebuild_pool`
-   (`c3_gpu_engine.cu` ~:2986-2997) shrinks from the OLD pool size, one expert at a time,
-   until a `cudaMalloc` succeeds — **the reserve is not in that loop**. The end free is
-   `(F0 + P − N) mod expert_bytes` — less than one expert (≈5.35 MiB at Q4G32), i.e. the gap
-   is up to R − one expert (≈507 MiB of the default 512). The request errors ("the growth
-   failed; the pool is back at %zu slots, serving continues at tier %d") and serving continues
-   at the old tier with the smaller pool. Reachable when N > F0 + P — an ask past free plus
-   the whole pool, e.g. several slots growing at once to a big rung (8 slots × 512K bf16
-   ≈ 24 GiB) or a card crowded by other programs. Rare, but real.
+4. **Still-short road** (the retry after the release also fails): `unwind_new_buffers()`
+   (`c3_gpu_engine.cu:2975`) gives the new buffers' bytes back FIRST, then `rebuild_pool`
+   (:2986) starts at the OLD pool size, in memory that was freed a moment before — it lands on
+   its first try and the end free is F0 again, **the reserve whole**. The loop only shrinks
+   when another program took memory in between, and then that program is using exactly the
+   memory the reserve was meant for. So no road ends below the reserve on the engine's own
+   account. (Correction from the design review — the first draft read `rebuild_pool` without
+   the unwind and claimed a gap up to R - one expert.) The same-out roads at the copy/sync
+   failures (:3062-3080) unwind and rebuild the same way.
 
-**Smallest fix proposed (not implemented in this ticket, per the owner's rule):** give the
-growth the reserve — a `vram_reserve_bytes` field on `gpu::C3GpuConfig`, set from the resolved
-reserve in `init_engine` — and floor the `rebuild_pool` shrink loop at `R / expert_bytes_`
-slots: never re-pool below the reserve; if even that floor cannot be allocated, rebuild to 0
-and say so in the note. Road 4 then ends with free ≥ R whenever a whole-expert reserve floor
-fits. The same class of fix exists upstream: `92c0ac50f` ("nemochonk: preserve VRAM reserve on
-elastic KV growth", #10711) threads `reserve_bytes` into the growth function and checks
-free-vs-reserve around the dance — their VMM borrow mechanism does not fit Cascade-3's
-malloc-pool shape, the floor idea is what carries.
+**Owner's answer (2026-12-24): no change to `ensure_kv_capacity_` or `rebuild_pool`.** The
+growth-dip sentence for docs/CASCADE3.md: while the conversation's memory grows, the engine
+needs the old and the new room for a moment, so the free memory can dip below the reserve
+until the copy is done.
 
 ## Point 3 — covered above (the too-big check) and at the plan level
 
@@ -143,38 +141,31 @@ with `|| a.vram_reserve_mib >= 0` and the message to name the reserve:
 Nothing under `engine/src/cascade3/metal/` is touched (the sandbox cannot build it; the
 reviewer builds with `-DSTRATA_CASCADE3_METAL=ON`).
 
-## Point 5 — an older engine (the gate)
+## Point 5 — an older engine (the gate; the reviewer's Q1 answer)
 
-The family-canonical way of asking what an installed engine can do is a **version gate
-against a minimum table** — `qwen4_family.py:611` keeps `ENGINE_FEATURE_MIN`, and
-`installed_engine_version()` (:737) reads the newest installed engine component's version via
-`shape_engine.installed(SHAPE)` (a manifest read, no subprocess; `_version_key`,
-`engine_component.py:305`, compares four-part versions fine). `engine_has()` (:747) compares
-and fails safe ("the released engines are the safe answer").
+Ask the **program itself**, not the component manifest: two engines can sit side by side
+(0.1.90.1 and 0.1.93.1 on the test PC), and "the newest installed" is then not the one this
+config starts. No change to `cascade3_family.py`. In `cascade3_kind.py`, one small function in
+the shape of `hy4_kind.probe()`:
 
-Proposed (mirroring that shape, ~18 lines in `terminal/strata_control/cascade3_family.py`):
+- run `<exe> --version` (no card, no model needed) with the config's `lib_dirs` on the library
+  path and `strata_control.childenv.quiet_crash_env`, a 10 s limit, the answer remembered per
+  program file (path, mtime, size) in a module cache like hy4's `_PROBES`;
+- the answer is `strata-cascade3 0.1.93.1`; parse the second word and compare with
+  `strata_control.engine_component._version_key`;
+- take `exe` from the argument, else `cfg["exe"]`;
+- no answer, another name, a time-out: treat as an engine that does not know the option;
+- ask ONLY when the option is in the args — a config without it never spawns the probe;
+- the minimum is `"0.1.93.3"` (the version that adds the flag); a probe answer at or above it
+  keeps the pair, anything else drops it;
+- the drop and the note stay as designed: one line via `print(f"[strata] {VRAM_RESERVE_NOTE}",
+  flush=True)` when `announce`, the way `hy4_kind`'s NO_DRAFTER_NOTE prints.
 
-```python
-ENGINE_FEATURE_MIN = {"vram_reserve_mib": "0.1.93.3"}  # first strata-cascade3 that takes --vram-reserve-mib
-
-def installed_engine_version(components=None) -> str | None: ...   # shape_engine.installed(SHAPE)[-1].version, never raises
-def engine_has(feature: str, components=None) -> bool: ...         # _version_key compare, False when unreadable
-```
-
-and in `terminal/serve/cascade3_kind.py` `engine_args()` (which stops `del`-ing `announce`):
-
-```python
-VRAM_RESERVE_NOTE = ("Cascade-3: the saved GPU-memory-for-other-programs needs strata-cascade3 "
-                     "0.1.93.3 or newer; this start leaves the engine's own 512 MiB free")
-```
-
-— drop the flag and its value (separate token, or one `--flag=value` word; first, middle,
-last, twice) when `engine_has("vram_reserve_mib")` is false, and print the note via
-`print(f"[strata] {VRAM_RESERVE_NOTE}", flush=True)` when `announce`, the way `hy4_kind`'s
-NO_DRAFTER_NOTE prints. The gate is read only when the flag is present, so every other start
-pays nothing. Known gap: with **no installed cascade3 component** (a dev binary served by a
-custom path) no version is readable and the flag is dropped with the note — an Open Question
-(probe `exe --version` as a fallback, or not).
+Tests fake `subprocess.run`: "strata-cascade3 0.1.93.3" keeps the pair; "0.1.93.1" and a
+raised `subprocess.TimeoutExpired` drop it with the note; a config without the option calls
+the probe never. The first version that knows the option is 0.1.93.3 — older released engines
+(0.1.93.1, 0.1.93.2) drop it; a locally built engine at 0.1.93.3 or newer keeps it, so the
+coordinator's live checks pass with no manifest anywhere.
 
 ## Version and docs
 
@@ -202,11 +193,12 @@ custom path) no version is readable and the flag is dropped with the note — an
   stderr): missing value, `-5`, `word` — each pins the NEW message's exact phrase
   ("needs a value" / "a whole number of MiB, 0 or more" / "is not an integer"), so the old
   "unknown argument" text cannot satisfy it.
-- **`cascade3_kind`** (new class in `terminal/serve/test_cascade3_kind.py`, mocking
-  `cascade3_family.installed_engine_version`): engine "0.1.93.3" (or newer) → the flag stays;
-  "0.1.93.1" → the pair goes (first, middle, last, inline `--vram-reserve-mib=2048`, twice)
-  and the note prints once (captured stdout); None → the pair goes too. Red today: the flag is
-  kept in every case.
+- **`cascade3_kind`** (new class in `terminal/serve/test_cascade3_kind.py`, faking
+  `subprocess.run`): engine "0.1.93.3" (or newer) → the flag stays; "0.1.93.1" → the pair goes
+  (first, middle, last, inline `--vram-reserve-mib=2048`, twice) and the note prints once
+  (captured stdout); a probe that times out / returns nothing → the pair goes too; a config
+  without the option → the probe is asked never (subprocess.run must not be called). Red
+  today: the flag is kept in every case.
 - **Engine-side too-big / growth roads**: not unit-testable without a card and weights — the
   CPU ctest cannot reach `compute_resident_slots`; the coordinator verifies on the real 16 GB
   card (one `--vram-reserve-mib 20000` refusal, and one 2048 start's PLAN-vs-pool agreement).

@@ -7,7 +7,7 @@ Work in `/home/retro/work/Strata` on a branch from the newest `main`. Commit sub
 split it. Every new test is run red against the unmodified tree first and the run is recorded
 in the PR draft.
 
-- [ ] Record the red runs: check out `main`, run the three test steps below against the
+- [~] Record the red runs: check out `main`, run the three test steps below against the
       unmodified tree (plan-binary comparisons, die-stderr cases, kind tests), paste the
       outputs into the PR draft's Validation section.
 - [ ] Step 1 — `feat(cascade3): take --vram-reserve-mib`: `Args.vram_reserve_mib` (-1 default),
@@ -21,9 +21,12 @@ in the PR draft.
       add `c3_plan_reserve_test.cpp` + its CMake entry (the 512-identity, 0, 2048,
       card-sized comparisons through `--plan-only`). CPU CMake + CTest green; commit; push.
 - [ ] Step 3 — `fix(serve): an older strata-cascade3 starts without the saved reserve`:
-      `cascade3_family.ENGINE_FEATURE_MIN` + `installed_engine_version` + `engine_has`, the
-      drop-and-note in `cascade3_kind.engine_args()`, and the kind test class (newer / 0.1.93.1
-      / None; pair positions; inline form; note printed once).
+      in `cascade3_kind.py` an `exe_version()` probe in the `hy4_kind.probe()` shape
+      (`<exe> --version`, lib_dirs + quiet_crash_env, 10 s, cached per file (path, mtime,
+      size), compared with `_version_key`, min "0.1.93.3"), the drop-and-note in
+      `engine_args()` asked only when the option is present, and the kind test class faking
+      `subprocess.run` (newer / 0.1.93.1 / timeout; pair positions; inline form; no probe
+      without the option).
       `.venv/bin/python -m pytest terminal/serve/test_cascade3_kind.py -q` green; commit; push.
 - [ ] Step 4 — `feat(cascade3): the metal road says the reserve does nothing, docs`: the Metal
       one-line condition + message, and the `docs/CASCADE3.md` section (option, default,
