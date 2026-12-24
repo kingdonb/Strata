@@ -1,7 +1,8 @@
 """serve/test_remote.py - the `--engine remote` front-end against an in-process Strata server (mock
 engine): streaming and non-streaming parity on all three APIs, client-disconnect cancellation
 reaching the upstream's engine, the local MCP tool loop, what is not delegated (raw completions, the
-OpenCC filter), and the honest unreachable-upstream behavior.  No GPU, no pack, no network beyond loopback.
+OpenCC filter), and the honest unreachable-upstream behavior.  What a mock engine cannot do (die in the middle of an
+answer) comes from a scripted host.  No GPU, no pack, no network beyond loopback.
 
     python -m pytest serve/test_remote.py -v
 """
@@ -17,6 +18,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -579,6 +581,251 @@ class McpSkipRule(unittest.TestCase):
         finishes = [data["choices"][0]["finish_reason"] for _, data in items if isinstance(data, dict)
                     and data.get("choices") and data["choices"][0]["finish_reason"]]
         self.assertEqual(finishes, ["tool_calls"])
+
+
+class ScriptedHost:
+    """A stand-in engine host.  It answers every generation request with the next round's SSE payloads (the last round
+    repeats) and closes the connection.  There is no length (HTTP/1.0, as the real server), so a round without its end
+    marker is what the front-end gets from a host whose process was killed."""
+
+    def __init__(self):
+        self.rounds, self.asked = [], 0
+        host = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.0"
+
+            def log_message(self, *args):
+                pass
+
+            def answer(self, content_type, data):
+                self.send_response(200)
+                self.send_header("Content-Type", content_type)
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                self.answer("application/json", json.dumps({"status": "ok", "loaded": True, "model": "scripted",
+                                                            "max_context": CTX}).encode())
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                if self.path.endswith("/count_tokens"):
+                    return self.answer("application/json", b'{"input_tokens": 100}')
+                payloads = host.rounds[min(host.asked, len(host.rounds) - 1)]
+                host.asked += 1
+                self.answer("text/event-stream", b"".join(
+                    b"data: " + (p if isinstance(p, str) else json.dumps(p)).encode() + b"\n\n" for p in payloads))
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+
+    def script(self, *rounds):
+        self.rounds, self.asked = rounds, 0
+
+
+CHAT, MESSAGES, RESPONSES = "/v1/chat/completions", "/v1/messages", "/v1/responses"
+ASK = {CHAT: {"messages": [{"role": "user", "content": "hi"}]},
+       MESSAGES: {"max_tokens": 200, "messages": [{"role": "user", "content": "hi"}]},
+       RESPONSES: {"input": "hi"}}
+
+
+def chat_chunk(delta, finish=None):
+    return {"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+
+
+def chat_call(arguments, name="own_tool", index=0):
+    return chat_chunk({"tool_calls": [{"index": index, "id": f"call_{index}", "type": "function",
+                                       "function": {"name": name, "arguments": arguments}}]})
+
+
+def message_events(*blocks, stop_reason=None):
+    """A /v1/messages stream: a str is a text block, a dict's "call" is a tool_use block's argument text.  Every block
+    is closed, as the real server closes one the output ended inside; without a stop_reason the stream is cut there."""
+    out = [{"type": "message_start", "message": {"usage": {"input_tokens": 100}}}]
+    for i, b in enumerate(blocks):
+        text = isinstance(b, str)
+        out += [{"type": "content_block_start", "index": i, "content_block": {"type": "text", "text": ""} if text else
+                 {"type": "tool_use", "id": f"call_{i}", "name": "own_tool", "input": {}}},
+                {"type": "content_block_delta", "index": i, "delta": {"type": "text_delta", "text": b} if text else
+                 {"type": "input_json_delta", "partial_json": b["call"]}},
+                {"type": "content_block_stop", "index": i}]
+    if stop_reason is None:
+        return out
+    return out + [{"type": "message_delta", "delta": {"stop_reason": stop_reason, "stop_sequence": None},
+                   "usage": {"output_tokens": 5}}, {"type": "message_stop"}]
+
+
+class ScriptedBase(unittest.TestCase):
+    """One front-end in front of a ScriptedHost."""
+
+    hub = None
+
+    @classmethod
+    def setUpClass(cls):
+        cls.host = ScriptedHost()
+        cls.front_svc, cls.front_httpd, cls.base = make_server(RemoteEngine(cls.host.base), ByteTokenizer(),
+                                                               hub=cls.hub)
+
+    @classmethod
+    def tearDownClass(cls):
+        for httpd in (cls.front_httpd, cls.host.httpd):
+            httpd.shutdown()
+            httpd.server_close()
+
+
+class CutStream(ScriptedBase):
+    """The host's process dies in the middle of an answer: the connection closes and nothing else says so.  The client
+    gets an error, as it does when a local engine dies, and never half an answer with a normal end (#3961)."""
+
+    def both(self, path, *payloads):
+        """The cut answer asked for whole and as a stream: the first one's error message, the second one's items."""
+        self.host.script(payloads)
+        status, body = post(self.base, path, ASK[path])
+        self.assertEqual(status, 503, body)
+        self.assertIn("without a finish reason", body["error"]["message"])
+        self.assertNotIn("choices", body)
+        return sse_items(post_stream(self.base, path, {**ASK[path], "stream": True}))
+
+    def test_chat(self):
+        items = self.both(CHAT, chat_chunk({"content": "Half an ans"}), '{"choices": [{"index": 0, "del')
+        chunks = [data for _, data in items if isinstance(data, dict)]
+        self.assertEqual(chunks[1]["choices"][0]["delta"]["content"], "Half an ans")      # what came is passed on
+        self.assertIn("without a finish reason", chunks[-1]["error"]["message"])
+        self.assertEqual([c for c in chunks if c.get("choices") and c["choices"][0]["finish_reason"]], [])
+        self.assertEqual(items[-1], (None, "[DONE]"))
+
+    def test_messages(self):
+        names = [name for name, _ in self.both(MESSAGES, *message_events("Half an ans"))]
+        self.assertEqual(names[-1], "error")
+        self.assertNotIn("message_delta", names)
+        self.assertNotIn("message_stop", names)
+
+    def test_responses(self):
+        items = self.both(RESPONSES, {"type": "response.output_text.delta", "delta": "Half an ans"})
+        names = [name for name, _ in items]
+        self.assertEqual(names[-1], "response.failed")
+        self.assertNotIn("response.completed", names)
+        self.assertIn("without a finish reason", items[-1][1]["response"]["error"]["message"])
+
+
+class UnfinishedCall(ScriptedBase):
+    """A call to the client's own tool that the model did not finish.  The host says so in the turn's end (chat,
+    messages) or in the item's status (responses); a call whose arguments do not parse is not whole either."""
+
+    def test_chat(self):
+        def answer(finish, arguments):
+            self.host.script([chat_call(arguments), chat_chunk({}, finish), "[DONE]"])
+            choice = post(self.base, CHAT, ASK[CHAT])[1]["choices"][0]
+            return choice["finish_reason"], [c["function"] for c in choice["message"].get("tool_calls") or []]
+        for whole in ('{"q": 1}', ""):                        # "": a tool without parameters
+            self.assertEqual(answer("tool_calls", whole),
+                             ("tool_calls", [{"name": "own_tool", "arguments": whole}]))
+        self.assertEqual(answer("stop", '{"q": "ha'), ("stop", []))
+        self.assertEqual(answer("length", '{"q": "ha'), ("length", []))
+        self.assertEqual(answer("tool_calls", '{"q": "ha'), ("stop", []))
+
+    def test_messages(self):
+        def answer(stop_reason, arguments):
+            self.host.script(message_events({"call": arguments}, stop_reason=stop_reason))
+            return post(self.base, MESSAGES, ASK[MESSAGES])[1]["stop_reason"]
+        self.assertEqual(answer("tool_use", '{"q": 1}'), "tool_use")
+        self.assertEqual(answer("end_turn", '{"q": "ha'), "end_turn")
+        self.assertEqual(answer("max_tokens", '{"q": "ha'), "max_tokens")
+        self.assertEqual(answer("tool_use", '{"q": "ha'), "end_turn")
+
+    def test_responses(self):
+        def answer(status, arguments):
+            item = {"type": "function_call", "call_id": "call_0", "name": "own_tool"}
+            self.host.script([{"type": "response.output_item.added", "output_index": 0, "item": item},
+                              {"type": "response.function_call_arguments.delta", "output_index": 0, "delta": arguments},
+                              {"type": "response.output_item.done", "output_index": 0,
+                               "item": {**item, "arguments": arguments, "status": status}},
+                              {"type": "response.completed", "response": {}}])
+            return [(i["type"], i["status"]) for i in post(self.base, RESPONSES, ASK[RESPONSES])[1]["output"]]
+        self.assertEqual(answer("completed", '{"q": 1}'), [("function_call", "completed")])
+        self.assertEqual(answer("incomplete", '{"q": "ha'), [("function_call", "incomplete")])
+        self.assertEqual(answer("completed", '{"q": "ha'), [("function_call", "incomplete")])
+
+
+class UnfinishedMcpCall(ScriptedBase):
+    """An MCP call the model did not finish is never run, above all not with no arguments: the tool runs with the
+    user's rights."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.hub = McpHub({"fake": {"command": sys.executable, "args": [str(FAKE_MCP)]}})
+        cls.hub.start()
+        cls.ran = []
+        run = cls.hub.call
+
+        def call(name, arguments, cancel=None):
+            cls.ran.append((name, arguments))
+            return run(name, arguments, cancel)
+        cls.hub.call = call
+        super().setUpClass()
+
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        cls.hub.close()
+
+    def ask(self, base):
+        """One MCP request: the tool events, the finish reasons and the errors the client got."""
+        self.ran.clear()
+        payloads = post_stream(base, CHAT, {**ASK[CHAT], "stream": True, "strata_mcp": True})
+        chunks = [data for _, data in sse_items(payloads) if isinstance(data, dict)]
+        finishes = [c["choices"][0]["finish_reason"] for c in chunks if c.get("choices")]
+        return ([c["strata_mcp"] for c in chunks if c.get("strata_mcp")], [f for f in finishes if f],
+                [c["error"]["message"] for c in chunks if c.get("error")])
+
+    def answer(self, *payloads):
+        self.host.script(payloads, [chat_chunk({"content": "The answer."}, "stop"), "[DONE]"])
+        return self.ask(self.base)
+
+    def test_a_whole_call_runs(self):                         # so the empty lists below are not empty checks
+        events, finishes, _ = self.answer(chat_call('{"text": "hi"}', "fake__echo"), chat_chunk({}, "tool_calls"),
+                                          "[DONE]")
+        self.assertEqual(self.ran, [("fake__echo", {"text": "hi"})])
+        self.assertEqual([e["event"] for e in events], ["start", "call", "result"])
+        self.assertEqual((finishes, self.host.asked), (["stop"], 2))
+
+    def test_a_turn_that_ends_inside_the_call(self):
+        for finish in ("stop", "length"):
+            events, finishes, _ = self.answer(chat_call('{"text": "mu', "fake__echo"), chat_chunk({}, finish), "[DONE]")
+            self.assertEqual(self.ran, [])
+            self.assertEqual([(e["event"], e.get("skipped")) for e in events], [("start", None), ("result", True)])
+            self.assertEqual((finishes, self.host.asked), ([finish], 1))
+
+    def test_arguments_that_do_not_parse(self):
+        broken = chat_call('{"text": "mu', "fake__echo")
+        events, finishes, _ = self.answer(broken, chat_chunk({}, "tool_calls"), "[DONE]")
+        self.assertEqual(self.ran, [])
+        self.assertTrue(events[-1]["skipped"])
+        self.assertEqual((finishes, self.host.asked), (["stop"], 1))
+        # beside a whole call, only the whole one runs
+        events, _, _ = self.answer(broken, chat_call('{"text": "hi"}', "fake__echo", index=1),
+                                   chat_chunk({}, "tool_calls"), "[DONE]")
+        self.assertEqual(self.ran, [("fake__echo", {"text": "hi"})])
+        self.assertEqual([e["id"] for e in events if e.get("skipped")], ["call_0"])
+
+    def test_a_stream_cut_inside_the_call(self):
+        _, finishes, errors = self.answer(chat_call('{"text": "mu', "fake__echo"))
+        self.assertEqual((self.ran, finishes, self.host.asked), ([], [], 1))      # and the dead host is not asked again
+        self.assertEqual(len(errors), 1)
+
+    def test_a_real_host_whose_model_stops_inside_the_call(self):
+        tok, whole = ByteTokenizer(), tool_call_script("fake__echo", text="must not run")
+        _, host, host_base = make_server(RecordingMock(tok, whole[:whole.index(" run")], max_context=CTX), tok)
+        _, front, base = make_server(RemoteEngine(host_base), tok, hub=self.hub)
+        try:
+            _, finishes, errors = self.ask(base)
+        finally:
+            for httpd in (front, host):
+                httpd.shutdown()
+                httpd.server_close()
+        self.assertEqual((self.ran, finishes, errors), ([], ["stop"], []))
 
 
 class CliPlan(unittest.TestCase):
