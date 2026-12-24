@@ -2774,6 +2774,15 @@ cudaError_t C3GpuEngine::preload_expert_vram(int gid, cudaStream_t stream) {
     return cudaStreamSynchronize(stream);
 }
 
+void C3GpuEngine::reset_expert_cache(cudaStream_t stream) {
+    if (!inited_) return;
+    // No copy may still be on its way when the places are given out again.  The results do not
+    // matter: the step has failed already, and a lost card fails every later call as well.
+    if (stream != nullptr) cudaStreamSynchronize(stream);
+    if (h2d_stream_ != nullptr) cudaStreamSynchronize(h2d_stream_);
+    lru_.reset(resident_slots_, total_experts_);
+}
+
 cudaError_t C3GpuEngine::reset_slot(int slot, cudaStream_t stream) {
     using D = C3Mamba2Dims;
     if (!inited_ || stream == nullptr) return cudaErrorInvalidValue;

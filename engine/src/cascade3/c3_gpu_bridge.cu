@@ -31,6 +31,13 @@ int bridge_rc(cudaError_t rc) {
     return static_cast<int>(rc);
 }
 
+// The way out for every call that can give an expert a place in the pool: after an error the
+// table may name an expert whose bytes never arrived, so it starts over (reset_expert_cache).
+int step_rc(C3GpuBridge b, cudaError_t rc, void* stream) {
+    if (rc != cudaSuccess) impl(b).reset_expert_cache(static_cast<cudaStream_t>(stream));
+    return bridge_rc(rc);
+}
+
 // The weight mirrors are pointer-for-pointer identical to the CUDA-side structs (same
 // field order, all-pointer members, same width), so the caller's arrays reinterpret
 // instead of copying - the engine's borrowed pointers keep pointing at the caller's arrays.
@@ -143,8 +150,8 @@ size_t c3_gpu_bridge_kv_bytes_per_token(C3GpuBridge engine) {
 
 int c3_gpu_bridge_preload_expert_vram(C3GpuBridge engine, int gid, void* stream) {
     if (engine == nullptr) return cudaErrorInvalidValue;
-    return bridge_rc(
-        impl(engine).preload_expert_vram(gid, static_cast<cudaStream_t>(stream)));
+    return step_rc(
+        engine, impl(engine).preload_expert_vram(gid, static_cast<cudaStream_t>(stream)), stream);
 }
 
 int c3_gpu_bridge_reset_slot(C3GpuBridge engine, int slot, void* stream) {
@@ -229,22 +236,22 @@ int c3_gpu_bridge_restore_host_snap_slot(C3GpuBridge engine, int slot, const voi
 int c3_gpu_bridge_decode_step(C3GpuBridge engine, int slot, int token, int* out_token,
                               void* stream) {
     if (engine == nullptr) return cudaErrorInvalidValue;
-    return bridge_rc(
-        impl(engine).decode_step(slot, token, out_token, static_cast<cudaStream_t>(stream), true));
+    return step_rc(engine, impl(engine).decode_step(
+        slot, token, out_token, static_cast<cudaStream_t>(stream), true), stream);
 }
 
 int c3_gpu_bridge_decode_step_ex(C3GpuBridge engine, int slot, int token, int* out_token,
                                  void* stream, bool need_logits) {
     if (engine == nullptr) return cudaErrorInvalidValue;
-    return bridge_rc(impl(engine).decode_step(
-        slot, token, out_token, static_cast<cudaStream_t>(stream), need_logits));
+    return step_rc(engine, impl(engine).decode_step(
+        slot, token, out_token, static_cast<cudaStream_t>(stream), need_logits), stream);
 }
 
 int c3_gpu_bridge_prefill_chunk(C3GpuBridge engine, int slot, const int* tokens, int n_tokens,
                                 int* out_last_token, void* stream, bool need_logits) {
     if (engine == nullptr) return cudaErrorInvalidValue;
-    return bridge_rc(impl(engine).prefill_chunk(
-        slot, tokens, n_tokens, out_last_token, need_logits, static_cast<cudaStream_t>(stream)));
+    return step_rc(engine, impl(engine).prefill_chunk(
+        slot, tokens, n_tokens, out_last_token, need_logits, static_cast<cudaStream_t>(stream)), stream);
 }
 
 int c3_gpu_bridge_prefill_chunk_max(C3GpuBridge engine) {
@@ -260,17 +267,17 @@ const char* c3_gpu_bridge_last_note(C3GpuBridge engine) {
 int c3_gpu_bridge_prefill_chunk_rows(C3GpuBridge engine, int slot, const int* tokens,
                                      int n_tokens, float* out_rows, void* stream) {
     if (engine == nullptr) return cudaErrorInvalidValue;
-    return bridge_rc(impl(engine).prefill_chunk_rows(
-        slot, tokens, n_tokens, out_rows, static_cast<cudaStream_t>(stream)));
+    return step_rc(engine, impl(engine).prefill_chunk_rows(
+        slot, tokens, n_tokens, out_rows, static_cast<cudaStream_t>(stream)), stream);
 }
 
 int c3_gpu_bridge_prefill_chunk_sample(C3GpuBridge engine, int slot, const int* tokens,
                                        int n_tokens, int* out_last_token,
                                        const C3SampleParams& params, float u, void* stream) {
     if (engine == nullptr) return cudaErrorInvalidValue;
-    return bridge_rc(impl(engine).prefill_chunk(slot, tokens, n_tokens, out_last_token,
+    return step_rc(engine, impl(engine).prefill_chunk(slot, tokens, n_tokens, out_last_token,
                                                        true, static_cast<cudaStream_t>(stream),
-                                                       &params, u));
+                                                       &params, u), stream);
 }
 
 int c3_gpu_bridge_debug_read_hidden(C3GpuBridge engine, int slot, float* host, void* stream) {
@@ -294,16 +301,16 @@ void c3_gpu_bridge_arm_block_capture(C3GpuBridge engine, C3BlockCapture* cap) {
 int c3_gpu_bridge_decode_step_sample(C3GpuBridge engine, int slot, int token, void* stream) {
     if (engine == nullptr) return cudaErrorInvalidValue;
     int unused = 0;  // the sampled path carries no pick out; the caller samples on the host
-    return bridge_rc(impl(engine).decode_step(
-        slot, token, &unused, static_cast<cudaStream_t>(stream), true, true));
+    return step_rc(engine, impl(engine).decode_step(
+        slot, token, &unused, static_cast<cudaStream_t>(stream), true, true), stream);
 }
 
 int c3_gpu_bridge_decode_step_sample_gpu(C3GpuBridge engine, int slot, int token,
                                          const C3SampleParams& params, float u, int* out_token,
                                          void* stream) {
     if (engine == nullptr || out_token == nullptr) return cudaErrorInvalidValue;
-    return bridge_rc(impl(engine).decode_step_sample_gpu(
-        slot, token, params, u, out_token, static_cast<cudaStream_t>(stream)));
+    return step_rc(engine, impl(engine).decode_step_sample_gpu(
+        slot, token, params, u, out_token, static_cast<cudaStream_t>(stream)), stream);
 }
 
 const float* c3_gpu_bridge_host_logits(C3GpuBridge engine) {

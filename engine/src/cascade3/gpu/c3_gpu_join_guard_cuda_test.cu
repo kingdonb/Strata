@@ -22,7 +22,9 @@
 //           each round returns the planted error, the workers are JOINED the moment the
 //           call returns (test_cpu_miss_idle - red before the guard: the workers were
 //           still running), the stream stays clean, and the healthy call after the last
-//           planted round still succeeds.
+//           planted round still succeeds;
+//   F4, F5, F7: what a failed step may leave behind - see each section.
+#include "c3_gpu_bridge.hpp"
 #include "c3_gpu_engine.hpp"
 #include "c3_host_snap_cache.hpp"  // c3_host_snap_kv_bytes (the F4 case's snapshot size)
 
@@ -304,6 +306,107 @@ int main() {
         check(engine.prefill_chunk(0, &tok, 1, nullptr, false, g_stream) != cudaSuccess,
               "F5: the chunk without weights is refused");
         check(!engine.last_logits_nonfinite(), "F5: the chunk cleared the old flag");
+    }
+
+    // ---- F7: a failed step leaves no expert in the table whose bytes never arrived ----
+    std::printf("c3_gpu_join_guard_cuda_test: the expert table after a failed step\n");
+    {
+        // Every expert gets bytes of its own, so a place that holds another one's is seen.
+        const size_t n = engine.expert_bytes();
+        for (int gid = 0; gid < engine.expert_cache().total_experts(); ++gid)
+            std::memset(engine.pinned_expert_bytes(gid), gid + 1, n);
+        const auto route = [&](int a, int b, int c) {
+            for (int k = 0; k < top_k; ++k) engine.test_routing_ids()[k] = k + 60;
+            engine.test_routing_ids()[0] = a;
+            engine.test_routing_ids()[1] = b;
+            engine.test_routing_ids()[2] = c;
+            return engine.test_run_expert_section(0, 0, g_stream);
+        };
+        // How many places hold other bytes than those of the expert they are marked with.
+        std::vector<uint8_t> back(n);
+        const auto wrong_places = [&]() {
+            int wrong = 0;
+            for (int gid = 0; gid < engine.expert_cache().total_experts(); ++gid) {
+                const int slot = engine.expert_cache().slot_of(gid);
+                if (slot < 0) continue;
+                if (cudaMemcpy(back.data(), engine.test_expert_slot(slot), n,
+                               cudaMemcpyDeviceToHost) != cudaSuccess ||
+                    std::memcmp(back.data(), engine.pinned_expert_bytes(gid), n) != 0)
+                    ++wrong;
+            }
+            return wrong;
+        };
+        const int slots = engine.expert_cache().capacity();
+        engine.reset_expert_cache(g_stream);  // the places filled above hold the old bytes
+        check(engine.expert_cache().resident_count() == 0 &&
+                  engine.expert_cache().capacity() == slots,
+              "F7: the table is empty and as large as before");
+
+        // An expert gets its place at its fourth miss in a row; the first three run on the
+        // processor.
+        for (int call = 0; call < 4; ++call)
+            check(route(20, 21, 22) == cudaSuccess, "F7: the healthy calls succeed");
+        check(engine.expert_cache().resident(20) && engine.expert_cache().resident(21) &&
+                  engine.expert_cache().resident(22) && wrong_places() == 0,
+              "F7: after healthy calls every place holds its own expert's bytes");
+
+        // The hazard: the failed call has given three places away and copied nothing.
+        for (int call = 0; call < 3; ++call)
+            check(route(30, 31, 32) == cudaSuccess, "F7: the healthy calls succeed");
+        engine.test_fail_miss_copy();
+        check(route(30, 31, 32) == cudaErrorInvalidValue, "F7: the planted failure comes back");
+        check(engine.expert_cache().resident(30) && wrong_places() == 3,
+              "F7 red: without the reset three places are marked with bytes they do not hold");
+
+        engine.reset_expert_cache(g_stream);
+        check(engine.expert_cache().resident_count() == 0 && wrong_places() == 0 &&
+                  engine.expert_cache().capacity() == slots,
+              "F7 green: the reset forgets them, and the pool keeps its size");
+        for (int call = 0; call < 4; ++call)
+            check(route(30, 31, 32) == cudaSuccess, "F7: the calls after the reset succeed");
+        check(engine.expert_cache().resident(30) && wrong_places() == 0,
+              "F7 green: the experts come back with their own bytes");
+    }
+    engine.destroy();
+
+    // The bridge calls the reset after every step that fails, whatever the entry.  This engine
+    // has no trunk weights, so each step is refused.
+    {
+        namespace br = strata::cascade3::gpu::bridge;
+        br::C3GpuBridge b = br::c3_gpu_bridge_init(test_config(), 8, g_stream, err);
+        check(b != nullptr, "F7: the bridge's engine starts");
+        const int tok = 1;
+        int out = 0;
+        std::vector<float> rows((size_t)kC3GpuVocab);
+        C3SampleParams params{};
+        const auto resets = [&](const char* what, const auto& step) {
+            check(br::c3_gpu_bridge_preload_expert_vram(b, 5, g_stream) == 0 &&
+                      br::c3_gpu_bridge_resident_experts(b) == 1,
+                  "F7: an expert is loaded");
+            check(step() != 0, what);
+            check(br::c3_gpu_bridge_resident_experts(b) == 0 &&
+                      br::c3_gpu_bridge_pool_slots(b) == 8,
+                  what);
+        };
+        if (b != nullptr) {
+            resets("F7: decode_step", [&] { return br::c3_gpu_bridge_decode_step(b, 0, tok, &out, g_stream); });
+            resets("F7: decode_step_ex", [&] { return br::c3_gpu_bridge_decode_step_ex(b, 0, tok, &out, g_stream, true); });
+            resets("F7: decode_step_sample", [&] { return br::c3_gpu_bridge_decode_step_sample(b, 0, tok, g_stream); });
+            resets("F7: decode_step_sample_gpu", [&] {
+                return br::c3_gpu_bridge_decode_step_sample_gpu(b, 0, tok, params, 0.5f, &out, g_stream); });
+            resets("F7: prefill_chunk", [&] { return br::c3_gpu_bridge_prefill_chunk(b, 0, &tok, 1, &out, g_stream, true); });
+            resets("F7: prefill_chunk_rows", [&] { return br::c3_gpu_bridge_prefill_chunk_rows(b, 0, &tok, 1, rows.data(), g_stream); });
+            resets("F7: prefill_chunk_sample", [&] {
+                return br::c3_gpu_bridge_prefill_chunk_sample(b, 0, &tok, 1, &out, params, 0.5f, g_stream); });
+            resets("F7: a preload that is refused", [&] { return br::c3_gpu_bridge_preload_expert_vram(b, -1, g_stream); });
+            // A call that cannot seat an expert leaves the table alone.
+            check(br::c3_gpu_bridge_preload_expert_vram(b, 5, g_stream) == 0 &&
+                      br::c3_gpu_bridge_reset_slot(b, -1, g_stream) != 0 &&
+                      br::c3_gpu_bridge_resident_experts(b) == 1,
+                  "F7: a refused slot reset keeps the experts");
+            check(cudaPeekAtLastError() == cudaSuccess, "F7: no error is left behind");
+        }
+        br::c3_gpu_bridge_destroy(b);
     }
 
     cudaStreamDestroy(g_stream);

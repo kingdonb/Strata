@@ -847,6 +847,10 @@ public:
     void test_set_logits_nonfinite() {
         if (h_stage_ != nullptr) h_stage_[C3MoeDims::kTopK + 1] = 1;
     }
+    // The device bytes of one place in the expert pool (the table's own test reads them back).
+    const uint8_t* test_expert_slot(int slot) const {
+        return d_expert_pool_ + (size_t)slot * expert_bytes_;
+    }
     // The CPU-miss pool's join probe (the guard test): true when the workers are joined.
     bool test_cpu_miss_idle() const { return cpu_pool_.idle(); }
     // The overlap road's direct entry (the guard test calls it with its own routing
@@ -877,6 +881,14 @@ public:
     // stream is synchronized so the caller knows the bytes are in place).  A miss that
     // finds no slot returns cudaErrorInvalidValue.
     cudaError_t preload_expert_vram(int gid, cudaStream_t stream);
+
+    // Empties the expert table after a step that failed.  A step gives a missing expert its
+    // place in the pool before the copy is enqueued, so an error in between leaves a place that
+    // is marked as this expert's and holds another one's bytes: the next step would take it for
+    // a hit and compute with the wrong weights, without an error.  Waits for both streams first,
+    // because a prefill fills empty places on the caller's stream.  The pool keeps its memory
+    // and its size; the next steps copy again what they need.
+    void reset_expert_cache(cudaStream_t stream);
 
     // Zeroes one slot's Mamba-2 states (conv + SSM) on `stream` and rewinds its KV
     // position.  The KV planes are not zeroed: attention reads only the written prefix.
