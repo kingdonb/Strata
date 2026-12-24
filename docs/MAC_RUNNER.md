@@ -4,7 +4,14 @@ The fork keeps its Mac build alive, because the Mac is where it started. But nob
 macOS runners are the scarcest part of CI: on 2026-12-08 the release build's Mac job was cancelled for lack of capacity
 twice in one morning. So the fork uses a Mac runner for one thing only, the macOS Control package of a release, and
 never for routine checks. This page says what runs where, and how to stand up and tear down the owner's own Mac as a
-runner when GitHub's are busy.
+runner.
+
+**Our practice since 2026-12-24: releases of both trains build their Mac package on our own Mac**, as the
+`strata-runner` user, from the start and not only when GitHub is busy. A project that ships for the Mac usually has one
+at hand, and that one needs no queue. `v0.2.41-wolf.1` showed it: its Mac job sat in GitHub's queue until the release
+was moved to our Mac, and then it was published within minutes. The same goes for a private fork, where GitHub bills
+Mac minutes at a higher rate than Linux ones. The workflows are unchanged: `macos-15` is still their default, so the
+switch below is a step of each release.
 
 ## What runs on a Mac
 
@@ -36,7 +43,7 @@ published until every package is built, so run it again.
 
 ## The owner's Mac as a runner
 
-For a release when GitHub's Mac runners are busy. It runs one job and then removes itself (an *ephemeral* runner), so
+How we build the Mac package of a release. It runs one job and then removes itself (an *ephemeral* runner), so
 nothing stays registered between releases.
 
 **What the first tries found (2026-12-08):**
@@ -114,6 +121,18 @@ Stand up `strata-runner` (steps 1–2 above), push the `vX-wolf.N` tag, and once
 ```bash
 env -u GITHUB_TOKEN gh variable delete WOLF_MAC_RUNNER --repo kingdonb/Strata
 ```
+
+**If the tag was pushed before the variable was set**, the Mac job waits for GitHub's `macos-15`, and setting the variable
+does not move a job that is already queued. Do not push another tag. As long as nothing is published, cancel the run, set
+the variable, and run the same run again; the jobs that had passed are kept (done for `v0.2.41-wolf.1`):
+
+```bash
+env -u GITHUB_TOKEN gh run cancel RUN_ID --repo kingdonb/Strata
+env -u GITHUB_TOKEN gh variable set WOLF_MAC_RUNNER --repo kingdonb/Strata --body self
+env -u GITHUB_TOKEN gh run rerun RUN_ID --failed --repo kingdonb/Strata
+```
+
+Then stand up `strata-runner`.
 
 ### Tear it down
 

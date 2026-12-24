@@ -230,7 +230,8 @@ Known gaps, left on purpose or not closed yet:
   frankly so users have accurate expectations.
 - **Always live-verify `-mbp.rtx.N` on `chudmax` first** before cutting a Wolf tag from the same commit.
 
-Merge to `main` first. Then push a tag. That is the whole release:
+Merge to `main` first, and get our Mac ready to build ([MAC_RUNNER.md](MAC_RUNNER.md)). Then push a tag. That is the
+whole release:
 
 ```sh
 git tag v0.2.35-wolf.1 <commit on main>
@@ -252,8 +253,9 @@ The workflow "Fork Wolf release" (`.github/workflows/fork-wolf-release.yml`) the
 3. **Control & Cascade-3 engine**, in parallel:
    - Control (Linux x86_64 and macOS arm64): bakes the checkout for the train, runs the policy's self-test, builds and
      smoke-tests the Terminal, packs it as a Control package, and runs the self-test again inside the packed archive.
-     When GitHub's `macos-15` runners are out of capacity, set repo variable `WOLF_MAC_RUNNER=self` and stand up the
-     ephemeral self-hosted Mac runner ([MAC_RUNNER.md](MAC_RUNNER.md)).
+     We build the Mac package on our own Mac: before pushing the tag, set repo variable `WOLF_MAC_RUNNER=self` and
+     stand up the ephemeral self-hosted Mac runner ([MAC_RUNNER.md](MAC_RUNNER.md)). Without that the job asks for
+     GitHub's `macos-15`.
    - `Engine / cascade3 (linux-x86_64 CUDA 13)`: builds `strata-cascade3` inside `nvidia/cuda:13.0.2-devel-ubuntu24.04`
      via `tools/fork/cascade3_release.sh` (multi-arch `sm_75;80;86;89;120`), verifies with `package_engine.py --verify`
      and `binary_deps.py`, and uploads the engine artifact.
