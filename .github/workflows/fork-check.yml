@@ -93,6 +93,7 @@ jobs:
         run: |
           python -m pytest -q -p no:cacheprovider \
             terminal/tests/terminal/test_cascade3_control.py \
+            terminal/tests/terminal/test_discovery.py \
             terminal/tests/terminal/test_fork_private_run_configs.py \
             terminal/tests/terminal/test_fork_train_policy.py \
             terminal/tests/terminal/test_fork_wolf_e2e.py \
