@@ -159,6 +159,13 @@ class TestBlocks(unittest.TestCase):
         self.assertIn("first differing point 6 (block 5)", r.stdout)
         self.assertIn("first point past 0.001: 6 (block 5)", r.stdout)
 
+    def test_the_same_infinity_is_not_a_difference(self):
+        self.payload = patch_payload(self.payload, "<f4", 6 * 4 * 8, np.inf)
+        a, b = self.write_pair(self.payload)
+        r = run_tool("blocks", str(a), str(b))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("identical: yes (every value equal, all points)", r.stdout)
+
 
 @need_numpy
 class TestRoutes(unittest.TestCase):
