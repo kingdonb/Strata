@@ -101,17 +101,17 @@ def run_config(exe: Path, gguf: Path, tokenizer: Path, model: str, ctx: int, por
 
 
 def earlier(name: str) -> Path | None:
-    """The newest file of this name an earlier setup or server left: in terminal/ (S.home()), where everything reads it; in engine/, where this
+    """The newest whole file of this name an earlier setup or server left: in terminal/ (S.home()), where everything reads it; in engine/, where this
     setup wrote it before 2026-12-23 (terminal/engine/ once setup.py moved it there); or at the clone's root, from before the 0.2.16 layout.
-    A file outside terminal/ stays as it is; an older one in terminal/ that it replaces is set aside."""
+    A file outside terminal/ stays as it is; one in terminal/ that it replaces is set aside."""
     here = S.home() / name
-    found = max((p for p in (here, ROOT / name, S.home() / "engine" / name, ROOT.parent / name) if p.is_file()),
+    found = max((p for p in (here, ROOT / name, S.home() / "engine" / name, ROOT.parent / name) if p.is_file() and S.readable_config(p)),
                 key=lambda p: p.stat().st_mtime, default=None)
     if found not in (None, here):
         S.say(f"  taking over {found} (that file stays where it is)")
         if here.is_file():
             os.replace(here, here.with_name(name + ".earlier"))
-            S.say(f"  the older {here} is {here.name}.earlier now")
+            S.say(f"  {here} is {here.name}.earlier now")
     return found
 
 

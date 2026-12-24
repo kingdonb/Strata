@@ -293,6 +293,17 @@ class SetupAgain(unittest.TestCase):
         self.assertEqual(cfg["api_key"], "edited")
         self.assertNotIn("taking over", said)
 
+    def test_a_cut_off_file_does_not_win_over_a_good_one(self):
+        """A write that did not finish is the newest file: the key and the MCP servers of the good one were lost."""
+        self.write("terminal", {"args": [], **self.ADDED}, 200)
+        cut = self.write("engine", {}, 100)
+        cut.write_text('{"args": [', encoding="utf-8")
+        cfg, said = self.save(32768)
+        self.assertEqual({k: cfg.get(k) for k in self.ADDED}, self.ADDED)
+        self.assertIn(f"skipped the earlier config {cut}", said)
+        self.assertNotIn("taking over", said)
+        self.assertEqual(cut.read_text(encoding="utf-8"), '{"args": [')
+
     def test_the_chat_settings_beside_the_config_come_along(self):
         """The server keeps them next to the config it was started with (serve/server.py shared_path)."""
         chat = self.NAME.replace(".json", ".shared-settings.json")
