@@ -4,6 +4,9 @@ First measurement of NemoChonk on a 16 GB card in this fork. One run of `strata 
 suite, by the fork's owner on `chudmax`. The result is **nonconforming** (reasons below), so read it as
 a first data point, not a standard result.
 
+A [second record](2026-12-24-nemochonk-compact-rtx5060ti-0193.md) has engine 0.1.93 and prompts of up to
+112,970 tokens.
+
 ## Machine and launch
 
 - NVIDIA GeForce RTX 5060 Ti 16 GB (PCIe Gen3 x8), Intel Core i5-10400, 76 GB RAM, Ubuntu 26.04.1,
