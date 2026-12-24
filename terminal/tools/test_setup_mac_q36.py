@@ -10,6 +10,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import sys
 import tempfile
 import types
@@ -190,6 +191,17 @@ class SetupAgain(unittest.TestCase):
                 new, _ = self.save(32768)
                 self.assertEqual((new["args"][new["args"].index("--native") + 1], new["args"].count("--native")), (str(Path("/m/q.gguf")), 1))
                 self.assertNotIn("--native", new.get("user_args", []))
+
+    @unittest.skipIf(os.name == "nt", "the mode bits do not decide who reads a file on Windows")
+    def test_a_private_file_at_the_clones_root_stays_private(self):
+        """No key that holds_secret knows is in it: the mode is all that says the file is private."""
+        self.addCleanup(os.umask, os.umask(0o022))
+        old = self.root / self.NAME
+        old.write_text(json.dumps({"args": [], "mcp_servers": {"x": {"command": "x", "args": ["t"]}}}), encoding="utf-8")
+        old.chmod(0o600)
+        cfg, _ = self.save(32768)
+        self.assertEqual(cfg["mcp_servers"], {"x": {"command": "x", "args": ["t"]}})
+        self.assertEqual({p.name: oct(p.stat().st_mode & 0o777) for p in (self.root / "engine").iterdir()}, {self.NAME: "0o600", self.NAME + ".bak": "0o600"})
 
 
 def syntax_tree(path):

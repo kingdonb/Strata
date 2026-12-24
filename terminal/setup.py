@@ -8697,7 +8697,12 @@ def write_fork_config(a, cfg_path: Path, cfg: dict, source: Path | None = None) 
     cfg.update({k: old[k] for k in kept})
     if kept:
         ok(f"kept from your earlier {old_path.name}: " + ", ".join(kept))
-    write_setup_config(cfg_path, cfg, source)
+    if old and not cfg_path.is_file():                 # taken over from another file: a copy of that one goes first, so the new one has its mode and is never more readable
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cfg_path.with_name(cfg_path.name + ".tmp")
+        private_config.copy_keeping_mode(old_path, tmp)
+        atomic.replace(tmp, cfg_path)                  # whole or not at all, as write_config
+    write_setup_config(cfg_path, cfg)
     for flag in sorted(fork_choice_flags(cfg)):
         was, now = (flag_value(c["args"], flag) if isinstance(c.get("args"), list) else None for c in (old, cfg))
         if was is not None and now is not None and was != now:

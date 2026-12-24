@@ -404,6 +404,22 @@ class TestCascade3SetupAgain(unittest.TestCase):
         self.assertEqual({k: cfg.get(k) for k in self.ADDED}, self.ADDED)
         self.assertFalse(self.bak.exists())
 
+    @unittest.skipIf(os.name == "nt", "the mode bits do not decide who reads a file on Windows")
+    def test_a_private_file_of_the_earlier_install_stays_private(self):
+        """No key that holds_secret knows is in it: the mode is all that says the file is private."""
+        self.addCleanup(os.umask, os.umask(0o022))
+        cfg, _ = self.run_setup(131072)
+        earlier = self.data / self.path.name
+        earlier.write_text(json.dumps({**cfg, "mcp_servers": {"x": {"command": "x", "args": ["t"]}}}), encoding="utf-8")
+        earlier.chmod(0o600)
+        for context in (131072, 262144):                                         # the same choices, and others (then there is a copy too)
+            with self.subTest(context=context):
+                self.path.unlink()
+                cfg, _ = self.run_setup(context, adopted=earlier)
+                self.assertEqual(cfg["mcp_servers"], {"x": {"command": "x", "args": ["t"]}})
+                self.assertEqual({p.name: oct(p.stat().st_mode & 0o777) for p in self.install.iterdir()},
+                                 {p.name: "0o600" for p in ([self.path] if context == 131072 else [self.path, self.bak])})
+
     def test_no_other_family_gets_this_rule(self):
         self.assertEqual(self.st.fork_choice_flags({"arch": "ling32"}), frozenset())
         self.assertEqual(self.st.fork_choice_flags({"arch": "qwen35moe"}), frozenset())           # Qwen3.6 on a PC is upstream's
