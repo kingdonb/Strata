@@ -375,7 +375,7 @@ def _train_sizes(tree: Path, policy: dict, train: dict) -> None:
         gone = sorted(offered - catalog)
         if gone:
             raise SystemExit(f"the {train['train']} train offers {gone[0]} of {fid}, which upstream's module no longer has: take it out of \"sizes\" in "
-                             f"tools/fork/trains/{train['train']}.policy.json (a size no build of the family is, is the person's own file)")
+                             f"tools/fork/trains/{train['train']}.policy.json (or find its new name)")
         unruled = sorted(catalog - offered - left)
         if unruled:
             raise SystemExit(f"the {train['train']} train has no ruling on the size {unruled[0]} of {fid}: read what it is, then add it to \"sizes\" or "
