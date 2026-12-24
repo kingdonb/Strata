@@ -265,6 +265,7 @@ struct Args {
     bool cpu_fallback = false;  // a failed cuda start serves on the CPU references instead of exiting
     std::string kv_dtype;       // "", "bf16", "q8" or "fp8" ("" = bf16: the exact reference path)
     std::string elastic_kv;     // "", "on", "off" or "auto" ("" = auto: on from --ctx 65536)
+    int prefill_chunk = c3plan::kC3PrefillChunkDefault;  // the cuda serve's prefill chunk (512 or 1024)
     long long prefill_parity = 0;       // > 0: the --prefill-parity mode's prompt token count
     long long graphs_parity = 0;        // > 0: the --graphs-parity mode's prompt token count
     std::string parity_tokens_file;     // the parity prompt's ids (default: a deterministic LCG)
@@ -320,6 +321,14 @@ void usage() {
         "                       16K/32K/64K/.../the ceiling - as the chat needs it, the saved VRAM\n"
         "                       hosting experts), off (allocate the whole ceiling up front), auto\n"
         "                       (default: on from --ctx 65536)\n"
+        "  --prefill-chunk N    the cuda serve's prefill chunk, in prompt tokens: 512 (the\n"
+        "                       default) or 1024.  1024 batches the prefill into fewer, larger\n"
+        "                       chunks (measured prefill gains on the sandbox RTX 4000 are in\n"
+        "                       docs/CASCADE3.md) and costs expert-pool slots for the\n"
+        "                       bigger row scratch; when the plan says the pool would shrink\n"
+        "                       past its floor the serve falls back to 512 and says so in one\n"
+        "                       line (STRATA_C3_PREFILL_CHUNK sets the same thing; the flag\n"
+        "                       wins)\n"
         "  --plan-only          print the '[c3] PLAN ...' line for --ctx/--slots and exit 0\n"
         "  --backend cpu|cuda   the startup backend (default cuda when compiled with the GPU\n"
         "                       side, cpu otherwise).  cpu: the verified FP32 references with\n"
@@ -392,6 +401,17 @@ int parse_int(const char* text, const std::string& what) {
 
 Args parse_args(int argc, char** argv) {
     Args a;
+    // The env form of --prefill-chunk, read first so the flag (parsed below) wins.
+    if (const char* env = std::getenv("STRATA_C3_PREFILL_CHUNK");
+        env != nullptr && *env != '\0') {
+        errno = 0;
+        char* end = nullptr;
+        const long long v = std::strtoll(env, &end, 10);
+        if (end == nullptr || *end != '\0' || errno == ERANGE ||
+            (v != c3plan::kC3PrefillChunkDefault && v != c3plan::kC3PrefillChunkMax))
+            die("STRATA_C3_PREFILL_CHUNK takes 512 or 1024, not '" + std::string(env) + "'");
+        a.prefill_chunk = static_cast<int>(v);
+    }
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         std::string name = arg, inline_value;
@@ -435,6 +455,11 @@ Args parse_args(int argc, char** argv) {
             a.elastic_kv = value(name);
             if (a.elastic_kv != "on" && a.elastic_kv != "off" && a.elastic_kv != "auto")
                 die("--elastic-kv is on, off or auto, not '" + a.elastic_kv + "'");
+        } else if (name == "--prefill-chunk") {
+            a.prefill_chunk = int_value(name);
+            if (a.prefill_chunk != c3plan::kC3PrefillChunkDefault &&
+                a.prefill_chunk != c3plan::kC3PrefillChunkMax)
+                die("--prefill-chunk takes 512 or 1024, not " + std::to_string(a.prefill_chunk));
         } else if (name == "--plan-only") {
             a.plan_only = true;
         } else if (name == "--serve") {
@@ -570,6 +595,7 @@ std::string plan_line(const Args& a) {
     in.kv_bytes_per_token = c3_kv_bytes_per_token(kv_dtype);
     if (resolve_elastic_kv(a, in.max_ctx))
         in.kv_initial_tier_tokens = c3plan::kv_initial_tier(true, in.max_ctx);
+    in.scratch_bytes = c3plan::c3_serve_scratch_bytes(a.prefill_chunk);
     const c3plan::C3MemoryPlan p = c3plan::plan_c3_memory(in);
     return c3plan::format_plan_line(in, p);
 }
@@ -2413,15 +2439,13 @@ int run_session_with_stop_reader(c3serve::C3ServeSession& session) {
 
 constexpr int kGpuFallBack = -1;  // run_serve_gpu's "serve on the CPU references" return
 constexpr uint64_t kGpuVramReserveBytes = static_cast<uint64_t>(512) << 20;  // the plan's reserve
-// The step scratch, the chunked prefill's scratch (the engine allocates its 256-token
-// chunk scratch up front, 86.7 MiB at this arch's widths) and the cuBLAS workspace.
-constexpr uint64_t kGpuScratchBytes =
-    static_cast<uint64_t>(240) << 20;
+// The pool sizing's scratch estimate (c3plan::c3_serve_scratch_bytes of the served chunk):
+// the chunked prefill's row scratch (165.4 MiB at the 512 default, 330.9 at 1024 - the
+// engine allocates chunk x kC3PrefillChunkScratchPerToken at init) plus the decode step
+// scratch, the cuBLAS workspace and the margin.  The 512 sum is the historical
+// kGpuScratchBytes (240 MiB); 1024 adds exactly the extra half-chunk (the static_asserts
+// in gpu/c3_gpu_engine.hpp pin both sums).
 constexpr size_t kGpuStageBytes = static_cast<size_t>(16) << 20;  // the pinned H2D stage
-
-// The serve loop's prefill chunk size, in prompt tokens (the engine clamps every ask to
-// its own cap; 512 amortizes off-card expert PCIe transfers 4x over 128 on a 16 GB card).
-constexpr int kC3ServePrefillChunk = 512;
 
 // The serve prefill's interior-checkpoint grid, in prompt tokens (the CUDA serve's shape of the
 // Metal serve's kC3MetalCheckpointGrid, which this file may not include).  A chunk is clipped so
@@ -2675,8 +2699,9 @@ static bool c3_parity_dump_write(const std::string& dir, const char* name, const
 class GpuEngine {
 public:
     GpuEngine(const C3Config& cfg, int n_slots, long long ctx_asked, C3KvDtype kv_dtype,
-              bool elastic_kv)
+              bool elastic_kv, int prefill_chunk = c3plan::kC3PrefillChunkDefault)
         : cfg_(cfg), n_slots_(n_slots), kv_dtype_(kv_dtype), elastic_kv_(elastic_kv),
+          prefill_chunk_ask_(prefill_chunk), prefill_chunk_serve_(prefill_chunk),
           live_tokens_(static_cast<size_t>(n_slots > 0 ? n_slots : 1)),
           snap_budget_bytes_(parse_snap_budget_()),
           slot_rings_(static_cast<size_t>(n_slots > 0 ? n_slots : 1)) {
@@ -2907,9 +2932,7 @@ public:
             const size_t rem = n_prompt > start ? (n_prompt - start) : 0;  // the chunked road always covers the prompt
             bool sampled_in_tail = false;
             if (rem > 1 && prefill_chunk_cap_ > 1) {
-                const int chunk = kC3ServePrefillChunk < prefill_chunk_cap_
-                                      ? kC3ServePrefillChunk
-                                      : prefill_chunk_cap_;
+                const int chunk = prefill_chunk_serve_;  // the served ask, capped by the engine (init_engine)
                 // The one interior checkpoint this prefill saves: the LAST grid point below the
                 // prompt's end (kC3CheckpointGrid).  save_interior_checkpoint_ is best-effort and
                 // silent on the paths that skip it; see there.
@@ -3092,8 +3115,7 @@ public:
             }
         }
 
-        const int chunk = kC3ServePrefillChunk < prefill_chunk_cap_ ? kC3ServePrefillChunk
-                                                                    : prefill_chunk_cap_;
+        const int chunk = prefill_chunk_serve_;  // the served ask, capped by the engine (init_engine)
         const int n_chunks = static_cast<int>((prompt.size() + static_cast<size_t>(chunk) - 1) /
                                               static_cast<size_t>(chunk));
 
@@ -3344,8 +3366,7 @@ public:
             }
 
         const size_t vocab = static_cast<size_t>(cfg_.vocab_size);
-        const int chunk = kC3ServePrefillChunk < prefill_chunk_cap_ ? kC3ServePrefillChunk
-                                                                    : prefill_chunk_cap_;
+        const int chunk = prefill_chunk_serve_;  // the served ask, capped by the engine (init_engine)
         const size_t n_chunks = (tokens.size() + static_cast<size_t>(chunk) - 1) /
                                 static_cast<size_t>(chunk);
 
@@ -4188,16 +4209,38 @@ private:
                     static_cast<uint64_t>(n_slots_);
         state_bytes_ = c3plan::MAMBA2_STATE_BYTES_PER_SLOT * static_cast<uint64_t>(n_slots_);
         // cudaMemGetInfo() is called AFTER trunk_ is already allocated on device, so do not subtract trunk_.bytes twice.
-        const uint64_t fixed = kv_bytes_ + state_bytes_ +
-                               kGpuScratchBytes + kGpuVramReserveBytes;
-        uint64_t room = 0;
-        if (static_cast<uint64_t>(free_b) > fixed) room = static_cast<uint64_t>(free_b) - fixed;
+        // The pool arithmetic as a lambda: the ask's scratch and the default's scratch run
+        // the same shape, so the fallback compares like with like.
         const uint64_t int_max = static_cast<uint64_t>(std::numeric_limits<int>::max());
-        uint64_t slots = room / expert_bytes_;
-        if (slots > int_max) slots = int_max;
-        int count = static_cast<int>(slots);
         const int total = cfg_.num_moe * cfg_.n_experts;
-        if (count > total) count = total;
+        const auto slots_for = [&](uint64_t scratch) -> int {
+            const uint64_t fixed = kv_bytes_ + state_bytes_ + scratch + kGpuVramReserveBytes;
+            uint64_t room = 0;
+            if (static_cast<uint64_t>(free_b) > fixed) room = static_cast<uint64_t>(free_b) - fixed;
+            uint64_t slots = room / expert_bytes_;
+            if (slots > int_max) slots = int_max;
+            int count = static_cast<int>(slots);
+            if (count > total) count = total;
+            return count;
+        };
+        int count = slots_for(c3plan::c3_serve_scratch_bytes(prefill_chunk_ask_));
+        // The --prefill-chunk fallback: 1024 keeps serving only when its pool holds at
+        // least the floor share of the 512 plan's pool (why 90: docs/CASCADE3.md).  Never
+        // a startup failure - on a miss the serve falls back and says so in one line.
+        if (prefill_chunk_ask_ != c3plan::kC3PrefillChunkDefault) {
+            const int pool_def =
+                slots_for(c3plan::c3_serve_scratch_bytes(c3plan::kC3PrefillChunkDefault));
+            if (c3plan::pick_prefill_chunk(pool_def, count) != prefill_chunk_ask_) {
+                char buf[256];
+                std::snprintf(buf, sizeof buf,
+                              "gpu: --prefill-chunk %d would leave the expert pool at %d slots "
+                              "(512's plan holds %d); serving with 512 (%d slots)",
+                              prefill_chunk_ask_, count, pool_def, pool_def);
+                log_line(buf);
+                prefill_chunk_serve_ = c3plan::kC3PrefillChunkDefault;
+                count = pool_def;  // serve on the 512 plan's pool: the bigger scratch's VRAM goes back
+            }
+        }
         if (vram_experts_mb >= 0.0) {
             const uint64_t budget = static_cast<uint64_t>(vram_experts_mb * 1024.0 * 1024.0);
             const int by_budget = static_cast<int>(std::min<uint64_t>(budget / expert_bytes_, int_max));
@@ -4210,8 +4253,8 @@ private:
         // it is below --ctx: the field's failure mode, visible before the first long prompt.
         if (elastic_kv_) {
             const long long holdable = c3plan::largest_holdable_tokens(
-                free_b, state_bytes_, kGpuScratchBytes, kGpuVramReserveBytes,
-                c3_kv_bytes_per_token(kv_dtype_), n_slots_, kv_cap_);
+                free_b, state_bytes_, c3plan::c3_serve_scratch_bytes(prefill_chunk_serve_),
+                kGpuVramReserveBytes, c3_kv_bytes_per_token(kv_dtype_), n_slots_, kv_cap_);
             if (holdable < static_cast<long long>(kv_cap_)) {
                 char buf[192];
                 std::snprintf(buf, sizeof buf,
@@ -4231,6 +4274,7 @@ private:
         gcfg.expert_dtype = expert_dtype_;
         gcfg.kv_dtype = kv_dtype_;
         gcfg.elastic_kv = elastic_kv_;
+        gcfg.prefill_chunk_tokens = prefill_chunk_serve_;  // the served chunk (the fallback's survivor)
         gcfg.block_kinds.reserve(static_cast<size_t>(cfg_.num_blocks()));
         for (const BlockSpec& b : cfg_.blocks) gcfg.block_kinds.push_back(b.kind);
         std::string gerr;
@@ -4241,6 +4285,8 @@ private:
         }
         gpu::bridge::c3_gpu_bridge_attach_weights(eng_, trunk_.trunk);
         prefill_chunk_cap_ = gpu::bridge::c3_gpu_bridge_prefill_chunk_max(eng_);
+        if (prefill_chunk_serve_ > prefill_chunk_cap_)
+            prefill_chunk_serve_ = prefill_chunk_cap_;
         return true;
     }
 
@@ -4711,6 +4757,8 @@ private:
     C3KvDtype kv_dtype_ = C3KvDtype::BF16;
     bool elastic_kv_ = false;
     int prefill_chunk_cap_ = 0;    // the engine's chunk cap, queried once init_engine returns
+    int prefill_chunk_ask_ = c3plan::kC3PrefillChunkDefault;    // the parsed --prefill-chunk
+    int prefill_chunk_serve_ = c3plan::kC3PrefillChunkDefault;  // the served chunk (after the fallback and the cap)
 
     WeightSource src_;
     PackSource pack_;                         // the --pack weight source (the quant serve)
@@ -4816,7 +4864,8 @@ int run_serve_gpu(const Args& a, const C3Config& cfg) {
         log_line(buf);
     }
 
-    GpuEngine engine(cfg, a.slots, a.ctx, resolve_kv_dtype(a), resolve_elastic_kv(a, a.ctx));
+    GpuEngine engine(cfg, a.slots, a.ctx, resolve_kv_dtype(a), resolve_elastic_kv(a, a.ctx),
+                     a.prefill_chunk);
     if (engine.ctx_clamped())
         log_line("gpu: --ctx " + std::to_string(a.ctx) + " is past the " +
                  std::to_string(c3plan::KV_CTX_CEILING) + "-token acceptance ceiling: the card-side "
@@ -5003,7 +5052,7 @@ int run_parity_gpu(const Args& a, const C3Config& cfg) {
 
     // The parity tool pins the exact bf16 path (its whole job is comparing against the CPU
     // references; parse_args already dies on --kv-dtype q8/fp8 here).
-    GpuEngine engine(cfg, a.slots, a.ctx, resolve_kv_dtype(a), false);
+    GpuEngine engine(cfg, a.slots, a.ctx, resolve_kv_dtype(a), false, a.prefill_chunk);
     std::string err;
     const bool loaded = a.pack_path.empty()
                             ? engine.load(a.model_dir, a.vram_experts_mb, err)
@@ -5056,7 +5105,7 @@ int run_path_parity_gpu(const Args& a, const C3Config& cfg) {
     }
 
     // The parity tool pins the exact bf16 path (parse_args already dies on --kv-dtype q8/fp8).
-    GpuEngine engine(cfg, a.slots, a.ctx, resolve_kv_dtype(a), false);
+    GpuEngine engine(cfg, a.slots, a.ctx, resolve_kv_dtype(a), false, a.prefill_chunk);
     std::string err;
     const bool loaded = a.pack_path.empty()
                             ? engine.load(a.model_dir, a.vram_experts_mb, err)
@@ -5106,7 +5155,7 @@ int run_graphs_parity_gpu(const Args& a, const C3Config& cfg) {
                         std::vector<float>& conv, std::vector<float>& ssm,
                         std::vector<float>& logits, uint64_t& graph_launches) {
         c3_set_graphs_env(graphs_on ? "1" : "0");
-        GpuEngine engine(cfg, a.slots, a.ctx, resolve_kv_dtype(a), false);
+        GpuEngine engine(cfg, a.slots, a.ctx, resolve_kv_dtype(a), false, a.prefill_chunk);
         std::string err;
         const bool loaded = a.pack_path.empty()
                                 ? engine.load(a.model_dir, a.vram_experts_mb, err)

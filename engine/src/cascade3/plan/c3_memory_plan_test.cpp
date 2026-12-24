@@ -249,6 +249,62 @@ static bool test_tiers() {
     return true;
 }
 
+static bool test_chunk_scratch() {
+    std::printf("c3_memory_plan_test: the prefill-chunk scratch model and the fallback\n");
+    // The scratch model's pins (mirrors of the gpu header's static_asserts, on the CPU):
+    // the default chunk's estimate stays the historical 240 MiB kGpuScratchBytes, and the
+    // 1024 ask adds exactly the extra half-chunk's per-token scratch - the plan the pool
+    // sizing assumes and the scratch the engine allocates cannot drift apart quietly.
+    check(c3_serve_scratch_bytes(512) == (uint64_t)240 << 20,
+          "scratch(512): the historical 240 MiB kGpuScratchBytes, byte for byte");
+    check(c3_serve_scratch_bytes(1024) - c3_serve_scratch_bytes(512) ==
+              (uint64_t)512 * kC3PrefillChunkScratchPerToken,
+          "scratch(1024) - scratch(512): exactly the extra half-chunk's scratch");
+    check(c3_serve_scratch_bytes(0) == c3_serve_scratch_bytes(512),
+          "an unset ask (0) falls back to the default chunk's estimate");
+
+    // The plan accounting: the printed resident count drops by the scratch the chosen
+    // chunk costs (within the floor-division remainder), and scratch 0 keeps the
+    // historical print.
+    C3PlanInput in;
+    in.max_ctx = 131072;
+    in.n_slots = 1;
+    in.host_ram_bytes = (uint64_t)64 << 30;
+    const C3MemoryPlan p0 = plan_c3_memory(in);  // scratch_bytes = 0: today's print
+    in.scratch_bytes = c3_serve_scratch_bytes(512);
+    const C3MemoryPlan p512 = plan_c3_memory(in);
+    in.scratch_bytes = c3_serve_scratch_bytes(1024);
+    const C3MemoryPlan p1024 = plan_c3_memory(in);
+    const uint64_t e = p0.expert_bytes_per_expert;
+    const int r0 = p0.resident_experts, r512 = p512.resident_experts, r1024 = p1024.resident_experts;
+    check(r0 == 2592, "scratch 0 keeps the historical 16 GiB scenario's 2,592 resident");
+    const int d512 = r0 - r512, d1024 = r0 - r1024;
+    check(d512 >= (int)((uint64_t)240 << 20) / (int)e && d512 <= (int)((uint64_t)240 << 20) / (int)e + 1,
+          "the 512 chunk's plan loses the scratch's worth of slots (240 MiB / expert)");
+    check(d1024 > d512, "the 1024 chunk's plan loses strictly more than the 512 chunk's");
+    check(r512 > 0 && r1024 > 0, "both chunks still fit the 16 GiB scenario with a pool");
+
+    // The underflow guard: a scratch at the whole card's size zeroes the budget, and the
+    // plan reports no-fit instead of wrapping.
+    in.scratch_bytes = in.vram_bytes;
+    const C3MemoryPlan pb = plan_c3_memory(in);
+    check(pb.vram_budget_bytes == 0 && !pb.vram_fits,
+          "scratch >= vram: the budget underflows to 0 and the plan says no-fit");
+
+    // The fallback picker: the measured stock shape passes (2,592 -> 2,510, -3.2%), a
+    // starved card fires the fallback (1,300 -> 1,169 is past the 90% floor), and the
+    // exact floor holds (900/1000 = 90% passes).
+    check(pick_prefill_chunk(2592, 2510) == kC3PrefillChunkMax,
+          "the measured stock shape (-3.2%) keeps 1024");
+    check(pick_prefill_chunk(1300, 1169) == kC3PrefillChunkDefault,
+          "a starved card (1,300 -> 1,169) fires the fallback to 512");
+    check(pick_prefill_chunk(1000, 900) == kC3PrefillChunkMax,
+          "exactly at the 90% floor 1024 still serves");
+    check(pick_prefill_chunk(0, 0) == kC3PrefillChunkDefault,
+          "no pool to compare: stay with the default 512");
+    return true;
+}
+
 static bool test_plan_line() {
     std::printf("c3_memory_plan_test: the [c3] PLAN line\n");
     C3PlanInput in;  // the defaults: Q4_K_M, 131072 ctx, 1 slot, 16 GiB card, 512 MiB reserve
@@ -350,6 +406,7 @@ int main() {
     test_monotonic();
     test_failures();
     test_tiers();
+    test_chunk_scratch();
     test_plan_line();
     test_kv_growth();
     std::printf("c3_memory_plan_test: %s (%d failure(s))\n", g_failures ? "FAIL" : "all checks passed", g_failures);

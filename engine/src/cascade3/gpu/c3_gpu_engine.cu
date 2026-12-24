@@ -2133,11 +2133,12 @@ cudaError_t C3GpuEngine::init(const C3GpuConfig& cfg, int resident_expert_slots,
     cpu_miss_threads_ = 0;
     miss_count_.clear();
 
-    // The prefill chunk's cap: the constant ceiling, or wherever the scratch budget puts
-    // it when that binds first.
-    max_chunk_ = kC3GpuPrefillMaxTokens;
-    if ((size_t)max_chunk_ * kC3GpuPrefillPerTokenScratch > kC3GpuPrefillScratchBudget)
-        max_chunk_ = (int)(kC3GpuPrefillScratchBudget / kC3GpuPrefillPerTokenScratch);
+    // The prefill chunk's cap: the caller's validated ask (the serve's --prefill-chunk,
+    // 512 by default; the caller's pool sizing subtracted the same ask's scratch bytes),
+    // clamped to the largest the engine accepts.
+    max_chunk_ = cfg_.prefill_chunk_tokens;
+    if (max_chunk_ < 1) max_chunk_ = plan::kC3PrefillChunkDefault;
+    if (max_chunk_ > kC3GpuPrefillMaxTokens) max_chunk_ = kC3GpuPrefillMaxTokens;
     if (max_chunk_ < 1) max_chunk_ = 1;
 
     using D = C3Mamba2Dims;
@@ -2195,7 +2196,7 @@ cudaError_t C3GpuEngine::init(const C3GpuConfig& cfg, int resident_expert_slots,
             C3_GPU_CUDA_CHECK(alloc_dev_((void**)&d_expert_pool_,
                                          (size_t)resident_slots_ * expert_bytes_));
         // The chunked prefill's scratch, sized for max_chunk_ tokens (the per-token
-        // accounting is kC3GpuPrefillPerTokenScratch's comment).
+        // accounting is plan::kC3PrefillChunkScratchPerToken's comment).
         const size_t mc = (size_t)max_chunk_;
         C3_GPU_CUDA_CHECK(alloc_dev_((void**)&d_tok_chunk_, mc * sizeof(int)));
         C3_GPU_CUDA_CHECK(alloc_dev_((void**)&d_x_chunk_, mc * d_model * sizeof(float)));
