@@ -8702,11 +8702,12 @@ def write_fork_config(a, cfg_path: Path, cfg: dict, source: Path | None = None) 
         tmp = cfg_path.with_name(cfg_path.name + ".tmp")
         private_config.copy_keeping_mode(old_path, tmp)
         atomic.replace(tmp, cfg_path)                  # whole or not at all, as write_config
+    cfg.setdefault(user_args.USER_KEY, [])             # carry_user_args fills it or takes it out, and names what it kept: carry_over must not call the whole list kept
     write_setup_config(cfg_path, cfg)
-    for flag in sorted(fork_choice_flags(cfg)):
-        was, now = (flag_value(c["args"], flag) if isinstance(c.get("args"), list) else None for c in (old, cfg))
-        if was is not None and now is not None and was != now:
-            say(f"  {flag} is {now} now (this setup run's choice); the earlier file had {was}")
+    was, now = ({g[0]: " ".join(g[1:]) for g in user_args.groups(x)} for x in (user_args.merge(old.get("args"), old.get(user_args.USER_KEY)), cfg["args"]))   # what the engine runs with: the last one counts
+    for flag in sorted(fork_choice_flags(cfg)) if old else ():
+        if was.get(flag) != now.get(flag):
+            say(f"  {flag} is {now.get(flag) or 'not set'} now (this setup run's choice); the earlier file had {was.get(flag) or 'none'}")
 
 
 def readable_config(path: Path) -> bool:

@@ -381,6 +381,20 @@ class TestCascade3SetupAgain(unittest.TestCase):
                 self.assertEqual((self.value(new, "--pack"), new["args"].count("--pack")), (str(self.data / "models" / "cascade-3" / F.PACK_FILE), 1))
                 self.assertNotIn("--pack", new.get("user_args", []))
 
+    def test_a_choice_that_differs_from_the_earlier_file_is_said_with_both_values(self):
+        self.assertNotIn("the earlier file had", self.run_setup(131072, kv_dtype="q8")[1])       # a first install has no earlier file
+        cfg, said = self.run_setup(131072)                                       # q8, then none named
+        self.assertIn("--kv-dtype is not set now (this setup run's choice); the earlier file had q8", said)
+        self.assertNotIn("the earlier file had", self.run_setup(131072)[1])      # nothing changed
+        self.assertIn("--kv-dtype is q8 now (this setup run's choice); the earlier file had none", self.run_setup(262144)[1])
+        for changes in ({"user_args": ["--ctx", "8192"]}, {"args": [*cfg["args"], "--ctx", "8192"]}):      # over "args", or typed a second time: what the engine ran with
+            with self.subTest(changes=changes):
+                self.edit(cfg, **changes)
+                new, said = self.run_setup(131072)
+                self.assertIn("--ctx is 131072 now (this setup run's choice); the earlier file had 8192", said)
+                self.assertNotIn("user_args", new)
+                self.assertNotIn("kept from your earlier", said)                 # the list held nothing but this run's choice: it is not kept, and not said to be
+
     def test_the_snapshot_budget_is_setups_until_the_person_changes_it(self):
         name = "STRATA_C3_HOST_SNAP_MB"
         cfg, _ = self.run_setup(131072)
