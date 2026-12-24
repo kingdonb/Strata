@@ -5,8 +5,8 @@ from reading the code and the session logs. "Guess" marks a time nobody measured
 
 ## First box
 **These must exist before you start:**
-- [ ] #205, the rest of the Cascade-3 out-of-memory fix, is merged. (#194, the web page's thinking boxes, and #188, Qwen3.6
-      starts on a Mac, are in since 12-23.)
+- [x] #205, the rest of the Cascade-3 out-of-memory fix, is merged (`8c5f01d65`, 12-23). So are #194, the web page's thinking boxes, and #188,
+      Qwen3.6 starts on a Mac.
 - [ ] The commit you tag; write it here: ________________ (`git fetch fork && git rev-parse fork/main`). Fork check is
       green on it. That check runs on pull requests, so start it by hand if this commit has no run.
 - [ ] The release folder `~/rc-0.2.41` on this PC, made from that commit with steps 1 to 3 of ["Releasing from the fork"](../FORK.md#releasing-from-the-fork)
@@ -144,14 +144,15 @@ find ~ -path '*Strata-data*' -name 'strata-*.json' -newer ~/rc-before/before.txt
 - **Good:** the first line holds `0.1.93.1`, `--ctx 131072` and `--slots 1`. `PASS` twice. `find` prints nothing: settings do not belong
   in the model folder.
 - **Bad:** `--mtp` or `--prompt-cache-spread` in the first line. `--prefill-chunk` should not be there either: this list checks the default, 512.
-- **New since the last release:** Cascade-3's default temperature is 1.0, as NVIDIA's model card says (#204). It was 0.6. Nobody has
-  measured what that does to tool calls. If the tool check or a tool call in Hermes fails, try the same once with
+- **New since the last release:** Cascade-3's default temperature is 1.0, as NVIDIA's model card says (#204). It was 0.6. On
+  12-23 it cost no tool calls that we could see: 96 of 100 right at 1.0, 94 of 100 at 0.6
+  ([table](2026-12-23.md#tool-calls-at-temperature-10-and-at-06)). If the tool check or a tool call in Hermes fails, try the same once with
   `"sampling": {"temperature": 0.6}` in the model's run config, and write down whether that helps.
 - **Write down:** tool check ____ at 1.0 ____ at 0.6, if tried ____
 
 **7b. The long conversation** that failed on 12-23 at 32,768 of 44,303 tokens. Give Hermes Cascade-3's name (`strata connect hermes`; its key:
-`strata launch --show-key`), go on with it, then `look q4g32-128k`. No conversation at hand?
-`export STRATA_API_KEY=$(strata launch --show-key); python3 ~/longprompt.py --tokens 44000 --seed 1`
+`strata launch --show-key`), go on with it, then `look q4g32-128k`. No conversation at hand? Skip to 7d.
+A made-up prompt of 44,000 tokens on a fresh engine proves nothing: the old release reads it too ([why](2026-12-23.md#why-it-failed-and-why-a-simple-test-does-not-show-it)).
 
 You should see `kv tier 16384 -> 32768: the step asks 192.00 MiB, card free X of Y MiB`, the same for `32768 -> 65536` with 384.00 MiB, and one of these:
 - **Good, the repair (#180) did it:** `the expert pool released N slots ... and the alloc was retried: fits now`.
@@ -165,7 +166,8 @@ changed it). Then `look q4g32-128k`.
 - **Bad:** the follow-ups are only `miss` lines.
 - **Write down:** N/M in Hermes ________ on the page ________
 
-**7d. Past 65,536 tokens.** The docs record no Cascade-3 prompt this long on any card. Run
+**7d. Past 65,536 tokens.** The one test that needs the repair on any start: here 0.1.90.1 runs out of memory at 65,536 tokens. The engine of #205 read
+72,000 on this PC in the night of 12-23, without the server. Run
 `export STRATA_API_KEY=$(strata launch --show-key); python3 ~/longprompt.py --tokens 72000 --seed 1; look q4g32-128k`
 - **Good:** `prompt_tokens` is above 65,536 and `kv tier 65536 -> 131072` (it asks 768.00 MiB) succeeds. `found_code: false` is not a memory fault.
 - **Your call:** `the growth failed; the pool is back ...`, and a short prompt still answers. The repair is built to end this way. If you tag, the
