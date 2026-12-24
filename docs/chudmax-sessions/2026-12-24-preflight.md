@@ -13,15 +13,19 @@ from reading the code and the session logs. "Guess" marks a time nobody measured
       all files side by side, `strata-cascade3` 0.1.93.1 in it, signed with the real sequence number, `verify-feed` passed.
 - [ ] `~/longprompt.py`: paste the block at the end of this page.
 - [ ] Hermes with the long conversation of 12-23, and the internet (NemoChonk's new engine comes from upstream's release).
+- [ ] A third window that serves the release folder to this PC only. Leave it open until step 9:
+      `python3 -m http.server 8099 --bind 127.0.0.1 --directory ~/rc-0.2.41`
 - [ ] Two shells: your tmux for the models, a second one for everything else. Paste this in **both**:
 ```sh
-export STRATA_UPDATE_FEED="$HOME/rc-0.2.41"; LOGS=~/.local/state/strata/launch
+export STRATA_UPDATE_FEED=http://127.0.0.1:8099/strata-feed.json; LOGS=~/.local/state/strata/launch
 thisrun() {     # the engine log is never emptied: this prints only the lines since the last engine start
   n=$(grep -an 'engine started:' "$LOGS/$1.engine.log" | tail -1 | cut -d: -f1)
   if [ -n "$n" ]; then tail -n +"$n" "$LOGS/$1.engine.log"; else echo "no engine start in $1.engine.log"; fi
 }
 look() { thisrun "$1" | head -1; thisrun "$1" | grep -aE 'kv tier|pool shrink|prefix_cache: .*(hit|miss)|native ERR|out of memory' | tail -12; }
 ```
+Use that web address, not the folder. The feed names NemoChonk's engine at upstream's address, and Strata refuses an
+outside address when it reads the feed from a folder ([UPDATES.md](../../tools/packaging/UPDATES.md), "a local feed folder may only name files inside itself").
 
 **STOP, DO NOT TAG, if one of these happens:**
 1. `strata update` does not end with `exit=0`, also on a second try, or step 4 shows other versions or another commit.
@@ -36,7 +40,7 @@ Read from the code, not tried. **Only the engine is bad.** The update keeps the 
 ```sh
 strata launch --stop --preset nemochonk-compact-128k
 strata components engines               # NemoChonk's old version, noted in step 1, must still be listed
-strata components use OLD_VERSION       # downloads nothing; `strata components use newest` undoes it
+strata components use OLD_VERSION --family shape:nemochonk       # downloads nothing; `newest` instead of OLD_VERSION undoes it
 strata launch --preset nemochonk-compact-128k
 ```
 **Strata itself is bad.** Stop the model, put the old Terminal back as below, then do the block above:
@@ -92,7 +96,7 @@ cat ~/.local/share/strata/components/control/0.1.93/COMMIT
 grep -o '"commit": "[^"]*"' ~/.local/share/strata/components/shapes/cascade3/engine/0.1.93.1-*/BUILD.json
 find ~/.local/share/strata/install ~/.local/state/strata/launch -name '*.json*' -perm /077 -exec grep -lE '"api_key": *"|"mcp_?[sS]ervers"' {} +
 strata launch --plan --preset nemochonk-compact-128k
-strata launch --plan --family cascade-3 --context 128k
+strata launch --plan --family cascade-3 --model q4g32 --context 128k
 ```
 - **Good:** `strata 0.2.41 (build 0.1.93; ...)`; 0.1.93 and 0.1.93.1 in use; the presets of step 1; `COMMIT` is the commit you tag; `find`
   prints nothing. Both plans say `Nothing to download` and `128K`; NemoChonk's names Compact, not `CHiPS-Compact`.
@@ -123,7 +127,7 @@ No second box at all means only that the model did not think again: ask again. A
 ### 7. Cascade-3, one slot, 128K. NEMOCHONK IS DOWN FROM HERE
 ```sh
 strata launch --status; strata launch --stop --preset nemochonk-compact-128k
-strata launch --family cascade-3 --context 128k --access lan --port 8080     # in your tmux
+strata launch --family cascade-3 --model q4g32 --context 128k --access lan --port 8080     # in your tmux; keep --model
 ```
 **7a. Start and tool call.**
 ```sh
