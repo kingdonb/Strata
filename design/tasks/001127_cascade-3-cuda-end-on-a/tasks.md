@@ -5,7 +5,7 @@ which commit. Keep the whole change under ~600 lines. Results to `.scratch/` as 
 turns are short — tick items as they land.
 
 ## F1 — Fatal road
-- [ ] Add `engine/src/cascade3/c3_fatal_gpu.hpp`: `c3_gpu_fatal_text()` (dsv41's keyword
+- [~] Add `engine/src/cascade3/c3_fatal_gpu.hpp`: `c3_gpu_fatal_text()` (dsv41's keyword
       list verbatim), `[[noreturn]] c3_die_gpu_fatal()` (stderr line, stdout
       `ERR fatal GPU error: <reason>`, `std::_Exit(3)`), and the `C3_INJECT_FATAL` /
       `C3_INJECT_FATAL_ONCE` file-scope injection helpers (dsv41's shape)
