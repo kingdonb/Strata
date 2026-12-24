@@ -11,24 +11,24 @@ after it so the `c3_pack_stats` edits land on top of it. Keep scratch artifacts 
 
 ## Search core (`c3_q4g32.hpp`, header-only, std-only; `c3_q4g32_pack_row` untouched)
 
-- [~] Add `c3_q4_round_half_away(float)` (ratio clamped to [-9, 9] first, then int conversion - no guard,
-      no branch - then ties away from zero; per reviewer point 3) with the bit-exact-with-`std::round`
-      comment and no libm call in the hot path.
-- [ ] Add the 24-entry `constexpr` k-grid (0.62 to 1.16 inclusive).
-- [~] Add `c3_q4g32_search_pack_group` / `c3_q4g32_search_pack_row`: candidate 1 is byte-for-byte what
-      `c3_q4g32_pack_row` writes (reviewer point 2 - never-worse is then true by construction); every other
-      candidate and the fit passes evaluate codes at their FP16-stored scale; the error sum uses 8 fixed
-      lanes added up in a fixed order (reviewer point 4, lanes are part of the definition).
-- [ ] Update the `c3_q4g32.hpp` header comment: what a searched pack holds vs today's.
+- [x] Add `c3_q4_round_half_away(float)` - implemented as `c3_q4_round_ratio`: ratio clamped to [-9, 9] first,
+      then int conversion (no guard, no branch), then ties away from zero; bit-exact with `clamp(roundf(x))`
+      (reviewer point 3).
+- [x] Add the 24-entry `constexpr` k-grid (0.62 to 1.16 inclusive, from the one formula).
+- [x] Add `c3_q4g32_search_pack_group` / `c3_q4g32_search_pack_row`: candidate 1 is byte-for-byte what
+      `c3_q4g32_pack_row` writes (via the extracted `c3_q4g32_pack_group`; reviewer point 2 - never-worse is
+      true by construction); every other candidate and the fit passes evaluate codes at their FP16-stored
+      scale; the error and fit sums use 8 fixed lanes added up in lane order (reviewer point 4).
+- [x] Update the `c3_q4g32.hpp` header comment: what a searched pack holds vs today's.
 
 ## Search unit tests (`c3_q4g32_test.cpp`)
 
-- [ ] Rounder tests: the .5 borders (+-0.5, +-1.5, +-2.5), 0.5 - 2^-25 and its negation, one-ulp neighbours,
-      integers at/past 2^23, a random-bit-pattern sweep vs `std::round`.
-- [ ] Property test: for random, one-large-outlier, constant, tie-for-largest, tiny-near-FP16-limit and
-      all-zero groups, searched error (decoded) <= today's error (decoded); searched output deterministic
-      on repeated calls; all-zero and FP16-zero-scale groups byte-match `c3_q4g32_pack_row`.
-- [ ] Reader -8 proof (CPU): hand-packed rows where code -8 meets a positive and a negative scale, checked
+- [~] Rounder tests: the .5 borders (+-0.5 .. +-8.5, +-9), the clamp edges, huge magnitudes and inf, the
+      0.5 - 2^-25 double-rounding trap, and a 400k random-bit sweep vs `clamp(std::round(x))`.
+- [~] Property test: random (3 amps), one-large-outlier, constant, alternating, tie-for-largest, FP16-limit
+      tiny and all-zero groups; searched error <= today's (the 8-lane measure, both sides), changed bytes
+      only on a strict improvement, deterministic repeats.
+- [~] Reader -8 proof (CPU): hand-packed rows where code -8 meets a positive and a negative scale, checked
       against hand-worked values through `c3_q4g32_dequant_row`, `c3_q4g32_dot_row_fp32`, and the AVX2 rows
       (the file/section where the AVX2 cases live).
 
