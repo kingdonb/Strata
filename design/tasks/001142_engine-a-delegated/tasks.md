@@ -17,3 +17,4 @@ after every commit. Keep each edit under 60 lines. Write results under `.scratch
 - [x] Commit `fix(remote): pass custom tool calls, tool searches and namespaces through a delegated /v1/responses round` and push → `5bc4abdb0`.
 - [x] Write the PR body draft in this specs folder (`pr-body.md`), filling `.github/pull_request_template.md` verbatim and in order.
 - [x] Rebase onto the newest `main`, push the feature branch, propose the pull request, then say "ready for review" and stop. Rebased on `origin/main` @ `ffcbf92c7` (up to date, mergeable); branch pushed at `5bc4abdb0`; PR proposal `prp_01mam2zrs9zc54785vkd129b8s` awaiting approval.
+- [x] PR #233 opened from this branch; its checks all passed (reported by the user). Waiting on the user's merge; follow-ups after merge: re-check whether anything needs carrying.
