@@ -34,11 +34,11 @@ text without the BOS.
 
 Strata's own tokenizer for this model — the one `serve` builds at start and
 the dump mode's token stream comes from — not the Hugging Face tokenizer's own
-encoding. The two differ on digit runs: the HF tokenizer.json splits digits
-one at a time (Llama-3 style), while Strata's `nemochonk` pre rule groups them
-in threes. A `.ids` file and the text it came from are therefore tied to the
-repo's tokenizer path below, and re-encoding the text with the raw HF
-tokenizer would produce different ids on any text with a multi-digit number.
+encoding. Their split rules differ on digit runs: the HF tokenizer.json splits
+digits one at a time (Llama-3 style), while Strata's `nemochonk` pre rule groups
+them in threes. Both rules still give the same ids here, because this vocabulary
+has no token of two digits. (Checked on the six texts and on a line of long
+numbers; this page said the opposite before.)
 
 The ids come from `terminal/tools/nemochonk_tokenizer.py` `load_dir()` over
 the directory `terminal/tools/cascade3_tokenizer.py` `convert()` writes
@@ -105,12 +105,26 @@ Notes:
 
 ## The two chat-template prompts (`chat-01`, `chat-02`)
 
-Two conversations, rendered and encoded the way serving builds a prompt, for the
-prefill-vs-decode path-parity check (`docs/CASCADE3.md`, "Prefill path vs decode path"):
+Two conversations for the prefill-vs-decode path-parity check (`docs/CASCADE3.md`, "Prefill
+path vs decode path"):
 
 - `chat-01.ids` (180 ids) — a system message, a two-turn prose chat, then a question; the
   prose shape that showed top-1 flips in the suffix drafter's measurements.
 - `chat-02.ids` (75 ids) — a system message and one request for a JSON tool list.
+
+**These ids are not what serving sends** (found 2026-12-23). The text is rendered the way serving
+renders it, but it is encoded differently:
+
+- `<|im_start|>` and `<|im_end|>` are encoded as plain text (`<`, `|`, `im`, `_start`, `|`, `>`),
+  not as their control ids 10 and 11. The recipe below calls `tok.encode(text)`; serving calls it
+  with `parse_special=True`.
+- A `<s>` (id 1) stands in front. Serving sends none.
+
+Encoded as serving does it, the two texts are 141 and 53 ids and start with `10 25708 1010`. (A
+separate script counted them, not the repository's tokenizer; it gives the eight committed prompts
+id for id.) The two files stay as they are, because the numbers in `docs/CASCADE3.md` were measured
+on them. A served pair, `chat-01-served.ids` and `chat-02-served.ids`, is still to be made: in the
+recipe below, `ids = tok.encode(text, parse_special=True)`.
 
 These two sit outside the six pairs' 250-350 band (a short conversation renders short), so
 `test_cascade3_pack_compare.py`'s `PROMPT_NAMES` list keeps checking the six pairs only.
@@ -162,13 +176,12 @@ name, messages = "chat-01", CONVS["chat-01"]     # and "chat-02"
 text = ct.render(messages)
 body = tok.encode(text)
 assert tok.decode(body) == text, name            # the authoring-time round-trip check
-ids = [1] + body                                 # BOS 1, what serving feeds
+ids = [1] + body                                 # as measured: not the served form, see above
 lines = (" ".join(map(str, ids[i:i+16])) for i in range(0, len(ids), 16))
 Path(f"tools/cascade3_prompts/{name}.ids").write_text("\n".join(lines) + "\n", encoding="utf-8")
 print(name, len(ids))
 PY
 ```
 
-The rendered text carries the template's special markers; the repo tokenizer encodes them to
-their control ids (`<|im_end|>` 11 and the rest), and the round-trip check runs on the whole
-rendered text.
+The round-trip check runs on the whole rendered text. It passes for both encodings, so it does not
+show whether the markers became control ids.

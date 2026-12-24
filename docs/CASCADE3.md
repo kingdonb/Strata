@@ -562,6 +562,8 @@ CPU-miss MoE and the prefill CPU hybrid out; the six harness rows are the #169 r
 ids: the six harness prompts
 (above) and two chat-template conversations captured with the repository's own renderer —
 `tools/cascade3_prompts/README.md`, "The two chat-template prompts" — not a hand-written template.
+The two chat files hold the chat markers as plain text, with a `<s>` in front, and serving sends neither (found
+2026-12-23), so the two chat rows are not measurements of a served prompt. The served form was not measured.
 
 | file | positions | top-1 flips | flip % | flip min-gap (min..max) | all-position min-gap p50 | overall max_abs | overall mean_abs |
 | --- | --- | --- | --- | --- | --- | --- | --- |
