@@ -151,9 +151,13 @@ class EveryWriter(unittest.TestCase):
             self.check({}, before, before)
 
     def test_nobody_else_can_read_the_file_while_it_is_written(self):
-        """The temporary file and the .bak are owner-only before the first byte goes in."""
-        self.path.write_text(json.dumps({"api_key": "k", "args": []}))
+        """The temporary file and the .bak are owner-only before the first byte goes in, also where a stopped run left a readable one."""
+        cfg = {"api_key": "k", "args": [str(self.dir / "old" / "models" / "m.gguf")]}
+        self.path.write_text(json.dumps(cfg))
         os.chmod(self.path, 0o600)
+        stale = self.dir / "strata-model.json.tmp"
+        stale.write_text("{}")
+        os.chmod(stale, 0o664)
         seen, write_text, copyfile = [], Path.write_text, private_config.shutil.copyfile
 
         def watched_write(p, *a, **k):
@@ -163,12 +167,15 @@ class EveryWriter(unittest.TestCase):
         def watched_copy(src, dst, *a, **k):
             seen.append((Path(dst).name, mode(dst) if Path(dst).exists() else None))
             return copyfile(src, dst, *a, **k)
-        with mock.patch.object(Path, "write_text", watched_write), mock.patch.object(private_config.shutil, "copyfile", watched_copy):
-            runconfig.save(self.path, {"api_key": "k", "args": [], "lazy_load": True})
-            qwen4_move.write_config(self.path, {"api_key": "k", "args": []})
-            setup.write_config(self.path, {"api_key": "k", "args": []})
-        self.assertEqual(seen, [("strata-model.json.bak", 0o600), ("strata-model.json.tmp", 0o600), ("strata-model.json.bak", 0o600),
-                                ("strata-model.json.move.tmp", 0o600), ("strata-model.json.tmp", 0o600)])
+        with mock.patch.object(Path, "write_text", watched_write), mock.patch.object(private_config.shutil, "copyfile", watched_copy), \
+                mock.patch.object(setup, "migrate_ram_budget", lambda old: {**old, "moved": True}):
+            runconfig.save(self.path, {**cfg, "lazy_load": True})
+            qwen4_move.write_config(self.path, cfg)
+            setup.write_config(self.path, cfg)
+            self.assertEqual(setup.migrate_run_configs(self.dir), [self.path.name])
+            self.assertTrue(models_move.repoint_config(self.path, self.dir / "old", self.new))
+        bak, tmp = ("strata-model.json.bak", 0o600), ("strata-model.json.tmp", 0o600)
+        self.assertEqual(seen, [bak, tmp, bak, ("strata-model.json.move.tmp", 0o600), tmp, bak, tmp, ("strata-model.json.move-tmp", 0o600)])
 
 
 if __name__ == "__main__":

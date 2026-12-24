@@ -420,7 +420,8 @@ class TestCascade3SetupAgain(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "the mode bits do not decide who reads a file on Windows")
     def test_a_private_file_of_the_earlier_install_stays_private(self):
-        """No key that holds_secret knows is in it: the mode is all that says the file is private."""
+        """No key that holds_secret knows is in it: the mode is all that says the file is private. The new copy's folder is not there yet (#7012)."""
+        import shutil
         self.addCleanup(os.umask, os.umask(0o022))
         cfg, _ = self.run_setup(131072)
         earlier = self.data / self.path.name
@@ -428,7 +429,7 @@ class TestCascade3SetupAgain(unittest.TestCase):
         earlier.chmod(0o600)
         for context in (131072, 262144):                                         # the same choices, and others (then there is a copy too)
             with self.subTest(context=context):
-                self.path.unlink()
+                shutil.rmtree(self.install)
                 cfg, _ = self.run_setup(context, adopted=earlier)
                 self.assertEqual(cfg["mcp_servers"], {"x": {"command": "x", "args": ["t"]}})
                 self.assertEqual({p.name: oct(p.stat().st_mode & 0o777) for p in self.install.iterdir()},
