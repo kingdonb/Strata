@@ -808,6 +808,28 @@ public:
         return c3_gpu_expert_gid(moe_idx, expert_id, kExpertsPerBlock());
     }
 
+    // ---- test-only hooks (the OOM-fallback test's controls; no flag, no env var) ----
+
+    // Arm the next alloc_dev_ calls to fail: call numbers are 1-based from the arming
+    // call, and a set bit (1 << (n-1)) fails call n.  Each trigger performs a REAL
+    // impossible cudaMalloc first, so the sticky last-error is planted exactly as a real
+    // OOM leaves it, and records what it planted (the test checks both).  Disarm with
+    // test_fail_alloc_disarm() (mask 0); the planted records clear on every arm.
+    void test_fail_alloc_calls(unsigned mask) {
+        test_fail_alloc_mask_ = mask;
+        test_fail_alloc_call_ = 0;
+        test_fail_planted_count_ = 0;
+        test_fail_planted_rc_ = cudaSuccess;
+        test_fail_planted_peek_ = cudaSuccess;
+    }
+    void test_fail_alloc_disarm() { test_fail_alloc_mask_ = 0; }
+    // Arm the KV-growth prefix copy to fail once: the next ensure_kv_capacity_ copy walk
+    // fails its first memcpy the same planted way, then disarms itself.
+    void test_fail_prefix_copy() { test_fail_prefix_copy_ = true; }
+    int test_planted_count() const { return test_fail_planted_count_; }
+    cudaError_t test_planted_rc() const { return test_fail_planted_rc_; }
+    cudaError_t test_planted_peek() const { return test_fail_planted_peek_; }
+
     // The pinned store's writable bytes for one expert - the caller fills them from the
     // checkpoint (a plain memcpy; no CUDA call).  Null when out of range or not inited.
     uint8_t* pinned_expert_bytes(int gid);
@@ -985,6 +1007,10 @@ private:
 
     // One cudaMalloc tracked into vram_bytes_; a 0-byte request lands as nullptr.
     cudaError_t alloc_dev_(void** dst, size_t bytes);
+    // The growth path's alloc: alloc_dev_ plus the sticky last-error consumed on failure
+    // (the error is this call's own; every caller checks rc).  The growth's allocations
+    // all run through this, so a failed attempt cannot poison the next healthy launch.
+    cudaError_t alloc_dev_clean_(void** dst, size_t bytes);
     // The growth path's inverse: frees a tracked allocation (vram_bytes_ follows).
     void free_dev_(void** dst, size_t bytes);
 
@@ -993,6 +1019,11 @@ private:
     // stream; past the CEILING it is today's full-slot error.  Static engines (elastic off)
     // run tier == ceiling and the gate only ever errors.
     cudaError_t ensure_kv_capacity_(int slot, int need, cudaStream_t stream);
+    // The growth's step 2: the written prefixes move plane-by-plane D2D on the caller's
+    // stream (the test-only hook may fail the first memcpy instead, the planted way).
+    // The caller takes the shared unwind/rebuild exit on any failure.
+    cudaError_t run_copy_walk_(cudaStream_t stream, int old_tier, int new_tier,
+                               __nv_bfloat16* new_bf16, uint8_t* new_data, uint16_t* new_scale);
 
     // decode_step and decode_step_sample_gpu's shared body: the whole trunk, then the
     // tail the mode names.  The public wrappers keep every existing signature and
@@ -1041,6 +1072,14 @@ private:
     C3GpuExpertLru lru_;
     C3GpuPerfStats perf_;
     std::string growth_note_;  // the failed KV growth's note; the OOM error line's parens
+
+    // The test-only hooks' state (public setters above; zero when no test is running).
+    unsigned test_fail_alloc_mask_ = 0;
+    unsigned test_fail_alloc_call_ = 0;
+    bool test_fail_prefix_copy_ = false;
+    int test_fail_planted_count_ = 0;
+    cudaError_t test_fail_planted_rc_ = cudaSuccess;
+    cudaError_t test_fail_planted_peek_ = cudaSuccess;
 
     // The decode-side CPU-miss MoE (Part 2): dormant unless c3_cpu_miss_active says
     // otherwise at init; when active, each MoE block dispatches its 0..6 missed experts

@@ -2064,6 +2064,16 @@ cudaError_t C3GpuEngine::alloc_dev_(void** dst, size_t bytes) {
         *dst = nullptr;
         return cudaSuccess;
     }
+    if (test_fail_alloc_mask_ != 0) {  // test-only: fail the masked call numbers (1-based)
+        const unsigned call = ++test_fail_alloc_call_;
+        if (call <= 32 && (test_fail_alloc_mask_ & (1u << (call - 1)))) {
+            void* p = nullptr;  // a real impossible alloc: plants the sticky last-error
+            test_fail_planted_rc_ = cudaMalloc(&p, (size_t)-1);
+            test_fail_planted_peek_ = cudaPeekAtLastError();
+            ++test_fail_planted_count_;
+            return cudaErrorMemoryAllocation;
+        }
+    }
     const cudaError_t rc = cudaMalloc(dst, bytes);
     if (rc == cudaSuccess) vram_bytes_ += bytes;
     return rc;
@@ -2076,6 +2086,17 @@ void C3GpuEngine::free_dev_(void** dst, size_t bytes) {
     cudaFree(*dst);
     *dst = nullptr;
     vram_bytes_ -= bytes;
+}
+
+// alloc_dev_ plus the sticky last-error consumed on failure: the error is this call's own
+// and its code is returned to the caller, who handles it (every caller in the growth
+// checks rc).  Without the consume the NEXT healthy launch reports it - the launch
+// helpers end in return cudaGetLastError(), so an old error rides (the recovery review's
+// leftover-error findings).
+cudaError_t C3GpuEngine::alloc_dev_clean_(void** dst, size_t bytes) {
+    const cudaError_t rc = alloc_dev_(dst, bytes);
+    if (rc != cudaSuccess) cudaGetLastError();
+    return rc;
 }
 
 cudaError_t C3GpuEngine::init(const C3GpuConfig& cfg, int resident_expert_slots,
@@ -2831,8 +2852,10 @@ cudaError_t C3GpuEngine::restore_slot_states_host(int slot, const float* src_con
 //      the only step that can fail, and nothing is lost when it does (the request errors,
 //      serving continues at the old tier);
 //   2. copy every slot's written prefix plane-by-plane into the new buffers on the caller's
-//      stream (the snapshot cache's exact chunk walk) and synchronize - growth runs between
-//      steps, where the stream holds nothing else;
+//      stream (the snapshot cache's exact chunk walk) and synchronize - the gate runs at
+//      the START of a step, while the stream may still hold the previous step's kernels (a
+//      no-logits prefill_chunk returns without a synchronize and the model's last block is
+//      an expert block), so the fallback's pool free synchronizes both streams first;
 //   3. evict every pool resident (a relabel: the pinned store keeps every expert's bytes),
 //      then free the old pool and the old KV buffers;
 //   4. reallocate the pool at the slot count the freed VRAM affords - the old pool minus the
@@ -2842,6 +2865,8 @@ cudaError_t C3GpuEngine::restore_slot_states_host(int slot, const float* src_con
 // A growth costs the prefix copy plus a cold pool, once per rung crossing.
 cudaError_t C3GpuEngine::ensure_kv_capacity_(int slot, int need, cudaStream_t stream) {
     using A = C3AttnDims;
+    growth_note_.clear();  // the note describes the ONE failed growth; cleared before the
+                           // early returns, so an old note cannot ride a later error
     const int pos = kv_pos_[(size_t)slot];
     if (pos + need <= kv_tier_) return cudaSuccess;                   // the tier holds
     if (pos + need > cfg_.kv_capacity) return cudaErrorInvalidValue;  // the slot is full
@@ -2858,7 +2883,6 @@ cudaError_t C3GpuEngine::ensure_kv_capacity_(int slot, int need, cudaStream_t st
     const size_t old_data_bytes = c3_kvq_data_bytes(cfg_.n_slots, old_tier);
     const size_t old_scale_bytes = c3_kvq_scale_bytes(cfg_.n_slots, old_tier);
 
-    growth_note_.clear();  // the note describes the ONE failed growth; a stale note never rides
     // The growth gate's one-line measurement: what the step asks and what the card has free
     // at the attempt - the numbers the OOM error line and the release fallback carry.
     size_t free_at_gate = 0, total_at_gate = 0;
@@ -2898,10 +2922,10 @@ cudaError_t C3GpuEngine::ensure_kv_capacity_(int slot, int need, cudaStream_t st
     }
     const auto alloc_new_buffers = [&]() -> cudaError_t {
         if (cfg_.kv_dtype == C3KvDtype::BF16)
-            return alloc_dev_((void**)&new_bf16, new_bf16_bytes);
-        const cudaError_t rd = alloc_dev_((void**)&new_data, new_data_bytes);
+            return alloc_dev_clean_((void**)&new_bf16, new_bf16_bytes);
+        const cudaError_t rd = alloc_dev_clean_((void**)&new_data, new_data_bytes);
         if (rd != cudaSuccess) return rd;
-        const cudaError_t rs = alloc_dev_((void**)&new_scale, new_scale_bytes);
+        const cudaError_t rs = alloc_dev_clean_((void**)&new_scale, new_scale_bytes);
         if (rs != cudaSuccess) free_dev_((void**)&new_data, new_data_bytes);
         return rs;
     };
@@ -2919,7 +2943,7 @@ cudaError_t C3GpuEngine::ensure_kv_capacity_(int slot, int need, cudaStream_t st
     const auto rebuild_pool = [&]() {
         size_t rebuilt = pool_before_bytes / expert_bytes_;
         while (rebuilt > 0 &&
-               alloc_dev_((void**)&d_expert_pool_, rebuilt * expert_bytes_) != cudaSuccess)
+               alloc_dev_clean_((void**)&d_expert_pool_, rebuilt * expert_bytes_) != cudaSuccess)
             --rebuilt;
         lru_.reset((int)rebuilt, total_experts_);
         resident_slots_ = (int)rebuilt;
@@ -2932,14 +2956,27 @@ cudaError_t C3GpuEngine::ensure_kv_capacity_(int slot, int need, cudaStream_t st
     bool pool_freed_early = false;
     if (alloc_rc == cudaErrorMemoryAllocation && pool_before > 0) {
         // The pool gives way (the relabel step 3 does, earlier); the alloc is retried once.
+        // The free must wait first: the gate runs at the START of a step, and the previous
+        // step's kernels can still be reading the pool - a no-logits prefill_chunk returns
+        // without a synchronize and the model's last block is an expert block - and a miss
+        // fill can still be copying into the pool on h2d_stream_.  (From reading the code
+        // and NVIDIA's cudaFree reference: the caller must ensure all accesses to the
+        // pointer have completed; for cudaMalloc memory cudaFree only may synchronize.)
         const plan::C3KvGrowthPlan gp =
             plan::plan_kv_growth(ask_bytes, free_at_gate, expert_bytes_, pool_before);
+        cudaError_t settle = cudaStreamSynchronize(stream);
+        if (settle == cudaSuccess && h2d_stream_ != nullptr)
+            settle = cudaStreamSynchronize(h2d_stream_);
+        if (settle != cudaSuccess) {
+            cudaGetLastError();  // the synchronize's error: returned to the caller
+                                 // (looked at) - every exit reads what it leaves
+            return settle;  // the request errors; the pool stays, serving continues
+        }
         lru_.reset(0, total_experts_);
         free_dev_((void**)&d_expert_pool_, pool_before_bytes);
         resident_slots_ = 0;
         pool_freed_early = true;
         alloc_rc = alloc_new_buffers();
-        cudaGetLastError();  // the failed first attempt's sticky last-error
         std::fprintf(stderr,
                      "[c3] kv tier %d -> %d: the step asked %.2f MiB with %.2f MiB free - the "
                      "expert pool released %d slots (%.2f GiB; the plan said %d cover the %.2f "
@@ -2953,22 +2990,118 @@ cudaError_t C3GpuEngine::ensure_kv_capacity_(int slot, int need, cudaStream_t st
     if (alloc_rc != cudaSuccess) {
         unwind_new_buffers();
         if (pool_freed_early) rebuild_pool();
-        cudaGetLastError();  // the failed malloc's sticky last-error; the next request starts clean
         char buf[256];
-        std::snprintf(buf, sizeof buf,
-                      "KV tier %d->%d needs %.0f MiB free, card has %.0f MiB; released %d pool "
-                      "slots (%.2f GiB) and retried, still short; prompt reached %d tokens; "
-                      "lower --ctx (%lld) or free VRAM and retry",
-                      old_tier, new_tier, (double)ask_bytes / (1024.0 * 1024.0),
-                      (double)free_at_gate / (1024.0 * 1024.0), pool_before,
-                      (double)pool_before_bytes / (1024.0 * 1024.0 * 1024.0), pos,
-                      (long long)cfg_.kv_capacity);
+        if (pool_before > 0)
+            std::snprintf(buf, sizeof buf,
+                          "KV tier %d->%d needs %.0f MiB free, card has %.0f MiB; released %d "
+                          "pool slots (%.2f GiB) and retried, still short; prompt reached %d "
+                          "tokens; lower --ctx (%lld) or free VRAM and retry",
+                          old_tier, new_tier, (double)ask_bytes / (1024.0 * 1024.0),
+                          (double)free_at_gate / (1024.0 * 1024.0), pool_before,
+                          (double)pool_before_bytes / (1024.0 * 1024.0 * 1024.0), pos,
+                          (long long)cfg_.kv_capacity);
+        else
+            std::snprintf(buf, sizeof buf,
+                          "KV tier %d->%d needs %.0f MiB free, card has %.0f MiB; no expert "
+                          "pool to release (0 slots), still short; prompt reached "
+                          "%d tokens; lower --ctx (%lld) or free VRAM and retry",
+                          old_tier, new_tier, (double)ask_bytes / (1024.0 * 1024.0),
+                          (double)free_at_gate / (1024.0 * 1024.0), pos,
+                          (long long)cfg_.kv_capacity);
         growth_note_ = buf;
         return alloc_rc;
     }
 
     // 2. The written prefixes move plane-by-plane (24 per slot; the quantized cache adds
     //    each plane's scale region), D2D on the caller's stream, then one synchronize.
+    cudaError_t copy_rc = run_copy_walk_(stream, old_tier, new_tier, new_bf16, new_data,
+                                         new_scale);
+    if (copy_rc != cudaSuccess) {  // the same way out as the failed synchronize below
+        // The walk can fail at copy 40 while copies 1-39 still run on the stream; the
+        // frees must wait for them, or the pool rebuild can take the same memory back
+        // while those copies still write into it (the pool-release rule).  The
+        // synchronize's own result does not matter: the request already fails with
+        // copy_rc.
+        cudaStreamSynchronize(stream);
+        unwind_new_buffers();
+        if (pool_freed_early) rebuild_pool();
+        cudaGetLastError();  // the copy's own error: returned to the caller (looked at)
+        return copy_rc;
+    }
+    const cudaError_t sync_rc = cudaStreamSynchronize(stream);
+    if (sync_rc != cudaSuccess) {  // unwind the new buffers; the old state is untouched
+        unwind_new_buffers();
+        if (pool_freed_early) rebuild_pool();
+        cudaGetLastError();  // the synchronize's error: returned to the caller (looked at)
+        return sync_rc;
+    }
+
+    // 3. The pool gives way (a relabel - the pinned store holds every expert's bytes), then
+    //    the old KV buffers - skipped when the OOM fallback already released the pool.
+    const size_t old_pool_bytes =
+        pool_freed_early ? pool_before_bytes : (size_t)resident_slots_ * expert_bytes_;
+    if (!pool_freed_early) {
+        lru_.reset(0, total_experts_);
+        free_dev_((void**)&d_expert_pool_, old_pool_bytes);
+        resident_slots_ = 0;
+    }
+    if (cfg_.kv_dtype == C3KvDtype::BF16) {
+        free_dev_((void**)&d_kv_, old_bf16_bytes);
+    } else {
+        free_dev_((void**)&d_kvq_data_, old_data_bytes);
+        free_dev_((void**)&d_kvq_scale_, old_scale_bytes);
+    }
+
+    // 4. The pool's new slot count: the old count minus the tier delta the KV growth paid
+    //    (the arithmetic the frees guarantee; no measurement, so the operator's reserve
+    //    slack stays untouched).  A shrinking retry lands the pool; zero slots leaves the
+    //    routed-expert misses to the ordinary failure path, and the log says so.
+    const size_t tier_delta = (size_t)(new_tier - old_tier) * kv_rate_ * slots;
+    size_t pool_slots = old_pool_bytes > tier_delta ? (old_pool_bytes - tier_delta) / expert_bytes_ : 0;
+    if (pool_slots > (size_t)total_experts_) pool_slots = (size_t)total_experts_;
+    while (pool_slots > 0 &&
+           alloc_dev_clean_((void**)&d_expert_pool_, pool_slots * expert_bytes_) != cudaSuccess)
+        --pool_slots;
+    lru_.reset((int)pool_slots, total_experts_);
+    resident_slots_ = (int)pool_slots;
+
+    // 5. The swap and the log line.
+    if (cfg_.kv_dtype == C3KvDtype::BF16) {
+        d_kv_ = new_bf16;
+    } else {
+        d_kvq_data_ = new_data;
+        d_kvq_scale_ = new_scale;
+    }
+    kv_tier_ = new_tier;
+    // The captured graphs hold the old KV pointers and the old tier as a kernel argument -
+    // the next step recaptures lazily (the tail's slot-independent set included).
+    invalidate_graphs_();
+    std::fprintf(stderr,
+                 "[c3] kv tier %d -> %d (kv %.2f GiB, pool %d slots, hot experts re-stream on "
+                 "demand%s)\n",
+                 old_tier, new_tier,
+                 (double)((size_t)new_tier * kv_rate_ * slots) / (1024.0 * 1024.0 * 1024.0),
+                 (int)pool_slots,
+                 pool_freed_early ? "; the pool was released early to fit the step" : "");
+    return cudaSuccess;
+}
+
+// The growth's step 2: the written prefixes move plane-by-plane (24 per slot; the
+// quantized cache adds each plane's scale region), D2D on the caller's stream.  The
+// test-only hook may fail the first memcpy instead (the planted way).  The caller takes
+// the shared unwind/rebuild exit on any failure.
+cudaError_t C3GpuEngine::run_copy_walk_(cudaStream_t stream, int old_tier, int new_tier,
+                                        __nv_bfloat16* new_bf16, uint8_t* new_data,
+                                        uint16_t* new_scale) {
+    using A = C3AttnDims;
+    if (test_fail_prefix_copy_) {  // test-only: fail the prefix copy once (the planted way)
+        test_fail_prefix_copy_ = false;
+        void* p = nullptr;
+        test_fail_planted_rc_ = cudaMalloc(&p, (size_t)-1);
+        test_fail_planted_peek_ = cudaPeekAtLastError();
+        ++test_fail_planted_count_;
+        return cudaErrorMemoryAllocation;
+    }
     for (int s = 0; s < cfg_.n_slots; ++s) {
         const int written = kv_pos_[(size_t)s];
         if (written <= 0) continue;
@@ -3005,60 +3138,6 @@ cudaError_t C3GpuEngine::ensure_kv_capacity_(int slot, int need, cudaStream_t st
                     }
                 }
     }
-    const cudaError_t sync_rc = cudaStreamSynchronize(stream);
-    if (sync_rc != cudaSuccess) {  // unwind the new buffers; the old state is untouched
-        unwind_new_buffers();
-        if (pool_freed_early) rebuild_pool();
-        return sync_rc;
-    }
-
-    // 3. The pool gives way (a relabel - the pinned store holds every expert's bytes), then
-    //    the old KV buffers - skipped when the OOM fallback already released the pool.
-    const size_t old_pool_bytes =
-        pool_freed_early ? pool_before_bytes : (size_t)resident_slots_ * expert_bytes_;
-    if (!pool_freed_early) {
-        lru_.reset(0, total_experts_);
-        free_dev_((void**)&d_expert_pool_, old_pool_bytes);
-        resident_slots_ = 0;
-    }
-    if (cfg_.kv_dtype == C3KvDtype::BF16) {
-        free_dev_((void**)&d_kv_, old_bf16_bytes);
-    } else {
-        free_dev_((void**)&d_kvq_data_, old_data_bytes);
-        free_dev_((void**)&d_kvq_scale_, old_scale_bytes);
-    }
-
-    // 4. The pool's new slot count: the old count minus the tier delta the KV growth paid
-    //    (the arithmetic the frees guarantee; no measurement, so the operator's reserve
-    //    slack stays untouched).  A shrinking retry lands the pool; zero slots leaves the
-    //    routed-expert misses to the ordinary failure path, and the log says so.
-    const size_t tier_delta = (size_t)(new_tier - old_tier) * kv_rate_ * slots;
-    size_t pool_slots = old_pool_bytes > tier_delta ? (old_pool_bytes - tier_delta) / expert_bytes_ : 0;
-    if (pool_slots > (size_t)total_experts_) pool_slots = (size_t)total_experts_;
-    while (pool_slots > 0 &&
-           alloc_dev_((void**)&d_expert_pool_, pool_slots * expert_bytes_) != cudaSuccess)
-        --pool_slots;
-    lru_.reset((int)pool_slots, total_experts_);
-    resident_slots_ = (int)pool_slots;
-
-    // 5. The swap and the log line.
-    if (cfg_.kv_dtype == C3KvDtype::BF16) {
-        d_kv_ = new_bf16;
-    } else {
-        d_kvq_data_ = new_data;
-        d_kvq_scale_ = new_scale;
-    }
-    kv_tier_ = new_tier;
-    // The captured graphs hold the old KV pointers and the old tier as a kernel argument -
-    // the next step recaptures lazily (the tail's slot-independent set included).
-    invalidate_graphs_();
-    std::fprintf(stderr,
-                 "[c3] kv tier %d -> %d (kv %.2f GiB, pool %d slots, hot experts re-stream on "
-                 "demand%s)\n",
-                 old_tier, new_tier,
-                 (double)((size_t)new_tier * kv_rate_ * slots) / (1024.0 * 1024.0 * 1024.0),
-                 (int)pool_slots,
-                 pool_freed_early ? "; the pool was released early to fit the step" : "");
     return cudaSuccess;
 }
 
@@ -3742,6 +3821,13 @@ void C3GpuEngine::graphs_fail_(cudaError_t rc) {
         if (cublas_ws_ != nullptr)
             cublasSetWorkspace(blas_.handle, nullptr, 0);
     }
+    // The capture failure's error is sticky until someone reads it, and the direct re-run
+    // this fail-open exists for must start clean.  Read what is pending: when it is not
+    // the rc just logged, log it too - then it is an error that was looked at.
+    const cudaError_t pending = cudaGetLastError();
+    if (pending != cudaSuccess && pending != rc)
+        std::fprintf(stderr, "[c3] graphs: the capture also left %s pending\n",
+                     cudaGetErrorString(pending));
     invalidate_graphs_();
 }
 

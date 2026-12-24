@@ -239,8 +239,12 @@ constexpr char kC3EngineVersion[] = "0.1.93.1";      // what --version prints an
 // ---- exit paths ---------------------------------------------------------------
 
 [[noreturn]] void die(const std::string& msg) {
-    std::printf("strata-cascade3: error: %s\n", msg.c_str());
-    std::fflush(stdout);
+    // stderr only: the server keeps the engine's stderr as the log (stdout is the protocol
+    // pipe), so a stdout-only reason is lost and the start looks transient - it retried
+    // three times with the reason never shown.  Nothing reads the stdout line (grepped
+    // terminal/, tools/, the ctests), and a stdout twin would print it twice in a
+    // terminal.  Exit code stays 2.
+    std::fprintf(stderr, "strata-cascade3: error: %s\n", msg.c_str());
     std::exit(2);
 }
 
@@ -3044,6 +3048,8 @@ public:
             if (pool_slots() == 0)
                 err += " (the VRAM expert pool is empty: --vram-experts-mb 0 leaves no slot for a "
                        "routed expert)";
+            const char* note = gpu::bridge::c3_gpu_bridge_last_note(eng_);
+            if (note[0] != '\0') err += std::string(" (") + note + ")";
             return false;
         }
         if (tok >= 0) {
@@ -4446,6 +4452,9 @@ private:
             if (rc != cudaSuccess) {
                 if (conv != nullptr) cudaFree(conv);
                 if (ssm != nullptr) cudaFree(ssm);
+                cudaGetLastError();  // the failed malloc's sticky last-error: the caller
+                                     // handles the skip (it only logs), so the next
+                                     // healthy launch must not report it
                 err = std::string("gpu prefix-cache checkpoint alloc: ") +
                       cudaGetErrorString(rc);
                 return false;
