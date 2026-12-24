@@ -188,6 +188,7 @@ class ChatParity(RemoteBase):
         self.assertTrue(body["engine"]["reachable"])
         self.assertEqual(body["engine"]["url"], self.upstream_base)
         self.assertEqual(body["model"], "qwen3.8-flash-next")
+        self.assertFalse(body["images"])                      # the mock engine's model reads no pictures
 
     def test_mcp_opt_in_without_a_tool_call_answers_normally(self):
         status, body = post(self.base, "/v1/chat/completions",
@@ -595,7 +596,7 @@ class ScriptedHost:
     repeats) and closes the connection.  There is no length (HTTP/1.0, as the real server), so a round without its end
     marker is what the front-end gets from a host whose process was killed."""
 
-    def __init__(self):
+    def __init__(self, **health):
         self.rounds, self.asked = [], 0
         host = self
 
@@ -613,7 +614,7 @@ class ScriptedHost:
 
             def do_GET(self):
                 self.answer("application/json", json.dumps({"status": "ok", "loaded": True, "model": "scripted",
-                                                            "max_context": CTX}).encode())
+                                                            "max_context": CTX, **health}).encode())
 
             def do_POST(self):
                 self.rfile.read(int(self.headers["Content-Length"]))
@@ -667,11 +668,12 @@ def message_events(*blocks, stop_reason=None, usage=None, **more):
 class ScriptedBase(unittest.TestCase):
     """One front-end in front of a ScriptedHost."""
 
+    HEALTH: dict = {}
     hub = None
 
     @classmethod
     def setUpClass(cls):
-        cls.host = ScriptedHost()
+        cls.host = ScriptedHost(**cls.HEALTH)
         cls.front_svc, cls.front_httpd, cls.base = make_server(RemoteEngine(cls.host.base), ByteTokenizer(),
                                                                hub=cls.hub)
 
@@ -838,6 +840,7 @@ class UnfinishedMcpCall(ScriptedBase):
 class PassedOn(ScriptedBase):
     """What the host reports beside the text reaches the front-end's client under the same names."""
 
+    HEALTH = {"images": True, "family": "qwen4"}
     FLAGS = {"strata_rejected_tool_calls": [{"name": "nope", "reason": "undeclared"}],
              "strata_unread_tool_markup": {"reason": "cut_off", "chars": 0}}
 
@@ -871,6 +874,13 @@ class PassedOn(ScriptedBase):
                     cached = last["usage"]["input_tokens_details"]["cached_tokens"]
                 self.assertEqual(cached, 80)
                 self.assertEqual({k: last.get(k) for k in self.FLAGS}, self.FLAGS)
+
+    def test_health_and_status_say_the_host_reads_pictures(self):
+        with urllib.request.urlopen(self.base + "/health", timeout=10) as r:
+            health = json.loads(r.read())
+        self.assertEqual((health["images"], health["family"]), (True, "qwen4"))
+        with urllib.request.urlopen(self.base + "/v1/status", timeout=10) as r:
+            self.assertTrue(json.loads(r.read())["vision"]["enabled"])
 
 
 class CliPlan(unittest.TestCase):
