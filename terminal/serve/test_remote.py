@@ -1,13 +1,14 @@
 """serve/test_remote.py - the `--engine remote` front-end against an in-process Strata server (mock
 engine): streaming and non-streaming parity on all three APIs, client-disconnect cancellation
-reaching the upstream's engine, the local MCP tool loop, and the honest unreachable-upstream
-behavior.  No GPU, no pack, no network beyond loopback.
+reaching the upstream's engine, the local MCP tool loop, what is not delegated (raw completions, the
+OpenCC filter), and the honest unreachable-upstream behavior.  No GPU, no pack, no network beyond loopback.
 
     python -m pytest serve/test_remote.py -v
 """
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -642,6 +643,36 @@ class LaunchFlags(unittest.TestCase):
         done = self.run_server("--engine-url", "http://127.0.0.1:8080", "--parallel", "2")
         self.assertEqual(done.returncode, 2)
         self.assertIn("--parallel", done.stderr)
+
+    def test_the_output_filter_flag_is_refused(self):
+        # --opencc: the delegated routes never pass through this server's filter, so the flag is the engine host's
+        done = self.run_server("--engine-url", "http://127.0.0.1:8080", "--opencc", "s2t")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("--opencc belongs to the engine host", done.stderr)   # (the usage text alone names every flag)
+
+    def test_a_filter_from_the_config_or_the_environment_is_said_to_be_off(self):
+        # "opencc" in a config or $STRATA_OPENCC, set for a local start, does not stop the front-end (no config key
+        # does): the start goes on, prints no "OpenCC output filter · <spec>" banner and says the filter is not
+        # applied.  The config's bad "think_eos_ban" ends the start a few lines after that step (exit 1), so the
+        # test leaves nothing serving.
+        import tempfile
+        for where in ("config", "environment"):
+            with self.subTest(where=where), tempfile.TemporaryDirectory() as temp:
+                cfg = Path(temp) / "remote-model.json"
+                cfg.write_text(json.dumps({"tokenizer": "pack/full/tokenizer",
+                                           "remote_url": f"http://127.0.0.1:{dead_port()}",
+                                           **({"opencc": "s2t"} if where == "config" else {}),
+                                           "think_eos_ban": "stop here"}), encoding="utf-8")
+                env = {k: v for k, v in os.environ.items() if k != "STRATA_OPENCC"}
+                if where == "environment":
+                    env["STRATA_OPENCC"] = "s2t"
+                done = subprocess.run([sys.executable, str(SERVER), "--engine", "remote", "--config", str(cfg),
+                                       "--host", "127.0.0.1", "--port", str(dead_port())],
+                                      capture_output=True, text=True, timeout=60, cwd=str(ROOT), env=env)
+                self.assertEqual(done.returncode, 1, done.stderr)
+                self.assertIn("think_eos_ban", done.stderr)           # the start got past the filter step
+                self.assertIn("OpenCC output filter (s2t) is not applied", done.stdout)
+                self.assertNotIn("OpenCC output filter ·", done.stdout)
 
     def test_the_config_remote_url_is_accepted(self):
         import tempfile

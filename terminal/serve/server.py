@@ -12173,7 +12173,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         for flag in ("--gpu", "--parallel", "--batch-groups", "--replicas", "--split-serve", "--lazy",
                      "--idle-unload", "--min-free-vram-mib", "--before-load", "--slot-save-path",
                      "--batch-telemetry", "--no-batch-telemetry", "--script", "--script-cycle",
-                     "--script-delay", "--tokenizer"):
+                     "--script-delay", "--tokenizer", "--opencc"):
             if flag in used_flags:
                 ap.error(f"--engine remote delegates the engine: {flag} belongs to the engine host")
     from strata_control import retired
@@ -12475,6 +12475,14 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             opencc_spec = (ROOT / "serve/server_parts/opencc.txt").read_text(encoding="utf-8").strip()
         except OSError:
             pass
+    if a.engine == "remote" and opencc_spec and opencc_spec.lower() not in ("off", "none", "false", "0"):   # (the off words of the check below)
+        # The delegated routes never pass through this server's filter (Service._run_opencc), so it is not built and
+        # no banner says it is on.  The --opencc flag is refused above with the engine host's other flags; a config
+        # key, $STRATA_OPENCC or opencc.txt set for a local start must not stop the front-end (that list refuses no
+        # config key), so they get this one line instead.
+        print(f"[strata] OpenCC output filter ({opencc_spec}) is not applied: this front-end delegates generation, "
+              "so the filter belongs to the engine host", flush=True)
+        opencc_spec = ""
     if opencc_spec and opencc_spec.lower() not in ("off", "none", "false", "0"):
         try:
             svc.opencc = open_converter(opencc_spec)
