@@ -25,14 +25,17 @@ in the PR draft.
       CMake entry.  CTest 23/23 green.  Note: at the plan line (scratch 240 MiB included)
       the 0-vs-512 delta is 96 experts, not the scratch-less 95 (the slack); 287 fewer at
       2048 matches the review's hand check.
-- [~] Step 3 — `fix(serve): an older strata-cascade3 starts without the saved reserve`:
-      in `cascade3_kind.py` an `exe_version()` probe in the `hy4_kind.probe()` shape
-      (`<exe> --version`, lib_dirs + quiet_crash_env, 10 s, cached per file (path, mtime,
-      size), compared with `_version_key`, min "0.1.93.3"), the drop-and-note in
-      `engine_args()` asked only when the option is present, and the kind test class faking
-      `subprocess.run` (newer / 0.1.93.1 / timeout; pair positions; inline form; no probe
-      without the option).
-      `.venv/bin/python -m pytest terminal/serve/test_cascade3_kind.py -q` green; commit; push.
+- [x] Step 3 — `fix(serve): an older strata-cascade3 starts without the saved reserve`
+      (98ab66425): `cascade3_kind.exe_version()` (the hy4 probe shape: `<exe> --version`,
+      lib_dirs + quiet_crash_env, 10 s, cached per file (path, mtime, size), one hardening
+      over hy4 — the exe is made absolute first, so a relative hand config cannot miss),
+      `knows_vram_reserve()` against "0.1.93.3" via `_version_key`, the drop-and-note in
+      `engine_args()` asked only when the option is present, and five kind tests faking
+      `subprocess.run` (keeps for 0.1.93.3; drops for 0.1.93.1 / empty / timeout / another
+      name, note once; no probe without the option; a value that merely holds the text
+      stays).  pytest 24 passed + 78 subtests; the real built binary answers 0.1.93.3 and
+      keeps the pair.
+- [~] Step 4 — `feat(cascade3): the metal road says the reserve does nothing, docs`
 - [ ] Step 4 — `feat(cascade3): the metal road says the reserve does nothing, docs`: the Metal
       one-line condition + message, and the `docs/CASCADE3.md` section (option, default,
       plan/pool agreement, too-big sentence, Metal line, Terminal note, 0.1.93.3 gate note).
