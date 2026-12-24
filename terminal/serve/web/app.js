@@ -1622,12 +1622,17 @@ function paintAnswer(bubble, html) {
     const current = previous;
     previous = current.nextSibling;
     if (current.isEqualNode(next)) continue;
-    // (this fork) a per-round thinking box is matched by its shell - summary title and data-round - not by its body:
-    // the body's text is written by fillRoundThinking after the paint, so an equality check would replace the box, and
-    // lose its scroll and open state, on every frame.  When the title changes (Thinking… → Thoughts) it is replaced.
+    // (this fork) a per-round thinking box is matched by its data-round alone, not by its body: the body's text is
+    // written by fillRoundThinking after the paint, so an equality check would replace the box, and lose its scroll, on
+    // every frame.  The box stays the element it was, and what the new shell says is set on it: the title
+    // (Thinking… → Thoughts) and `open` (a click on the box and the Show thinking switch reach it only through here).
     if (current.classList?.contains("think-round") && next.classList?.contains("think-round") &&
-        current.dataset.round === next.dataset.round &&
-        current.querySelector(".think-title").textContent === next.querySelector(".think-title").textContent) continue;
+        current.dataset.round === next.dataset.round) {
+      const title = current.querySelector(".think-title"), fresh = next.querySelector(".think-title").textContent;
+      if (title.textContent !== fresh) title.textContent = fresh;
+      if (current.open !== next.open) current.open = next.open;
+      continue;
+    }
     if (current.classList?.contains("tool-image") && next.classList?.contains("tool-image") &&
         current.querySelector("img")?.dataset.toolImage === next.querySelector("img")?.dataset.toolImage) continue;
     if (current.classList?.contains("st-code") && next.classList?.contains("st-code") &&
@@ -1644,8 +1649,8 @@ function paintAnswer(bubble, html) {
   while (previous) { const extra = previous; previous = extra.nextSibling; extra.remove(); }
 }
 // The round-thinking box (the thinking after a tool call, drawn below the call - this fork) is carried onto upstream's
-// paint layout: its empty shell is kept by paintAnswer (the shell HTML does not change while it streams) and its text
-// is written here after the answer is set, following the box's end the way upstream's page-follow does.
+// paint layout: its box is kept by paintAnswer (matched by data-round, whatever the new shell's title and `open`) and its
+// text is written here after the answer is set, following the box's end the way upstream's page-follow does.
 function fillRoundThinking(bubble, m) {
   bubble.querySelectorAll(":scope > details.think-round").forEach((d) => {
     const text = roundThinking(m, +d.dataset.round) || "";
@@ -1659,7 +1664,8 @@ function fillRoundThinking(bubble, m) {
 function updateAssistant(el, m, streaming) {
   if (m.imageTask) return;
   const det = el.querySelector("details.think");
-  if (m.reasoning) {
+  const first = firstThinking(m);      // (this fork) the top box is the first round only; all of m.reasoning when no tool was called
+  if (first) {
     det.hidden = false;
     // finishing a stopped reply thinks no further (#5508); thinking after a tool call is drawn below that call (this fork)
     const thinkingNow = streaming && !m.text && !(m.tools && m.tools.length) && !m.fromThinking;
@@ -1671,7 +1677,7 @@ function updateAssistant(el, m, streaming) {
     const body = el.querySelector(".thinking");
     if (det.open) {
       const follow = body.scrollHeight - body.scrollTop - body.clientHeight < 24;
-      if (body.textContent !== m.reasoning) body.textContent = m.reasoning;
+      if (body.textContent !== first) body.textContent = first;
       delete body.dataset.pending;
       if (follow && thinkingNow) body.scrollTop = body.scrollHeight;
     } else body.dataset.pending = "1";
