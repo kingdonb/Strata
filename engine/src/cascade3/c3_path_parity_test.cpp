@@ -1,8 +1,10 @@
 // engine/src/cascade3/c3_path_parity_test.cpp - the --path-parity report arithmetic, on the CPU
-// (no model, no GPU): the top-2 read's tie-break and gap, and the per-file report's counters,
-// flip records and max/mean abs on hand-checkable synthetic rows.
+// (no model, no GPU): the top-2 read's tie-break and gap, the per-file report's counters,
+// flip records and max/mean abs on hand-checkable synthetic rows, and the dump mode's
+// routing-id copy-out over chunks of unequal length.
 #include "c3_path_parity.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -57,6 +59,19 @@ static void test_top2() {
         check(t.top1 == 2 && near(t.gap, 1.0f), "runner-up before the winner");
     }
     {
+        // Element 0 is the clear winner: the runner-up is among the later elements, and it
+        // may sit right behind id 0 or at the end of the row.
+        std::vector<float> row = {5.0f, 1.0f, 2.0f};
+        const C3PathTop2 t = c3_path_top2(row.data(), row.size());
+        check(t.top1 == 0 && near(t.gap, 3.0f), "element 0 wins: gap = 5 - 2");
+        std::vector<float> next = {5.0f, 4.5f, 2.0f};
+        const C3PathTop2 u = c3_path_top2(next.data(), next.size());
+        check(u.top1 == 0 && near(u.gap, 0.5f), "element 0 wins, runner-up next to it: gap 0.5");
+        std::vector<float> pair = {-1.0f, -3.0f};
+        const C3PathTop2 v = c3_path_top2(pair.data(), pair.size());
+        check(v.top1 == 0 && near(v.gap, 2.0f), "element 0 wins, two negative elements: gap 2");
+    }
+    {
         std::vector<float> row = {7.5f};
         const C3PathTop2 t = c3_path_top2(row.data(), row.size());
         check(t.top1 == 0 && t.gap == 0.0f, "single-element row: id 0, gap 0");
@@ -102,9 +117,36 @@ static void test_report() {
           "the kept records are the file-order head");
 }
 
+static void test_chunk_routes() {
+    std::printf("c3_path_parity_test: the dump mode's routing ids, chunk by chunk\n");
+    // 3 MoE blocks, 2 ids a position; a 7-position prompt in chunks of 3, 3 and 1, the staging
+    // buffer sized for a full chunk and reused, as the mode does. Every id names its own
+    // [block][position][k], so an id in the wrong place or a missing one shows.
+    const size_t n_moe = 3, n = 7, chunk = 3, k_topk = 2;
+    const auto id = [](size_t b, size_t p, size_t k) {
+        return static_cast<int>(1000 * (b + 1) + 10 * p + k);
+    };
+    std::vector<int> staged(n_moe * chunk * k_topk, 0), ids(n_moe * n * k_topk, 0);
+    for (size_t pos = 0; pos < n; pos += chunk) {
+        const size_t take = std::min(chunk, n - pos);
+        for (size_t b = 0; b < n_moe; ++b)  // the engine's write: the chunk's own stride
+            for (size_t i = 0; i < take; ++i)
+                for (size_t k = 0; k < k_topk; ++k)
+                    staged[(b * take + i) * k_topk + k] = id(b, pos + i, k);
+        c3_path_put_chunk_routes(ids.data(), staged.data(), n_moe, n, pos, take, k_topk);
+    }
+    size_t wrong = 0;
+    for (size_t b = 0; b < n_moe; ++b)
+        for (size_t p = 0; p < n; ++p)
+            for (size_t k = 0; k < k_topk; ++k)
+                if (ids[(b * n + p) * k_topk + k] != id(b, p, k)) ++wrong;
+    check(wrong == 0, "every [block][position][k] holds its own id (3 + 3 + 1 positions)");
+}
+
 int main() {
     test_top2();
     test_report();
+    test_chunk_routes();
     std::printf(g_failures == 0 ? "c3_path_parity_test: all ok\n"
                                 : "c3_path_parity_test: %d FAILURES\n", g_failures);
     return g_failures == 0 ? 0 : 1;

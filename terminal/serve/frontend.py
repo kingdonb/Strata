@@ -117,8 +117,8 @@ class ChatTemplate:
 
     def render(self, messages: list[dict], tools: list[dict] | None = None, add_generation_prompt: bool = True,
                **kwargs) -> str:
-        # Cascade-3's template spells the history switch the other way round (`truncate_history_thinking`, and it
-        # truncates by default): a request that resolves preserve_thinking bridges into it under the template's own
+        # Cascade-3's template spells the history switch the other way round (`truncate_history_thinking`, off by
+        # default: it keeps the thinking): a request that resolves preserve_thinking bridges into it under the template's own
         # name, but only where the template names it - every other family renders exactly as before.
         if "truncate_history_thinking" not in kwargs and "preserve_thinking" in kwargs \
                 and "truncate_history_thinking" in self.source:
@@ -483,7 +483,7 @@ def preserve_kwargs(chat_template_kwargs) -> dict:
     the model is in the middle of).  A request that says nothing gets the template's own default (preserve), which
     is also the standard default, so this only ever narrows.
 
-    Cascade-3's template names the same switch inverted (`truncate_history_thinking`, truncating by default): a
+    Cascade-3's template names the same switch inverted (`truncate_history_thinking`, off by default): a
     request that names it gets it verbatim here, and ChatTemplate.render bridges `not keep` into it where the
     template reads that name (the client's own word always wins over the bridge)."""
     if not isinstance(chat_template_kwargs, dict):

@@ -2431,6 +2431,9 @@ int run(int argc, char** argv) {
         });
         reader.detach();
 
+        // Exactly the tokens the model has read: live_tokens.size() == s.pos whenever a request is planned.  A
+        // sampled token enters when it is fed, not when it is shown, so a reply's last token (shown, never fed)
+        // stays out and the next request that contains it reads it.
         std::vector<int> live_tokens;
 
         // T8-r1: the divergence restore.  A request that diverges from live_tokens resumes from the deepest
@@ -2511,7 +2514,8 @@ int run(int argc, char** argv) {
             PrefixPlan plan;
             plan.reuse = match_len(live_tokens, ids);
             if (prefix_reset) {
-                if (plan.reuse < live_tokens.size() || plan.reuse == 0) plan.full_reset = true;
+                if (plan.reuse < live_tokens.size() || plan.reuse == 0 || plan.reuse == ids.size())
+                    plan.full_reset = true;
                 else plan.eval_start = plan.reuse;
             } else {
                 plan = plan_prefix(live_tokens, prefix_chain, ids);
@@ -2624,7 +2628,6 @@ int run(int argc, char** argv) {
                 std::printf("T %d\n", cur_tok);
                 std::fflush(stdout);
                 ++produced;
-                live_tokens.push_back(cur_tok);
 
                 if (cur_tok == 248046 || cur_tok == 248044 || cur_tok == 151645 || cur_tok == 151643) {
                     finish = "stop";
@@ -2655,6 +2658,7 @@ int run(int argc, char** argv) {
                     int a = 0;
                     while (a < mtp_d && picks[(size_t) a] == drafts[(size_t) a]) ++a;
                     mtp_accepted += a;
+                    live_tokens.push_back(cur_tok);   // the window's row 0: the commit below always keeps it
                     int shown = 0;   // the window's draft rows whose tokens were shown
                     bool stopped = false;
                     for (int i = 0; i < a; ++i) {
@@ -2682,6 +2686,7 @@ int run(int argc, char** argv) {
                 }
 
                 forward_token(cx, pipes, m, s, cur_tok, ids_host, sk_force);
+                live_tokens.push_back(cur_tok);
                 cur_tok = sample_next(temperature, top_p);
             }
             if (mtp_offered > 0)

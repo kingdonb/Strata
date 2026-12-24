@@ -387,6 +387,7 @@ from serve import nemochonk_kind  # noqa: E402
 from serve import nemochonk_dialect  # noqa: E402
 from serve import nemochonk_images  # noqa: E402
 from serve import cascade3_kind  # noqa: E402
+from serve.frontend import _text_of  # noqa: E402  (Cascade-3's tool results)
 from serve import muse_kind  # noqa: E402
 from serve import muse_dialect  # noqa: E402
 from serve import dsv41_kind  # noqa: E402
@@ -5513,6 +5514,7 @@ def refuse_for_split(engine, req: dict) -> None:
     inkling_kind.refuse(engine, req)
     ling32_kind.refuse(engine, req)
     nemochonk_kind.refuse(engine, req)
+    cascade3_kind.refuse(engine, req)
     muse_kind.refuse(engine, req)
     dsv41_kind.refuse(engine, req)
     if not getattr(engine, "split_engine", False):
@@ -6106,6 +6108,8 @@ class Service:
     def has_vision(self) -> bool:
         """Whether this server can read images: either a separate vision encoder (Flash-Next)
         or an in-process Hy4-Flash / Inkling-2-Mini / Ling-3.2-Air / Qwen4 (strata-q4-lite) engine that reported `images=1`."""
+        if isinstance(getattr(self, "engine", None), RemoteEngine):
+            return self.engine.images               # --engine remote: what the engine host's /health said of its model
         if self.vision is not None:
             # A Strata engine started without --vision refuses every picture ("this engine was started without
             # --vision"): a start rule can take the switch out after the reader was made from the config's "vision"
@@ -7271,6 +7275,10 @@ class Service:
                 if why is not None:
                     print(f"[strata] a picture a tool returned was left out of the prompt: {why}", flush=True)
                     content[n] = {"type": "text", "text": f"[image omitted: {why}]"}
+            if getattr(self, "cascade3", False) and not images_of([m]):
+                # Cascade-3's template writes a tool message's content as it is, so a list would reach the model as Python
+                # text.  Only here: another family's template may write something around every part of the list.
+                m["content"] = _text_of(content)
         return fetched
 
     def forget_prompt(self, ids):
@@ -9835,7 +9843,7 @@ def make_handler(svc: Service):
                     reachable = health is not None
                     self._json(200, {"status": "ok" if reachable else "degraded",
                                      "max_context": svc.reported_ctx() if reachable else None,
-                                     "model": svc.model, "family": svc.family,
+                                     "model": svc.model, "family": svc.engine.family,
                                      "images": svc.has_vision(), "api_key": bool(svc.api_key),
                                      "image_generation": False,
                                      "loaded": svc.loaded(), "service": "strata",

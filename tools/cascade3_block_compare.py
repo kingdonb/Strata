@@ -6,8 +6,10 @@ writes (a 32-byte header: magic "C3PARDMP", a kind tag, three little-endian int3
 then the payload) and answers the 001113 ticket's comparison questions:
 
   rows A B             two rows_* dumps (one logits row per position): the first position
-                       whose rows differ at all, that position's max abs, and the overall
-                       max / mean abs - the run-to-run identity check (A.1/A.2).
+                       whose rows differ at all, that position's max abs, the overall max
+                       abs, and the mean over positions of each position's max abs (not the
+                       mean_abs --path-parity prints, which is over every logit) - the
+                       run-to-run identity check (A.1/A.2).
   blocks A B           two blocks_* dumps (53 points x rows x d_model; point 0 is the
                        trunk's input row, point 1 + b is the residual stream after block
                        b): the per-point max/mean table, the first point that differs at
@@ -16,12 +18,15 @@ then the payload) and answers the 001113 ticket's comparison questions:
   routes A B           two routes_* dumps (23 MoE blocks x rows x top_k int ids): the
                        first MoE block whose routing ids differ, or their equality.
 
+"identical" means every value compares equal: +0.0 equals -0.0, and a NaN counts as a
+difference even against itself. The sha256 lines are the byte check.
+
 All math runs in float64 on rows widened from float32 at read time; everything is
 in-memory (the dumps these experiments make are tens of MB).
 
 Exit codes: 0 a clean compare (a difference is a finding, not an error); 1 a refusal
-(wrong magic/kind, mismatched dims, truncated file) with the reason on stderr;
-2 usage or IO error.
+(wrong magic/kind, mismatched dims, truncated or unreadable file) with the reason on
+stderr; 2 usage error.
 """
 
 import argparse
@@ -84,7 +89,7 @@ def cmd_rows(a_path, b_path):
     print(f"  sha256 {a_path}: {sha256_file(a_path)}")
     print(f"  sha256 {b_path}: {sha256_file(b_path)}")
     if np.array_equal(a, b):
-        print("  identical: yes (bitwise)")
+        print("  identical: yes (every value equal)")
         return
     print("  identical: no")
     flat_a, flat_b = a.reshape(dims[0], -1), b.reshape(dims[0], -1)
@@ -92,7 +97,7 @@ def cmd_rows(a_path, b_path):
     first = int(np.argmax(row_diff))
     per_pos = np.abs(flat_a - flat_b).max(axis=1)
     print(f"  first differing position: {first} (its max abs {per_pos[first]:.6g})")
-    print(f"  overall max abs {per_pos.max():.6g} mean abs {per_pos.mean():.6g}")
+    print(f"  overall max abs {per_pos.max():.6g}, mean of per-position max abs {per_pos.mean():.6g}")
 
 
 def cmd_blocks(a_path, b_path, threshold):
@@ -106,16 +111,17 @@ def cmd_blocks(a_path, b_path, threshold):
     means = np.zeros(points)
     for p in range(points):
         d = np.abs(a[p] - b[p])
+        d[a[p] == b[p]] = 0.0  # inf - inf is NaN, but the values are equal
         maxes[p] = d.max()
         means[p] = d.mean()
         print(f"  {p:5d} | {maxes[p]:.6g} | {means[p]:.6g}")
-    diff_points = np.nonzero(maxes > 0.0)[0]
+    diff_points = np.nonzero(~(maxes == 0.0))[0]  # a NaN max is a difference too
     if diff_points.size == 0:
-        print("  identical: yes (bitwise, all points)")
+        print("  identical: yes (every value equal, all points)")
         return
     print(f"  identical: no; first differing point {int(diff_points[0])}"
           f" (block {diff_points[0] - 1})")
-    past = np.nonzero(maxes > threshold)[0]
+    past = np.nonzero(~(maxes <= threshold))[0]
     print(f"  first point past {threshold:g}: "
           + ("none" if past.size == 0 else f"{int(past[0])} (block {past[0] - 1})"))
     worst = int(np.argmax(means))

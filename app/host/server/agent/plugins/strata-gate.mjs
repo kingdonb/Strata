@@ -336,6 +336,9 @@ export function webDecision(exec, options = {}) {
   return { kind: 'ask', web: true, reason: `The assistant wants to open the web page ${clip(args.url, 200)}. The page's site sees the request.` };
 }
 
+/** Is this argument a yes to the tool? It reads the string "true" as true (strata_mcp.py check_schema), so everything but absent, null, false and "false" counts. */
+const yes = value => value !== undefined && value !== null && value !== false && value !== 'false';
+
 /**
  * The Strata engine tools in plain words. Status, models, logs and connection info only read (all local, 127.0.0.1).
  * An install without `confirm` (or `cancel`) is the tool's own plan-or-progress read: it changes nothing. A speed test
@@ -350,9 +353,14 @@ export function strataDecision(name, args) {
   if (name === 'strata_start') return { kind: 'ask', reason: `Start the Strata model${args.model ? ` ${clip(args.model, 80)}` : ' the tool picks (the most recently used)'} and wait until it answers (1-3 minutes)` };
   if (name === 'strata_stop') return { kind: 'ask', reason: 'Stop the running Strata model and free its memory. If this chat runs on that model, it cannot answer until the model is loaded again.' };
   if (name === 'strata_install') {
-    if (args.cancel === true) return { kind: 'ask', reason: 'Stop a running Strata install (what is downloaded already stays)' };
-    if (args.confirm === true) return { kind: 'ask', reason: 'Download and install a Strata model (tens of gigabytes; the plan the tool returned first names the model, size and free disk)' };
+    if (yes(args.cancel)) return { kind: 'ask', reason: 'Stop a running Strata install (what is downloaded already stays)' };
+    if (yes(args.confirm)) return { kind: 'ask', reason: 'Download and install a Strata model (tens of gigabytes; the plan the tool returned first names the model, size and free disk)' };
     return null;
+  }
+  if (name === 'strata_remove' || name === 'strata_reset_model') {
+    const model = `the installed model ${clip(args.model, 80)}`;
+    if (name === 'strata_remove') return { kind: 'ask', reason: yes(args.confirm) ? `Delete ${model} from this computer: its files (often tens of gigabytes) and its settings` : `Show what deleting ${model} would remove (nothing is deleted yet)` };
+    return { kind: 'ask', reason: yes(args.confirm) ? `Reset ${model}: its settings and saved tuning go, its model files stay` : `Show what resetting ${model} would remove (nothing is reset yet)` };
   }
   return { kind: 'ask', reason: `Use the Strata engine tool ${name.replace(/^strata_/, '').replace(/_/g, ' ')}` };
 }
@@ -425,7 +433,7 @@ export function planDecision(exec) {
     const args = exec.arguments && typeof exec.arguments === 'object' ? exec.arguments : {};
     const name = tool.slice(STRATA_SERVER.length);
     if (STRATA_READING.has(name)) return null;
-    if (name === 'strata_install' && args.confirm !== true && args.cancel !== true) return null;
+    if (name === 'strata_install' && !yes(args.confirm) && !yes(args.cancel)) return null;
     if (name === 'strata_benchmark') return null;
     return { kind: 'deny', reason: PLAN_REFUSAL };
   }

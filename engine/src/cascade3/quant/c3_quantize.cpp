@@ -25,7 +25,10 @@
 // Multi-D exact tensors are stored flattened, in the checkpoint's own row-major order; the
 // pack's exact entries carry rows = the element count and cols = 1. Only 2-D entries carry a
 // rows x cols meaning. Every tensor's data starts 16-byte aligned (pad the reader never
-// sees: data_bytes stays exact).
+// sees: data_bytes stays exact).  --align-experts N also starts each routed expert on a
+// multiple of N bytes; without it the layout is unchanged.  The header keeps its 8 zero
+// reserved bytes: a build from before the flag loads an aligned pack, because every offset
+// comes from the table.
 //
 // One tensor is in memory at a time. The largest (embeddings / lm_head, 131072 x 2688) peaks
 // around 2.1 GB with its FP32 staging buffer on the Q4G32 path; everything else is far
@@ -81,6 +84,7 @@ struct Options {
     bool q8_trunk_no_embed = false;
     std::string expert_dtype = "q4g32";  // the routed-expert format (trunk and exact tensors unaffected)
     uint8_t expert_code = kC3Q4DtypeQ4G32;
+    uint64_t align_experts = 0;  // each routed expert starts on a multiple of it (0: off)
     bool dry_run = false;
 };
 
@@ -164,6 +168,12 @@ int usage(int rc) {
         "                        (3.5 bpw, dtype 4) or q2g64a (2.5 bpw, dtype 5).  The trunk and the\n"
         "                        exact tensors keep their dtypes in every mode; expert widths must\n"
         "                        divide by 64 for the affine formats\n"
+        "  --align-experts N     start each routed expert (its two matrices, back to back) on a\n"
+        "                        file offset that is a multiple of N bytes: 0 (the default, the\n"
+        "                        16-byte layout) or a power of two from 16 to 1073741824; 16384 is\n"
+        "                        one Apple Silicon page.  Only zero padding is added; the header\n"
+        "                        keeps its 8 zero reserved bytes, so a build from before the flag\n"
+        "                        loads the pack (it reads every offset from the table)\n"
         "  --dry-run             classify and size everything, write nothing\n"
         "  -h, --help            this text\n"
         "\n"
@@ -244,6 +254,7 @@ struct Job {
     uint64_t data_offset = 0;
     uint64_t data_bytes = 0;
     uint8_t dtype = kC3Q4DtypeFP32;
+    bool expert = false;  // a routed-expert projection (the role, whatever its dtype)
 };
 
 // What the pack holds, computed straight from the job list (no write needed).
@@ -498,6 +509,23 @@ int main(int argc, char** argv) {
                              opt.expert_dtype.c_str());
                 return usage(2);
             }
+        } else if (arg == "--align-experts") {
+            if (i + 1 >= argc) return usage(2);
+            const std::string v = argv[++i];
+            uint64_t n = 0;
+            bool digits = !v.empty() && v.size() <= 10;  // 10 digits cannot overflow the uint64
+            for (const char c : v) {
+                if (std::isdigit(static_cast<unsigned char>(c)) == 0) digits = false;
+                n = n * 10u + static_cast<uint64_t>(static_cast<unsigned char>(c) - '0');
+            }
+            if (!digits || !c3_q4g32_expert_align_ok(n)) {
+                std::fprintf(stderr,
+                             "c3_quantize: --align-experts is 0 or a power of two from 16 to "
+                             "1073741824 (bytes), not '%s'\n",
+                             v.c_str());
+                return usage(2);
+            }
+            opt.align_experts = n;
         } else if (arg == "--dry-run") {
             opt.dry_run = true;
         } else if (!arg.empty() && arg[0] == '-') {
@@ -585,6 +613,7 @@ int main(int argc, char** argv) {
                             std::to_string(t->shape.size()) + " dims (want 2)");
             j.rows = t->shape[0];
             j.cols = t->shape[1];
+            j.expert = role == Role::kExpertQ4;
             if (role == Role::kExpertQ4) j.dtype = opt.expert_code;
             const int eff_cols = static_cast<int>(j.cols);
             const bool cols_ok = j.dtype == kC3Q4DtypeQ3G64A ? c3_q3g64a_cols_ok(eff_cols)
@@ -630,10 +659,28 @@ int main(int argc, char** argv) {
         jobs.push_back(std::move(j));
     }
 
-    // the layout: header, table, then 16-byte-aligned data runs
+    // the layout: header, table, then 16-byte-aligned data runs.  --align-experts moves the
+    // first tensor of each routed expert (the name up to its '.experts.N') on to a multiple of
+    // N; the expert's other matrix follows on the usual 16 bytes, so one expert stays one run.
+    // Nothing is padded after the last tensor.  All uint64: the real pack's offsets pass 4 GiB.
     uint64_t off = kC3Q4HeaderBytes + static_cast<uint64_t>(jobs.size()) * kC3Q4EntryBytes;
+    uint64_t align_pad = 0;       // the bytes --align-experts adds, over the 16-byte layout
+    uint64_t aligned_experts = 0;
+    std::string open_expert;
     for (Job& j : jobs) {
         j.data_offset = (off + 15ull) & ~15ull;
+        if (opt.align_experts != 0 && j.expert) {
+            // classify() gave the role to names ending in .up_proj.weight / .down_proj.weight
+            const std::string key =
+                j.name.substr(0, j.name.rfind('.', j.name.rfind("_proj.weight")));
+            if (key != open_expert) {
+                const uint64_t at = c3_q4g32_align_up(j.data_offset, opt.align_experts);
+                align_pad += at - j.data_offset;
+                j.data_offset = at;
+                open_expert = key;
+                ++aligned_experts;
+            }
+        }
         off = j.data_offset + j.data_bytes;
     }
 
@@ -682,6 +729,12 @@ int main(int argc, char** argv) {
                 gib(st.expert_q_bytes).c_str(), ratio);
     std::printf("  pack size: %s B (header %d B + table %d B/entry + data)\n", gib(total).c_str(),
                 static_cast<int>(kC3Q4HeaderBytes), static_cast<int>(kC3Q4EntryBytes));
+    if (opt.align_experts != 0)  // in exact bytes: the size line above does not count padding
+        std::printf("  expert alignment: %llu B: %llu routed experts start on a multiple of it, "
+                    "%llu B of zero padding added\n",
+                    static_cast<unsigned long long>(opt.align_experts),
+                    static_cast<unsigned long long>(aligned_experts),
+                    static_cast<unsigned long long>(align_pad));
 
     if (opt.dry_run) return 0;
 
@@ -694,15 +747,17 @@ int main(int argc, char** argv) {
     }
     size_t done = 0;
     uint64_t pos = head.size();  // the stream position; the table's offsets are 16-aligned
-    static const char zeros[16] = {0};
+    static const char zeros[4096] = {0};
     for (const Job& j : jobs) {
-        if (j.data_offset > pos) {  // the alignment pad between the table / tensors
-            const uint64_t pad = j.data_offset - pos;
-            if (!write_all(f, zeros, static_cast<size_t>(pad), "the alignment pad", err)) {
+        // the alignment pad between the table / tensors (up to --align-experts' N, in pieces)
+        for (uint64_t pad = j.data_offset > pos ? j.data_offset - pos : 0; pad > 0;) {
+            const size_t n = static_cast<size_t>(std::min<uint64_t>(pad, sizeof zeros));
+            if (!write_all(f, zeros, n, "the alignment pad", err)) {
                 f.close();
                 std::remove(opt.out.c_str());
                 return fail(err);
             }
+            pad -= n;
         }
         if (!write_tensor(f, j, src, err)) {
             f.close();

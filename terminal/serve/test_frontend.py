@@ -559,16 +559,17 @@ class BakedPreserveThinking(unittest.TestCase):
 
 
 class TruncateHistoryThinkingBridge(unittest.TestCase):
-    """Cascade-3's template names the history switch the other way round (`truncate_history_thinking`, and it
-    truncates by default), so a client's or the shared settings' preserve_thinking did nothing there: the history's
-    thinking was cut and the prompt left the conversation cache every turn.  preserve_thinking now bridges into it
-    under the template's own name, only where the template names it; a request that names
-    truncate_history_thinking itself is never overridden."""
+    """Cascade-3's template names the history switch the other way round (`truncate_history_thinking`, off by default:
+    it keeps the history's thinking), so a client's or the shared settings' preserve_thinking did nothing there: with
+    false the thinking stayed.  preserve_thinking now bridges into it under the template's own name, only where the
+    template names it; a request that names truncate_history_thinking itself is never overridden."""
 
     _TEMPLATE = (
+        # the model's own line: without the switch nothing is cut
+        "{%- set truncate_history_thinking = truncate_history_thinking if truncate_history_thinking is defined else False %}\n"
         "{%- for message in messages %}\n"
         "{%- if message.role == \"assistant\" %}\n"
-        "{%- if truncate_history_thinking is defined and truncate_history_thinking is not true %}\n"
+        "{%- if not truncate_history_thinking %}\n"
         "{{- '<|im_start|>assistant\\n<smallthink>' + (message.reasoning_content or '') + '</smallthink>\\n' + (message.content or '') }}\n"
         "{%- else %}\n"
         "{{- '<|im_start|>assistant\\n' + (message.content or '') }}\n"
@@ -610,13 +611,14 @@ class TruncateHistoryThinkingBridge(unittest.TestCase):
         self.assertIn("first answer", prompt)                     # the answer itself stays
 
     def test_the_text_form_bridges_the_same(self):
-        prompt, kw = self.render(preserve_thinking="true")
-        self.assertIn("<smallthink>OLD THINKING</smallthink>", prompt)
+        prompt, _ = self.render(preserve_thinking="false")
+        self.assertNotIn("OLD THINKING", prompt)
+        self.assertIn("first answer", prompt)
 
     def test_no_preserve_keeps_the_template_default(self):
         prompt, kw = self.render()
         self.assertNotIn("truncate_history_thinking", kw)
-        self.assertNotIn("OLD THINKING", prompt)
+        self.assertIn("<smallthink>OLD THINKING</smallthink>", prompt)
 
     def test_an_explicit_switch_is_never_overridden(self):
         prompt, kw = self.render(preserve_thinking=True, truncate_history_thinking=True)
@@ -635,8 +637,10 @@ class TruncateHistoryThinkingBridge(unittest.TestCase):
         ]
         messages, tools, kw = anthropic_to_messages(
             {"model": "m", "max_tokens": 8, "messages": history,
-             "chat_template_kwargs": {"preserve_reasoning": True}}, False)
-        self.assertIn("<smallthink>OLD THINKING</smallthink>", self.template.render(messages, tools=tools, **kw))
+             "chat_template_kwargs": {"preserve_reasoning": False}}, False)
+        prompt = self.template.render(messages, tools=tools, **kw)
+        self.assertNotIn("OLD THINKING", prompt)
+        self.assertIn("first answer", prompt)
 
     def test_the_bridge_is_applied_at_the_template_not_in_the_kwargs(self):
         from serve.frontend import preserve_kwargs

@@ -40,19 +40,28 @@ class WebFollow(unittest.TestCase):
         self.assertFalse(self.follow(40, True, 20))
 
     def box(self, steps):
-        """This fork: followText on a stand-in box 420 px tall whose content grows 30 px per text; `steps` is a list
-        of reader scrollTop values (None = the reader leaves it). Returns the distance from the end after each step."""
-        fn = between(self.src, "function followText", "function updateAssistant")
-        js = self.rule + fn + """
-const box = {clientHeight: 420, scrollHeight: 420, top: 0, n: 0,          // like a browser: scrollTop stays inside 0..scrollHeight-clientHeight
+        """This fork: the page's fillRoundThinking on a stand-in round box 420 px tall whose content grows 30 px per
+        piece of thinking; `steps` is a list of reader scrollTop values (None = the reader leaves it). Returns the
+        distance from the end after each step.  (It drove the fork's followText before upstream's redesign of the page,
+        v0.2.41; fillRoundThinking holds that rule now.)"""
+        fn = (between(self.src, "function splitThinking", "function roundThinkingHtml") +
+              between(self.src, "function fillRoundThinking", "function updateAssistant"))
+        js = fn + """
+const box = {clientHeight: 420, scrollHeight: 420, top: 0, n: 0, text: "",          // like a browser: scrollTop stays inside 0..scrollHeight-clientHeight
              get scrollTop() { return this.top; }, set scrollTop(v) { this.top = Math.max(0, Math.min(v, this.scrollHeight - this.clientHeight)); },
-             set textContent(t) { this.n++; this.scrollHeight = Math.max(420, this.n * 30); this.scrollTop = this.top; }};
+             get textContent() { return this.text; },
+             set textContent(t) { this.text = t; this.n++; this.scrollHeight = Math.max(420, this.n * 30); this.scrollTop = this.top; }};
+const round = {dataset: {round: "0"}, querySelector: (s) => s === ".thinking" ? box : null};
+const bubble = {querySelectorAll: (s) => s === ":scope > details.think-round" ? [round] : []};
+const m = {reasoning: "plan", tools: [{rat: 4}]};                         // one call; what is thought after it goes into the box
 const out = [];
 for (const reader of %s) {
   if (reader !== null) box.scrollTop = reader;
-  followText(box, "x");
+  m.reasoning += "\\nx";
+  fillRoundThinking(bubble, m);
   out.push(box.scrollHeight - box.scrollTop - box.clientHeight);
 }
+if (box.n !== out.length || box.text !== m.reasoning.slice(5)) throw new Error("the box does not hold the round: " + box.n + " writes");
 console.log(JSON.stringify(out));""" % json.dumps(steps)
         out = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)
@@ -64,8 +73,12 @@ console.log(JSON.stringify(out));""" % json.dumps(steps)
     def test_the_thinking_box_lets_go_when_the_reader_scrolls_up_inside_it(self):
         out = self.box([None] * 30 + [100] + [None] * 5)
         self.assertGreater(out[-1], 24, "scrolled up inside the box: it is not pulled back")
-        self.assertIn("followText(body, first)", self.src, "the streaming thinking uses it")
-        self.assertIn("followText(body, text)", self.src, "and each later round's box")
+        self.assertEqual(out[30:], [410 + 30 * i for i in range(6)], "it stays where the reader put it while the text grows")
+        self.assertIn("fillRoundThinking(bubble, m);", self.src, "each later round's box is filled this way after every paint")
+
+    def test_the_thinking_box_follows_again_when_the_reader_comes_back_to_its_end(self):
+        out = self.box([None] * 30 + [100] + [None] * 3 + [10_000] + [None] * 3)
+        self.assertEqual(out[34:], [0] * 4, "back within 24 px of the end, it follows")
 
     def test_back_at_the_bottom_it_follows_again(self):
         self.assertTrue(self.follow(0, False, 10_000))
