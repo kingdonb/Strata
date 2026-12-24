@@ -2280,7 +2280,7 @@ class Runner:
                 if want.is_file() and not any(g.resolve() == want for g in model_files):
                     return False
                 if s.data_dir:
-                    packs = [Path(args[i + 1]) for i, a in enumerate(args[:-1]) if a == "--pack"]
+                    packs = [Path(cfg.get("tokenizer_dir") or args[i + 1]) if args[i + 1].lower().endswith(".c3q") else Path(args[i + 1]) for i, a in enumerate(args[:-1]) if a == "--pack"]      # kingdonb fork: a .c3q is the person's file itself
                     return all(_inside(pk.resolve(), Path(s.data_dir).expanduser().resolve()) for pk in packs)
                 return True
             from strata_control import discovery

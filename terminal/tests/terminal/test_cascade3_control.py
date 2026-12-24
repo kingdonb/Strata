@@ -550,7 +550,10 @@ class TestCascade3OwnPack(unittest.TestCase):
             args = r.setup_args()
             self.assertEqual(args[args.index("--gguf-dir") + 1], str(self.own))
         self.run_setup(131072, gguf_dir=str(self.own))
-        self.assertTrue(r.installed_serves_request(self.path))
+        for folder, same in ((None, True), (self.data, True), (self.data.parent / "elsewhere", False)):      # --data-dir too: the folder of Strata's own part counts
+            r.s.data_dir = folder and str(folder)
+            self.assertIs(r.installed_serves_request(self.path), same, folder)
+        r.s.data_dir = None
         other = self.own.with_name("other.c3q")
         other.write_bytes(small_pack())
         r.s.model_path = str(other)
