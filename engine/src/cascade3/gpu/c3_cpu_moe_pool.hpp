@@ -115,6 +115,14 @@ public:
     // immediately (the passes already ran on the calling thread).
     void wait();
 
+    // Probe (the on-card tests' join check, not a sync point): true when every dispatched
+    // epoch's pass-2 has completed, i.e. no dispatch is in flight.  Read only between
+    // wait() and the next start_async.
+    bool idle() const {
+        return p2_done_.load(std::memory_order_acquire) >=
+               gen_.load(std::memory_order_acquire);
+    }
+
 private:
     enum : uint32_t {
         kPhaseRun = 1,    // pass 1 claimable

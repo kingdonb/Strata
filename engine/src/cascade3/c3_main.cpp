@@ -141,6 +141,7 @@
 #include "c3_config.hpp"
 #include "c3_prefix_cache.hpp"
 #include "c3_host_snap_cache.hpp"
+#include "c3_fatal_gpu.hpp"  // the CUDA road's fatal-error rule (the sites below decide fatal first)
 #include "c3_logits_dump.hpp"  // the pack-quality dump mode's file format (c3_logits_dump.hpp owns it)
 #include "c3_path_parity.hpp"  // the --path-parity report's row math (c3_path_parity.hpp owns it)
 #include "plan/c3_memory_plan.hpp"
@@ -2817,6 +2818,10 @@ public:
     // path; temperature > 0 samples on the card (the exact host sampler answers the -1 rows).
     bool step(const c3serve::C3GenRequest& req, const std::vector<int>& generated, int& next_id,
               std::string& err) {
+        // The fatal-road injection hook (a test hook, off when unset): fires before any
+        // other logic so a weights-unloaded engine reaches the road too.
+        if (c3_inject_fatal_now())
+            c3_die_gpu_fatal("injected (C3_INJECT_FATAL): an illegal memory access was encountered");
         if (!loaded_) {
             err = "model_not_loaded";
             return false;
@@ -2846,6 +2851,7 @@ public:
                 if (rc != 0) {
                     err = std::string("gpu prefix-cache restore: ") +
                           cudaGetErrorString(static_cast<cudaError_t>(rc));
+                    if (c3_gpu_fatal_text(err)) c3_die_gpu_fatal(err);
                     return false;
                 }
                 gpu::bridge::c3_gpu_bridge_set_kv_pos(eng_, cur_slot_, static_cast<int>(reuse));
@@ -3045,6 +3051,7 @@ public:
                                                                          &tok, stream_);
         if (rc != 0) {
             err = std::string("gpu decode_step: ") + cudaGetErrorString(static_cast<cudaError_t>(rc));
+            if (c3_gpu_fatal_text(err)) c3_die_gpu_fatal(err);
             if (pool_slots() == 0)
                 err += " (the VRAM expert pool is empty: --vram-experts-mb 0 leaves no slot for a "
                        "routed expert)";
@@ -4412,6 +4419,7 @@ private:
         const int rc = gpu::bridge::c3_gpu_bridge_reset_slot(eng_, slot, stream_);
         if (rc != 0) {
             err = "gpu reset_slot: " + std::string(cudaGetErrorString(static_cast<cudaError_t>(rc)));
+            if (c3_gpu_fatal_text(err)) c3_die_gpu_fatal(err);
             return false;
         }
         return true;
@@ -4477,14 +4485,18 @@ private:
     bool save_slot_checkpoint_(const std::vector<int>& tokens, std::string& err) {
         const size_t slot = static_cast<size_t>(cur_slot_);
         size_t pair = 0;
-        if (!take_ckpt_pair_(pair, err)) return false;
+        if (!take_ckpt_pair_(pair, err)) {
+            if (c3_gpu_fatal_text(err)) c3_die_gpu_fatal(err);
+            return false;
+        }
         float* conv = ckpt_pools_[slot].conv[pair];
         float* ssm = ckpt_pools_[slot].ssm[pair];
         int rc = gpu::bridge::c3_gpu_bridge_save_slot_states(eng_, cur_slot_, conv, ssm, stream_);
         if (rc != 0) {
-            ckpt_pools_[slot].free_pairs.push_back(pair);  // the save failed: the pair stays free
             err = std::string("gpu prefix-cache save: ") +
                   cudaGetErrorString(static_cast<cudaError_t>(rc));
+            if (c3_gpu_fatal_text(err)) c3_die_gpu_fatal(err);
+            ckpt_pools_[slot].free_pairs.push_back(pair);  // the save failed: the pair stays free
             return false;
         }
         size_t evicted = kC3PrefixRingNoTag;
@@ -4521,6 +4533,7 @@ private:
             }
             std::string alloc_err;
             if (!take_ckpt_pair_(pair, alloc_err)) {
+                if (c3_gpu_fatal_text(alloc_err)) c3_die_gpu_fatal(alloc_err);
                 std::fprintf(stderr, "[c3] prefix_cache: interior checkpoint skipped: %s\n",
                              alloc_err.c_str());
                 return;
@@ -4529,6 +4542,9 @@ private:
         const int rc = gpu::bridge::c3_gpu_bridge_save_slot_states(
             eng_, cur_slot_, ckpt_pools_[slot].conv[pair], ckpt_pools_[slot].ssm[pair], stream_);
         if (rc != 0) {
+            const std::string save_err = std::string("gpu prefix-cache save: ") +
+                                         cudaGetErrorString(static_cast<cudaError_t>(rc));
+            if (c3_gpu_fatal_text(save_err)) c3_die_gpu_fatal(save_err);
             std::fprintf(stderr, "[c3] prefix_cache: interior checkpoint skipped: %s\n",
                          cudaGetErrorString(static_cast<cudaError_t>(rc)));
             // The reused pair may have lost its bytes to the failed copy: the entry cannot
@@ -4608,6 +4624,7 @@ private:
         if (rc != 0) {
             err = std::string("gpu host-snap live save: ") +
                   cudaGetErrorString(static_cast<cudaError_t>(rc));
+            if (c3_gpu_fatal_text(err)) c3_die_gpu_fatal(err);
             return false;
         }
         return true;
@@ -4641,6 +4658,7 @@ private:
         if (rc != 0) {
             err = std::string("gpu host-snap checkpoint save: ") +
                   cudaGetErrorString(static_cast<cudaError_t>(rc));
+            if (c3_gpu_fatal_text(err)) c3_die_gpu_fatal(err);
             return false;
         }
         return true;
@@ -4687,6 +4705,7 @@ private:
         if (rc != 0) {
             err = std::string("gpu host-snap restore: ") +
                   cudaGetErrorString(static_cast<cudaError_t>(rc));
+            if (c3_gpu_fatal_text(err)) c3_die_gpu_fatal(err);
             return false;
         }
         gpu::bridge::c3_gpu_bridge_set_kv_pos(eng_, cur_slot_, static_cast<int>(reuse));
@@ -4715,6 +4734,7 @@ private:
                                                                  need_logits);
         if (rc != 0) {
             err = std::string("gpu decode_step: ") + cudaGetErrorString(static_cast<cudaError_t>(rc));
+            if (c3_gpu_fatal_text(err)) c3_die_gpu_fatal(err);
             if (pool_slots() == 0)
                 err += " (the VRAM expert pool is empty: --vram-experts-mb 0 leaves no slot for a "
                        "routed expert)";
@@ -4751,6 +4771,7 @@ private:
                                                        need_logits);
         if (rc != 0) {
             err = std::string("gpu prefill_chunk: ") + cudaGetErrorString(static_cast<cudaError_t>(rc));
+            if (c3_gpu_fatal_text(err)) c3_die_gpu_fatal(err);
             if (pool_slots() == 0)
                 err += " (the VRAM expert pool is empty: --vram-experts-mb 0 leaves no slot for a "
                        "routed expert)";

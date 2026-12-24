@@ -264,6 +264,18 @@ if(STRATA_CASCADE3_MAIN)
     target_compile_options(c3_die_stderr_test PRIVATE
         $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
         $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+    # The fatal-GPU road: the decision (c3_gpu_fatal_text), the end (c3_die_gpu_fatal
+    # under fork) and the whole road on the built binary (C3_INJECT_FATAL=1: the engine
+    # ends with the server's line and exit 3).  The road part needs the card to start the
+    # engine and reports SKIP where the start is refused (the Fork check has no card);
+    # the add_test lives in the tests block below.
+    add_executable(c3_fatal_gpu_test c3_fatal_gpu_test.cpp)
+    add_dependencies(c3_fatal_gpu_test strata-cascade3)
+    target_compile_definitions(c3_fatal_gpu_test PRIVATE
+        C3_FATAL_TEST_BINARY="$<TARGET_FILE:strata-cascade3>")
+    target_compile_options(c3_fatal_gpu_test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
+        $<$<CXX_COMPILER_ID:MSVC>:/W4>)
   endif()
   if("CUDA" IN_LIST _c3_main_languages)
     if(TARGET c3_gpu_engine)
@@ -316,5 +328,9 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR OR STRATA_BUILD_TESTS)
   if(TARGET c3_die_stderr_test)
     add_test(NAME c3_die_stderr_test COMMAND c3_die_stderr_test)
     set_tests_properties(c3_die_stderr_test PROPERTIES TIMEOUT 60)
+  endif()
+  if(TARGET c3_fatal_gpu_test)
+    add_test(NAME c3_fatal_gpu_test COMMAND c3_fatal_gpu_test)
+    set_tests_properties(c3_fatal_gpu_test PROPERTIES TIMEOUT 120)
   endif()
 endif()

@@ -3213,6 +3213,22 @@ cudaError_t C3GpuEngine::restore_slot_kv_prefix(int slot, const void* src_host, 
     return cudaStreamSynchronize(stream);
 }
 
+// Joins the CPU-miss workers on every way out of run_expert_section_'s overlap road.
+// The dispatch hands the workers a job array on that function's stack; a C3_GPU_CUDA_CHECK
+// failure between start_async and the join must not return while the workers still read
+// the array and write their outputs - the guard waits in its destructor on every early
+// return.  The buffers the workers touch: the job array (stack - the guard is declared
+// AFTER it, so it is destroyed first and a reorder cannot silently bring the fault back),
+// h_expert_store_ (the pinned store, job->expert), h_x_norm_ (the pinned x_norm row) and
+// h_cpu_moe_out_ (the output rows) - engine members, alive longer than any call.
+struct C3CpuMissJoin {
+    C3CpuMoePool* pool = nullptr;
+    bool armed = false;
+    ~C3CpuMissJoin() {
+        if (armed && pool != nullptr) pool->wait();
+    }
+};
+
 // ---- the decode CUDA Graphs' methods (STRATA_C3_CUDA_GRAPHS) ----
 //
 // One decode step's trunk, cut at its MoE routing syncs, is 23 static stretches (segments)
@@ -3317,6 +3333,7 @@ cudaError_t C3GpuEngine::run_expert_section_(int slot, int moe_idx, cudaStream_t
         int miss_slot[E::kTopK];
         int cpu_miss_k[E::kTopK];
         C3CpuExpertJob cpu_jobs[E::kTopK];
+        C3CpuMissJoin cpu_miss_join;  // after cpu_jobs: destroyed first, joins the workers
         int n_miss = 0, n_cpu = 0, n_pooled = 0, fail_m = -1;
         for (int k = 0; k < E::kTopK; ++k) {
             gids[k] = expert_gid(moe_idx, h_stage_[k]);
@@ -3347,10 +3364,13 @@ cudaError_t C3GpuEngine::run_expert_section_(int slot, int moe_idx, cudaStream_t
         // The CPU misses start before any GPU enqueue: the workers crunch the
         // pinned store while the main thread builds the stream below, and wait()
         // only runs at the block's end, after all of it.
-        if (n_cpu > 0)
+        if (n_cpu > 0) {
             cpu_pool_.start_async(cpu_jobs, n_cpu, h_x_norm_, d_model,
                                   E::kMoeIntermediate,
                                   quant::c3_q4g32_row_bytes(d_model));
+            cpu_miss_join.pool = &cpu_pool_;
+            cpu_miss_join.armed = true;  // every early return from here joins the workers
+        }
         for (int m = 0; m < n_miss; ++m) {
             const int k = miss_k[m];
             const C3GpuExpertLru::Acquired acq = lru_.acquire(gids[k]);
@@ -3370,6 +3390,13 @@ cudaError_t C3GpuEngine::run_expert_section_(int slot, int moe_idx, cudaStream_t
         if (fail_m >= 0) return cudaErrorInvalidValue;  // every slot pinned: a caller bug
         // The first two miss copies start now, so PCIe runs under the compute below.
         for (int m = 0; m < n_miss && m < 2; ++m) {
+            if (test_fail_miss_copy_ && m == 0) {
+                // The test hook's planted failure (the recovery tests' style): the site
+                // returns before its copy - exactly the early return the join guard
+                // must survive.  A plain invalid-value keeps the context alive.
+                test_fail_miss_copy_ = false;
+                return cudaErrorInvalidValue;
+            }
             C3_GPU_CUDA_CHECK(cudaMemcpyAsync(
                 d_expert_pool_ + (size_t)miss_slot[m] * expert_bytes_,
                 h_expert_store_ + (size_t)gids[miss_k[m]] * expert_bytes_,
@@ -3433,6 +3460,7 @@ cudaError_t C3GpuEngine::run_expert_section_(int slot, int moe_idx, cudaStream_t
         // whole token's six rows exactly as the all-GPU path built them.
         if (n_cpu > 0) {
             cpu_pool_.wait();
+            cpu_miss_join.armed = false;  // joined: the destructor below has nothing to do
             for (int c = 0; c < n_cpu; ++c) {
                 const int k = cpu_miss_k[c];
                 C3_GPU_CUDA_CHECK(cudaMemcpyAsync(

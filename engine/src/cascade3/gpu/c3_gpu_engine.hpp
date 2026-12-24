@@ -826,6 +826,22 @@ public:
     // Arm the KV-growth prefix copy to fail once: the next ensure_kv_capacity_ copy walk
     // fails its first memcpy the same planted way, then disarms itself.
     void test_fail_prefix_copy() { test_fail_prefix_copy_ = true; }
+    // Arm the overlap road's first post-start_async site (the first miss copy) to fail
+    // once with a plain invalid-value error - the early return the CPU-miss join guard
+    // must survive (the recovery tests' red).  Self-disarming; the context stays alive.
+    void test_fail_miss_copy() { test_fail_miss_copy_ = true; }
+    // The CPU-miss pool's join probe (the guard test): true when the workers are joined.
+    bool test_cpu_miss_idle() const { return cpu_pool_.idle(); }
+    // The overlap road's direct entry (the guard test calls it with its own routing
+    // staged - no decode step, no trunk weights beyond the MoE shared buffers).
+    cudaError_t test_run_expert_section(int slot, int moe_idx, cudaStream_t stream) {
+        return run_expert_section_(slot, moe_idx, stream);
+    }
+    // The pinned [top_k] routing-ids stage (the gate's D2H copy lands here on a real
+    // decode; the guard test writes the ids it wants directly) and the pinned [d_model]
+    // x_norm row the CPU-miss workers read.
+    int* test_routing_ids() { return h_stage_; }
+    float* test_x_norm() { return h_x_norm_; }
     int test_planted_count() const { return test_fail_planted_count_; }
     cudaError_t test_planted_rc() const { return test_fail_planted_rc_; }
     cudaError_t test_planted_peek() const { return test_fail_planted_peek_; }
@@ -1077,6 +1093,7 @@ private:
     unsigned test_fail_alloc_mask_ = 0;
     unsigned test_fail_alloc_call_ = 0;
     bool test_fail_prefix_copy_ = false;
+    bool test_fail_miss_copy_ = false;
     int test_fail_planted_count_ = 0;
     cudaError_t test_fail_planted_rc_ = cudaSuccess;
     cudaError_t test_fail_planted_peek_ = cudaSuccess;
