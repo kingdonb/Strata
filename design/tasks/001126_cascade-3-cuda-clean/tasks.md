@@ -27,17 +27,18 @@ Test-vector lesson (cost one red-run iteration): a shorter save (10K) after a lo
 
 ## Code: fixes 1-5
 
-- [~] F1 `alloc_dev_clean_` used for EVERY allocation in `ensure_kv_capacity_` (new KV buffers included); remove the two loose `cudaGetLastError()` calls (after the retry, on the failure exit); consume in `take_ckpt_pair_` (C 4422); `graphs_fail_` reads the pending error and logs it when it is not the rc already logged
-- [ ] F2 sync the caller's stream + `h2d_stream_` before the fallback pool free (G 2938); on a failed sync: return that error, pool intact, no free, no retry; correct the comment at G 2833 (no red test — say "from reading the code and NVIDIA's reference" in the PR)
-- [ ] F3 prefix-copy failure exit: unwind_new_buffers + rebuild_pool + return rc (G 2985/2998/3002)
-- [ ] F4 note appended in `sample_next_` (C 3026); note text says what happened (released vs no pool); clear the note at the top of `ensure_kv_capacity_`, before the early returns
-- [ ] F5 `die()` prints the reason to stderr only (no double print), exit 2; refused-start ctest (unknown flag → stderr reason + non-zero exit), gated `STRATA_CASCADE3_MAIN` + `NOT WIN32`, red before the change
-- [ ] F6 cuBLAS workspace: decide at the end — leave out with the reason if more than a few lines
+- [x] F1 `alloc_dev_clean_` used for EVERY allocation in `ensure_kv_capacity_` (new KV buffers included); remove the two loose `cudaGetLastError()` calls (after the retry, on the failure exit); consume in `take_ckpt_pair_` (C 4422); `graphs_fail_` reads the pending error and logs it when it is not the rc already logged
+- [x] F2 sync the caller's stream + `h2d_stream_` before the fallback pool free (G 2938); on a failed sync: return that error, pool intact, no free, no retry; correct the comment at G 2833 (no red test — say "from reading the code and NVIDIA's reference" in the PR)
+- [x] F3 prefix-copy failure exit: unwind_new_buffers + rebuild_pool + return rc (G 2985/2998/3002) — the walk moved verbatim into `run_copy_walk_` (the macros keep their return-from-walk semantics), the call site takes the shared exit
+- [x] F4 note appended in `sample_next_` (C 3026); note text says what happened (released vs no pool); clear the note at the top of `ensure_kv_capacity_`, before the early returns
+- [x] F5 `die()` prints the reason to stderr only (no double print), exit 2; refused-start ctest (unknown flag → stderr reason + non-zero exit), gated `STRATA_CASCADE3_MAIN` + `NOT WIN32`, red before the change
+- [x] F6 cuBLAS workspace: LEFT OUT with the reason — it is more than a few lines (C3GpuBlas members + three wrappers + the fail-open state) and it can shift cuBLAS algorithm choices (numerics-evidence territory: Golden-36 KLD would be needed; not in this ticket). The next ticket can take it with parity runs.
 
 ## Validation + PR
 
-- [ ] Both CUDA compiles clean (sm_89, sm_120); CPU ctest green; cleanroom check 0 problems
-- [ ] Pack: reuse an earlier copy (verify 20,948,321,024 bytes + sha256 7078e81d…) or download from kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata after checking free disk
-- [ ] Real-pack before/after: prompts past 32,768 and 65,536 at `--ctx 131072 --slots 1`; `[c3] kv tier` lines + nvidia-smi free bytes; holder process if the card does not run short alone (after the PR opens; results pushed to it)
+- [x] Both CUDA compiles clean (sm_89, sm_120); CPU ctest green; cleanroom check 0 problems — sm_89: 0 warnings; sm_120: 0 warnings; ctest 20/20 after the merge (main's quantize-align test included); cleanroom 0 problems
+- [x] On-card green: the OOM-fallback test 56 checks all passed; the kvq regression 98 checks all passed
+- [~] Pack: reuse an earlier copy (verify 20,948,321,024 bytes + sha256 7078e81d…) or download from kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata after checking free disk
+- [ ] Real-pack before/after: prompts past 32,768 and 65,536 at `--ctx 131072 --slots 1`; `[c3] kv tier` lines + nvidia-smi free bytes; holder process if the card does not run short alone
 - [ ] nvidia-smi wait protocol before GPU runs; nothing killed
-- [ ] Rebase onto the latest main; PR text (template headings in order, Passed / Failed / Not run) written into the task; propose the PR
+- [x] Rebase onto the latest main — merged origin/main 590ce8ca7 (newer than the named 71464e8ac) as merge commit 551faaa8a, no conflicts, no edits to .github/workflows/ or terminal/data/settings-register.json; branch pushed
