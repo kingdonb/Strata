@@ -211,10 +211,10 @@ job, in this order:
    (image `20261129.29.1`). It also fails when a folder it names has no file left, so a moved folder cannot empty
    the step unseen.
 4. The fork's own test files: Cascade-3 control and serving, the remote front-end (`test_remote.py`), the Wolf
-   train, the fork's run configs, the Cascade-3 reference and compare tools, and the web page's tool rows and per-round thinking (`test_web_tool_rows.py`,
-   `test_web_thinking_rounds.py`, `test_web_follow.py`, and
-   the class `PerRoundThinkingIsCarriedOntoTheRedesign` of `test_frontend.py`; the other classes of that file are
-   not run).
+   train, the fork's run configs, the Cascade-3 reference and compare tools, and the web page's tool rows and
+   per-round thinking (`test_web_tool_rows.py`, `test_web_thinking_rounds.py`, `test_web_follow.py`). From
+   `test_frontend.py` it runs the fork's two classes, `PerRoundThinkingIsCarriedOntoTheRedesign` and
+   `TruncateHistoryThinkingBridge`; the other classes are upstream's and are not run.
 5. The Cascade-3 engine's CPU build with its CTest.
 6. `engine/metal/tests/prefix_plan_test.cpp`, built with g++ and run: which prompt tokens Qwen3.6 on a Mac reads again.
    It needs no Mac and no model.
