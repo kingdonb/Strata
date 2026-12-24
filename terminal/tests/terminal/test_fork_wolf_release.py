@@ -1716,6 +1716,132 @@ class Audit(Release):
         self.assertIn("must not be published", lines[-1])
 
 
+class MbpRelease(Scratch):
+    """The folder of an mbp.rtx release, filled as docs/FORK.md's steps fill it (with throwaway keys and stand-in archives), and the audit without
+    --train that reads it before it is published. The stand-in for upstream's feed says it is this tree's release, as upstream's own does."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.tag = f"v{fr.product_version(REPO)}"
+        cls.cascade3 = re.search(r'kC3EngineVersion\[\] = "([^"]+)"', (REPO / fr.CASCADE3_MAIN).read_text(encoding="utf-8")).group(1)
+        cls.feed, cls.sig = cls.upstream(cls, "up-mbp", cls.tag[1:])
+        cls.terminal = cls.tmp / "terminal"
+        cls.terminal.mkdir()
+        (cls.terminal / "strata.py").write_text("print('a stand-in')\n", encoding="utf-8")
+
+    def upstream(self, name: str, version: str) -> tuple[Path, Path]:
+        app = {"version": version, "platforms": {"linux-x86_64": {"url": "https://example.invalid/app", "signature": "none", "sha256": "0" * 64, "size": 1}}}
+        return write_signed(self.tmp / name, {**upstream_document(), "app": app}, self.upstream_key)
+
+    def own_engine(self, release: Path, version: str) -> Path:
+        """What `feed_tool.py pack-engine` leaves in RELEASE/shapes for the fork's own engine: an archive (here a few bytes) and its entry file."""
+        archive = release / "shapes" / f"strata-cascade3-{version}-linux-x86_64-cuda-cuda13.tar.gz"
+        archive.write_bytes(f"a stand-in for {version}".encode())
+        entry = {**engine_entry("cascade3", "linux-x86_64", "cuda", "cuda13", version, archive.name), "size": archive.stat().st_size, "sha256": fr._sha256(archive)}
+        (archive.parent / (archive.name + ".entry.json")).write_text(json.dumps(entry), encoding="utf-8")
+        return archive
+
+    def sign(self, release: Path, *, key: dict | None = None, sequence: int = 160001) -> Path:
+        with contextlib.redirect_stderr(io.StringIO()):
+            feed_tool.build_feed(release, key=key or self.key, sequence=sequence, engine_dir=release / "engine", drafters_dir=release / "drafters",
+                                 shapes_dir=release / "shapes", control_dir=release / "control")
+        return release
+
+    def release(self, *, tag: str = "", control: str = "0.9.9", cascade3: str = "", **kw) -> Path:
+        release = self.folder("mbp") / "RELEASE"
+        fr.carry(self.feed, self.sig, tag or self.tag, release, trusted=trusted_of(self.upstream_key))
+        (release / "control").mkdir()
+        for platform in ("linux-x86_64", "macos-arm64"):
+            feed_tool.pack_control(self.terminal, release / "control", version=control, platform=platform, url_prefix="")
+        self.own_engine(release, cascade3 or self.cascade3)
+        return self.sign(release, **kw)
+
+    def problems(self, release: Path, n: int | None = 1) -> list[str]:
+        return fr.audit_mbp(release, self.feed, self.pub, n=n)
+
+    def only(self, release: Path, *words: str) -> None:
+        """The audit finds one problem, and its line holds all of `words`."""
+        found = self.problems(release)
+        self.assertEqual(len(found), 1, found)
+        for word in words:
+            self.assertIn(word, found[0])
+
+    def test_a_good_folder_passes_and_is_not_changed(self):
+        release = self.release()
+        before = snapshot(release)
+        self.assertEqual((self.problems(release), self.problems(release, n=None)), ([], []))
+        code, out = run_main("audit", release, "--upstream-feed", self.feed, "--pub", self.pub, "-n", "1")
+        self.assertEqual((code, out), (0, f"ok: {release} holds an mbp.rtx release and nothing else\n"))
+        self.assertEqual(snapshot(release), before)
+
+    def test_a_carry_with_the_wrong_tag_or_another_releases_feed_stops_before_it_writes(self):
+        out = self.folder("carry") / "RELEASE"
+        other = self.upstream("up-other", "0.0.1")
+        for feed, tag, words in ((self.feed, "v0.0.1", "the upstream tag v0.0.1 is not this tree's"), (other[0], self.tag, "upstream's feed is the one of Strata 0.0.1")):
+            with self.subTest(tag=tag), self.assertRaises(SystemExit) as stop:
+                fr.main(["carry", "--upstream-feed", str(feed), "--upstream-sig", str(self.sig), "--upstream-tag", tag, "--out", str(out)])
+            self.assertIn(words, str(stop.exception))
+        self.assertFalse(out.exists())
+        with self.assertRaises(SystemExit) as stop:                                  # the audit reads the same two things again
+            fr.audit_mbp(self.release(), other[0], self.pub)
+        self.assertIn("upstream's feed is the one of Strata 0.0.1", str(stop.exception))
+
+    def test_addresses_of_another_upstream_release_are_refused(self):
+        found = self.problems(self.release(tag="v0.0.1"))                            # signed, and `feed_tool.py verify-feed` says ok
+        self.assertEqual(len(found), 8)                                              # the relative ones: three shapes on two systems, two drafters
+        for line in found:
+            self.assertIn("/releases/download/v0.0.1/", line)
+            self.assertIn("carried with another tag", line)
+
+    def test_a_folder_that_was_used_is_refused_by_the_carry(self):
+        for where in ("engine", "drafters", "shapes"):
+            out = self.folder("used")
+            (out / where).mkdir()
+            (out / where / "old.tar.gz.entry.json").write_text("{}", encoding="utf-8")
+            with self.subTest(folder=where), self.assertRaises(SystemExit) as stop:
+                fr.carry(self.feed, self.sig, self.tag, out, trusted=trusted_of(self.upstream_key))
+            self.assertIn("already holds entry files", str(stop.exception))
+            self.assertEqual([p.name for p in out.rglob("*") if p.is_file()], ["old.tar.gz.entry.json"])
+
+    def test_what_an_older_release_left_is_refused(self):
+        self.only(self.release(cascade3="0.0.1.1"), "strata-cascade3-0.0.1.1", f"is at {self.cascade3}")
+        beside = self.release()
+        self.own_engine(beside, "0.0.1.1")
+        self.only(self.sign(beside), "strata-cascade3-0.0.1.1", "from another build")
+        unnamed = self.release()
+        (unnamed / "control" / "strata-control-0.0.1-linux-x86_64.tar.gz").write_bytes(b"old")
+        self.only(unnamed, "strata-control-0.0.1-linux-x86_64.tar.gz", "left from another release")
+        carried = self.release()
+        old = engine_entry("hy4", "linux-x86_64", "cuda", "cuda13", "0.0.1", OLD_RELEASE + "strata-hy4-0.0.1-linux-x86_64-cuda-cuda13.tar.gz")
+        (carried / "shapes" / "strata-hy4-0.0.1-linux-x86_64-cuda-cuda13.tar.gz.entry.json").write_text(json.dumps(old), encoding="utf-8")
+        self.only(self.sign(carried), "strata-hy4-0.0.1", "not an entry of upstream's feed")
+        self.only(self.release(control="0.0.1"), "Control is 0.0.1", "has Control 0.9.9")
+
+    def test_a_file_of_the_forks_own_that_is_missing_or_changed_is_refused(self):
+        name = f"strata-cascade3-{self.cascade3}-linux-x86_64-cuda-cuda13.tar.gz"
+        gone, changed, folder = self.release(), self.release(), self.release()
+        (gone / "shapes" / name).unlink()
+        self.only(gone, name, "is not in")
+        data = (changed / "shapes" / name).read_bytes()
+        (changed / "shapes" / name).write_bytes(data[:-1] + b"X")                    # the same size
+        self.only(changed, name, "SHA-256")
+        entry = folder / "shapes" / (name + ".entry.json")
+        entry.write_text(json.dumps({**json.loads(entry.read_text(encoding="utf-8")), "url": "engine/" + name}), encoding="utf-8")
+        self.only(self.sign(folder), f"engine/{name}", "no folders")                 # the v0.2.37-mbp.rtx.2 release: the address answered 404
+
+    def test_another_key_or_sequence_is_refused_and_the_command_fails(self):
+        self.only(self.release(key=signing.generate_key()), "is not a feed signed with the fork's key")
+        wrong = self.release(sequence=161001)
+        self.only(wrong, "sequence is 161001", "160001")
+        self.assertEqual(len(self.problems(wrong, n=None)), 1)
+        code, out = run_main("audit", wrong, "--upstream-feed", self.feed, "--pub", self.pub, "-n", "1")
+        self.assertEqual((code, out.splitlines()[-1]), (1, f"1 problem(s): {wrong} must not be published as an mbp.rtx release"))
+        with self.assertRaises(SystemExit) as stop:                                  # a train's audit still wants its key named
+            run_main("audit", wrong, "--train", "wolf", "--upstream-feed", self.feed)
+        self.assertIn("needs --pub", str(stop.exception))
+
+
 class Notes(Release):
     """The notes are written for a tag on this tree's own version (the tool compares the two), so every tag here is made from it. The feeds are
     the scratch ones of Release: their sequence comes from the scratch upstream feed, 160, whatever the version is called."""
