@@ -13,6 +13,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -146,16 +147,17 @@ class SetupAgain(unittest.TestCase):
         a, said = types.SimpleNamespace(**{"host": None, "api_key": None, "port": port, **asked}), io.StringIO()
         with mock.patch.object(Q, "ROOT", self.root / "engine"), mock.patch.object(S, "home", return_value=self.root / "terminal"), contextlib.redirect_stdout(said):
             path = Q.save_config(a, self.NAME, cfg)
-        self.assertEqual(path, self.root / "engine" / self.NAME)
+        self.assertEqual(path, self.root / "terminal" / self.NAME, "where the Terminal, the app and upstream's setup look (S.home())")
         self.assertEqual(json.loads(path.read_text(encoding="utf-8")), cfg, "main() reads the port and open_browser from the dict it passed")
         return cfg, said.getvalue()
 
     def test_a_config_from_before_the_merge_gives_what_the_person_added(self):
         old = {"args": ["--native", "/old/q.gguf", "--ctx", "65536", "--mtp", "2"], "port": 8095, "exe": "/old/strata", "env": {"STRATA_METAL_STREAM": "0", "MINE": "1"}, **self.ADDED}
-        for place in (self.root, self.root / "terminal"):
+        for place in (self.root, self.root / "engine", self.root / "terminal" / "engine"):      # engine/: where this setup wrote it before 2026-12-23
             with self.subTest(place=place.name):
+                place.mkdir(exist_ok=True)
                 (place / self.NAME).write_text(json.dumps(old), encoding="utf-8")
-                (self.root / "engine" / self.NAME).unlink(missing_ok=True)
+                (self.root / "terminal" / self.NAME).unlink(missing_ok=True)
                 cfg, said = self.save(32768)
                 self.assertEqual({k: cfg.get(k) for k in self.ADDED}, self.ADDED)
                 self.assertEqual((cfg["port"], cfg["arch"], cfg["exe"]), (8095, "qwen35moe", str(Path("/e/strata"))))
@@ -172,13 +174,13 @@ class SetupAgain(unittest.TestCase):
         for flag in ("--max-context", "--ctx"):                      # the engine takes both names, and the last one counts
             with self.subTest(flag=flag):
                 edited = {**cfg, **self.ADDED, "args": [*cfg["args"], "--prompt-cache-spread", flag, "65536"], "user_args": [flag, "65536"]}
-                (self.root / "engine" / self.NAME).write_text(json.dumps(edited), encoding="utf-8")
+                (self.root / "terminal" / self.NAME).write_text(json.dumps(edited), encoding="utf-8")
                 new, _ = self.save(16384, port=8081, api_key="new")
                 self.assertNotIn("65536", new["args"])
                 self.assertEqual(new["args"][new["args"].index("--max-context") + 1], "16384")
                 self.assertEqual(new["user_args"], ["--prompt-cache-spread"])
                 self.assertEqual((new["port"], new["mcp_servers"]), (8081, self.ADDED["mcp_servers"]))
-                self.assertEqual(json.loads((self.root / "engine" / (self.NAME + ".bak")).read_text(encoding="utf-8")), edited)
+                self.assertEqual(json.loads((self.root / "terminal" / (self.NAME + ".bak")).read_text(encoding="utf-8")), edited)
 
     def test_the_model_file_is_the_one_this_run_found(self):
         """With another --native in the file the start stops at a missing file and says to run setup again: that has to repair it."""
@@ -187,7 +189,7 @@ class SetupAgain(unittest.TestCase):
         edited[edited.index("--native") + 1] = "/gone/q.gguf"
         for changes in ({"args": edited}, {"user_args": ["--native", "/gone/q.gguf"]}):
             with self.subTest(changes=changes):
-                (self.root / "engine" / self.NAME).write_text(json.dumps({**cfg, **changes}), encoding="utf-8")
+                (self.root / "terminal" / self.NAME).write_text(json.dumps({**cfg, **changes}), encoding="utf-8")
                 new, _ = self.save(32768)
                 self.assertEqual((new["args"][new["args"].index("--native") + 1], new["args"].count("--native")), (str(Path("/m/q.gguf")), 1))
                 self.assertNotIn("--native", new.get("user_args", []))
@@ -201,7 +203,52 @@ class SetupAgain(unittest.TestCase):
         old.chmod(0o600)
         cfg, _ = self.save(32768)
         self.assertEqual(cfg["mcp_servers"], {"x": {"command": "x", "args": ["t"]}})
-        self.assertEqual({p.name: oct(p.stat().st_mode & 0o777) for p in (self.root / "engine").iterdir()}, {self.NAME: "0o600", self.NAME + ".bak": "0o600"})
+        self.assertEqual({p.name: oct(p.stat().st_mode & 0o777) for p in (self.root / "terminal").iterdir()}, {self.NAME: "0o600", self.NAME + ".bak": "0o600"})
+
+    def write(self, place, data, age, name=NAME):
+        """An earlier file, `age` seconds old."""
+        path = self.root / place / name
+        path.write_text(json.dumps(data), encoding="utf-8")
+        os.utime(path, (time.time() - age,) * 2)
+        return path
+
+    def test_the_rest_of_strata_finds_the_config(self):
+        """In engine/ the model was not installed for the app, for strata launch and for setup's own list."""
+        self.save(32768)
+        with mock.patch.object(S, "home", return_value=self.root / "terminal"):
+            self.assertEqual(S.installed_configs(), [self.root / "terminal" / self.NAME])
+            self.assertEqual(M.mac_configs(), [self.root / "terminal" / self.NAME])
+        self.assertEqual(list((self.root / "engine").iterdir()), [])
+
+    def test_the_newest_earlier_config_is_taken_over_and_no_file_is_lost(self):
+        """terminal/ can hold one too: setup.py moved the root's there, and this setup then wrote its own to engine/."""
+        older, newer = {"args": [], "api_key": "older", "MINE": 1}, {"args": [], "api_key": "newer"}
+        moved, left = self.write("terminal", older, 200), self.write("engine", newer, 100)
+        cfg, said = self.save(32768)
+        self.assertEqual((cfg["api_key"], cfg.get("MINE")), ("newer", None))
+        self.assertEqual(json.loads(left.read_text(encoding="utf-8")), newer)
+        self.assertEqual(json.loads(moved.with_name(self.NAME + ".earlier").read_text(encoding="utf-8")), older)
+        self.assertIn(str(left), said)
+        moved.write_text(json.dumps({**cfg, "api_key": "edited"}), encoding="utf-8")      # from now on terminal/ has the newest
+        cfg, said = self.save(16384)
+        self.assertEqual(cfg["api_key"], "edited")
+        self.assertNotIn("taking over", said)
+
+    def test_the_chat_settings_beside_the_config_come_along(self):
+        """The server keeps them next to the config it was started with (serve/server.py shared_path)."""
+        chat = self.NAME.replace(".json", ".shared-settings.json")
+        self.write("engine", {"args": []}, 100)
+        left = self.write("engine", {"system": "Be brief."}, 100, chat)
+        left.chmod(0o600)
+        self.save(32768)
+        taken = self.root / "terminal" / chat
+        self.assertEqual(json.loads(taken.read_text(encoding="utf-8")), {"system": "Be brief."})
+        self.assertTrue(left.is_file())
+        if os.name != "nt":
+            self.assertEqual(taken.stat().st_mode & 0o777, 0o600)
+        taken.write_text(json.dumps({"system": "Now this."}), encoding="utf-8")
+        self.save(32768)
+        self.assertEqual(json.loads(taken.read_text(encoding="utf-8")), {"system": "Now this."})
 
 
 def syntax_tree(path):
