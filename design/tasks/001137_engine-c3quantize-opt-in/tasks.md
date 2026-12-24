@@ -1,0 +1,89 @@
+# Implementation Tasks: Add opt-in Q4G32 scale search to c3_quantize (--q4-search)
+
+Branch: `feature/001137-engine-c3quantize-opt-in`, cut from `main`. Before starting: `git fetch origin --tags`,
+check whether `feature/001134-cascade-3-pack` (pack-stats Part B) has merged - if it has, rebase onto `main`
+after it so the `c3_pack_stats` edits land on top of it. Keep scratch artifacts under `.scratch/`.
+
+## Setup
+
+- [ ] Verify git state: on a fresh branch from current `main`; note the base commit SHA for the PR body.
+- [ ] Baseline: build + ctest the cascade3 standalone tree (`.venv/bin/cmake -S engine/src/cascade3 -B .scratch/build-c3 -G Ninja && .venv/bin/cmake --build .scratch/build-c3 -j && .venv/bin/ctest --test-dir .scratch/build-c3 --output-on-failure`) and record the pass counts as the before picture.
+
+## Search core (`c3_q4g32.hpp`, header-only, std-only; `c3_q4g32_pack_row` untouched)
+
+- [ ] Add `c3_q4_round_half_away(float)` (trunc + exact-fraction correction, ties away from zero) with the
+      bit-exact-with-`std::round` comment and no libm call in the hot path.
+- [ ] Add the 24-entry `constexpr` k-grid (0.62 to 1.16 inclusive).
+- [ ] Add `c3_q4g32_search_pack_group` / `c3_q4g32_search_pack_row` implementing the per-group search exactly
+      as design.md specifies (candidate order, uniform FP16-scale evaluation, <= 2 fit passes, tie rule, the
+      all-zero / FP16-zero / non-finite edge cases).
+- [ ] Update the `c3_q4g32.hpp` header comment: what a searched pack holds vs today's.
+
+## Search unit tests (`c3_q4g32_test.cpp`)
+
+- [ ] Rounder tests: the .5 borders (+-0.5, +-1.5, +-2.5), 0.5 - 2^-25 and its negation, one-ulp neighbours,
+      integers at/past 2^23, a random-bit-pattern sweep vs `std::round`.
+- [ ] Property test: for random, one-large-outlier, constant, tie-for-largest, tiny-near-FP16-limit and
+      all-zero groups, searched error (decoded) <= today's error (decoded); searched output deterministic
+      on repeated calls; all-zero and FP16-zero-scale groups byte-match `c3_q4g32_pack_row`.
+- [ ] Reader -8 proof (CPU): hand-packed rows where code -8 meets a positive and a negative scale, checked
+      against hand-worked values through `c3_q4g32_dequant_row`, `c3_q4g32_dot_row_fp32`, and the AVX2 rows
+      (the file/section where the AVX2 cases live).
+
+## Tool (`c3_quantize.cpp`)
+
+- [ ] Add `--q4-search` and `--threads N` (digits only, 1..256, `--align-experts` validation style; default 0
+      = core count, 0 -> 1) to `Options`, the usage text, and the if-chain.
+- [ ] Validation: `--threads` without `--q4-search` -> `fail(...)`; after the job list (both dry-run and write
+      modes), `--q4-search` with no Q4G32 tensor -> option-style usage error.
+- [ ] Threaded search path in `write_tensor` for Q4G32 jobs: N contiguous row chunks, `std::thread` fork/join
+      (the `c3_parallel_read.hpp` pattern), staged tensor buffer, per-row `(sq_err, sq_src)` partials merged
+      in row order into the existing RMS accumulators. Every non-searched path byte-identical to today.
+- [ ] Confirm the report prints for a searched run (same accumulators; no new format).
+
+## End-to-end test (`c3_quantize_align_test.cpp`)
+
+- [ ] Without the switch: the pack sha256 still equals the pinned `main` digest (AC1).
+- [ ] With `--q4-search`: same size, every table entry equal (AC2); `--threads 1/3/8` produce identical data
+      sha256 (AC5); the `--q4-search` + `--expert-dtype q3g64a` and `--threads`-without-`--q4-search` usage
+      errors exit as specified (AC8).
+
+## Readers
+
+- [ ] CUDA: extend `c3_gpu_moe_batch_cuda_test.cu` with the same -8 / negative-scale rows through
+      `c3_q4g32_cuda_gemv`, `c3_q4g32_cuda_gemv_batched`, `c3_q4g32_cuda_dequant_bf16`, checked against the
+      CPU on the same rows (no new program).
+- [ ] Metal: add one case with -8 + negative scale to the existing Metal test that drives `c3_q4g32_gemv`
+      (nothing else under `engine/src/cascade3/metal/`); it cannot be compiled here - list under "Not run".
+
+## `c3_pack_stats`
+
+- [ ] Add the negative-scale + -8 case to `c3_pack_stats_test.cpp` (finite `log2s_*`, correct `c_n8`,
+      `badscale_groups == 0`; shipped-style pack output unchanged). Touch `c3_pack_stats.hpp/.cpp` only if the
+      test exposes a real defect; keep those lines minimal (Part B ticket is in flight on the same files).
+
+## Docs
+
+- [ ] `docs/CASCADE3.md`: short section - the switch, the measured table with its credit line, the speed
+      numbers, what is not known yet.
+- [ ] `docs/CASCADE3_QUANT_ROADMAP.md`: tick step 1 (#217); write the D/Z/H/O results next to the table.
+
+## Measurement
+
+- [ ] Throwaway `.scratch/` harness: weights/s for `c3_q4g32_search_pack_row`, one thread and N threads, on a
+      ~30M-weight synthetic tensor; record commands + numbers; extrapolate to 29.4B weights (aim under 30 min
+      on 12 threads); if over budget, optimize the inner loop before proceeding.
+
+## Checks and delivery
+
+- [ ] ctest green (record counts); `python3 tools/check_no_ggml.py --sources` = 0 problems.
+- [ ] Docker CUDA compile: `docker run --rm -v /home/retro/work/Strata:/w -w /w
+      nvidia/cuda:13.0.2-devel-ubuntu24.04 ...` with `-Wall -Wextra`, `-DCMAKE_CUDA_ARCHITECTURES=89` (and a
+      compile-only `sm_120` pass); 1-shot GPU parity of the extended CUDA test on the RTX 4000 via the
+      `.scratch/cudalibs/` recipe, `timeout 30`.
+- [ ] Line budget: `git --no-pager diff --stat main` under 600 changed lines with tests; if over, stop, push
+      what is green, and name the follow-up ticket.
+- [ ] Fill `.github/pull_request_template.md` in order into the draft `pr-body.md` (in this specs folder) with
+      what was run and what was not; compile checks and hardware runs on separate lines.
+- [ ] Rebase onto current `main` (say which commit), push the branch to `origin` (kingdonb/Strata only). The
+      coordinator opens the pull request - do not open one; leave `pr-body.md` ready for them.
