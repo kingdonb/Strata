@@ -5,7 +5,8 @@ from reading the code and the session logs. "Guess" marks a time nobody measured
 
 ## First box
 **These must exist before you start:**
-- [ ] The pull request that repairs the web page's thinking boxes is merged. It was open when this was written. Number: ______
+- [ ] These are merged: #194 (the web page's thinking boxes), #188 (Qwen3.6 did not start on a Mac), and the rest of the
+      Cascade-3 out-of-memory fix. That last one had no pull request yet when this was written. Number: ______
 - [ ] The commit you tag; write it here: ________________ (`git fetch fork && git rev-parse fork/main`). Fork check is
       green on it. That check runs on pull requests, so start it by hand if this commit has no run.
 - [ ] The release folder `~/rc-0.2.41` on this PC, made from that commit with steps 1 to 3 of ["Releasing from the fork"](../FORK.md#releasing-from-the-fork)
