@@ -10,6 +10,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cascade3_kind as c3k
 
 
+def load_tests(loader, tests, pattern):
+    """`python -m unittest test_cascade3_kind`, for a machine without pytest, runs the plain functions below too."""
+    tests.addTests(unittest.FunctionTestCase(f) for name, f in globals().items() if name.startswith("test_"))
+    return tests
+
+
 def test_stop_and_special_tokens():
     assert c3k.BOS_TOKEN_ID == 1
     assert list(c3k.EOS_TOKEN_IDS) == [2, 11]
