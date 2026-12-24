@@ -65,14 +65,15 @@ FORK = "kingdonb/Strata"
 FORK_KEY = ROOT / "tools" / "packaging" / "fork" / "feed-key.pub.json"
 #: what a Control package and the one-line installers are made from (tools/packaging/package_terminal.py PAYLOAD)
 BAKE_DIRS = ("terminal/strata_cli", "terminal/strata_control", "terminal/serve")
-BAKE_FILES = ("terminal/strata.py", "tools/packaging/install.sh", "tools/packaging/install.ps1")
+#: and the page in that package that tells the reader which installer to run
+BAKE_FILES = ("terminal/strata.py", "tools/packaging/install.sh", "tools/packaging/install.ps1", "docs/TERMINAL_LAUNCH.md")
 BAKE_SUFFIXES = {".py", ".html", ".js", ".mjs", ".sh", ".ps1", ".md", ".txt"}
 
 #: the release trains: one <name>.json each (and <name>.policy.json beside it, which load_train does not take for a train)
 TRAINS = ROOT / "tools" / "fork" / "trains"
-#: three more files of a Control package that name upstream's release address (package_terminal.py INSTALLER_FILES, INSTALLER_TOOLS and PAYLOAD).
+#: two more files of a Control package that name upstream's release address (package_terminal.py INSTALLER_FILES and INSTALLER_TOOLS).
 #: The mbp.rtx bake leaves them as they are, so its packages stay what they were; a train bakes them too.
-TRAIN_BAKE_FILES = ("terminal/setup.py", "terminal/tools/strata_mcp.py", "docs/TERMINAL_LAUNCH.md")
+TRAIN_BAKE_FILES = ("terminal/setup.py", "terminal/tools/strata_mcp.py")
 #: where a Terminal names the feed channel it follows: (file, the exact text, how many times). Nothing sets the channel at run time, so a train's
 #: channel is written here. A count that is off means upstream changed the place: the bake stops and this table is brought up to date by hand.
 CHANNEL_SITES = (

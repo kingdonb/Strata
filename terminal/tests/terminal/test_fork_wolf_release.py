@@ -119,8 +119,9 @@ def run_main(*argv: str) -> tuple[int, str]:
 
 def todays_bake(tree: Path) -> list[str]:
     """What `bake TREE` did before trains existed, written out again from the 0.2.35 fork release's tool: the owner/repository replace over the
-    same files, then the mbp.rtx key beside upstream's. The bake without --train must still give exactly this."""
-    files = [tree / n for n in ("terminal/strata.py", "tools/packaging/install.sh", "tools/packaging/install.ps1") if (tree / n).is_file()]
+    same files (and, since the fork's 0.2.41, the package's install page), then the mbp.rtx key beside upstream's. The bake without --train must
+    give exactly this."""
+    files = [tree / n for n in ("terminal/strata.py", "tools/packaging/install.sh", "tools/packaging/install.ps1", GUIDE) if (tree / n).is_file()]
     for folder in ("terminal/strata_cli", "terminal/strata_control", "terminal/serve"):
         for p in sorted((tree / folder).rglob("*")):
             if p.is_file() and p.suffix in {".py", ".html", ".js", ".mjs", ".sh", ".ps1", ".md", ".txt"} and "fixtures" not in p.parts \
@@ -1064,7 +1065,10 @@ class BakeWithoutTrain(Scratch):
         self.assertIn(b"else { 'https://github.com/kingdonb/Strata/releases/latest/download' }", after["tools/packaging/install.ps1"])
         self.assertEqual([k["key_id"] for k in json.loads(after[fr.KEYS_FILE])["keys"]], [UPSTREAM_KEY, MBP_RTX_KEY])
         before = snapshot(make_tree(self.folder("pristine"), self.train))
-        for rel in ("terminal/setup.py", "terminal/tools/strata_mcp.py", GUIDE, "terminal/strata_control/updater.py",
+        guide = before[GUIDE].decode("utf-8")
+        self.assertIn("https://github.com/Niko1221/Strata/releases/latest/download/install.sh", guide)
+        self.assertEqual(after[GUIDE].decode("utf-8"), guide.replace("Niko1221/Strata", "kingdonb/Strata"))     # a reinstall stays on the fork
+        for rel in ("terminal/setup.py", "terminal/tools/strata_mcp.py", "terminal/strata_control/updater.py",
                     "terminal/strata_control/retired.py", "terminal/strata_cli/handover.py", *(r for r in before if r.startswith("terminal/data/"))):
             self.assertEqual(after[rel], before[rel], rel)                           # none of a train's rewrites
         self.assertIn(b'channel: str = "stable"', after["terminal/strata_control/updater.py"])
