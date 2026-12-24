@@ -2064,6 +2064,16 @@ cudaError_t C3GpuEngine::alloc_dev_(void** dst, size_t bytes) {
         *dst = nullptr;
         return cudaSuccess;
     }
+    if (test_fail_alloc_mask_ != 0) {  // test-only: fail the masked call numbers (1-based)
+        const unsigned call = ++test_fail_alloc_call_;
+        if (call <= 32 && (test_fail_alloc_mask_ & (1u << (call - 1)))) {
+            void* p = nullptr;  // a real impossible alloc: plants the sticky last-error
+            test_fail_planted_rc_ = cudaMalloc(&p, (size_t)-1);
+            test_fail_planted_peek_ = cudaPeekAtLastError();
+            ++test_fail_planted_count_;
+            return cudaErrorMemoryAllocation;
+        }
+    }
     const cudaError_t rc = cudaMalloc(dst, bytes);
     if (rc == cudaSuccess) vram_bytes_ += bytes;
     return rc;
@@ -2965,6 +2975,15 @@ cudaError_t C3GpuEngine::ensure_kv_capacity_(int slot, int need, cudaStream_t st
                       (long long)cfg_.kv_capacity);
         growth_note_ = buf;
         return alloc_rc;
+    }
+
+    if (test_fail_prefix_copy_) {  // test-only: fail the prefix copy once (the planted way)
+        test_fail_prefix_copy_ = false;
+        void* p = nullptr;
+        test_fail_planted_rc_ = cudaMalloc(&p, (size_t)-1);
+        test_fail_planted_peek_ = cudaPeekAtLastError();
+        ++test_fail_planted_count_;
+        return cudaErrorMemoryAllocation;
     }
 
     // 2. The written prefixes move plane-by-plane (24 per slot; the quantized cache adds

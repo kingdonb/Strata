@@ -80,6 +80,14 @@ if("CUDA" IN_LIST _c3_gpu_languages)
     add_executable(c3_gpu_kvq_cuda_test c3_gpu_kvq_cuda_test.cu)
     target_link_libraries(c3_gpu_kvq_cuda_test PRIVATE c3_gpu_engine)
     add_test(NAME c3_gpu_kvq_cuda_test COMMAND c3_gpu_kvq_cuda_test)
+    # The KV-growth OOM fallback's checks: the release-and-retry dance under test-only
+    # forced allocation failures (exact call numbers, each planted with a real impossible
+    # cudaMalloc so the sticky last-error is authentic), the failed growth's note, the
+    # rebuild's landing and the prefix copy's failure exit.  Same skip-without-a-card
+    # shape as the sampler's test.
+    add_executable(c3_gpu_oom_fallback_cuda_test c3_gpu_oom_fallback_cuda_test.cu)
+    target_link_libraries(c3_gpu_oom_fallback_cuda_test PRIVATE c3_gpu_engine)
+    add_test(NAME c3_gpu_oom_fallback_cuda_test COMMAND c3_gpu_oom_fallback_cuda_test)
     # The --prefill-parity conv gate's drift probe: the chunked prefill's in_proj GEMM
     # (n tokens) vs the decode path's GEMV (n = 1) on identical in_proj-shaped BF16 inputs,
     # layer-round by layer-round - report-only, the measured table grounds the conv gate's

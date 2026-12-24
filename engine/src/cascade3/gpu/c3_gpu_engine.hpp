@@ -808,6 +808,28 @@ public:
         return c3_gpu_expert_gid(moe_idx, expert_id, kExpertsPerBlock());
     }
 
+    // ---- test-only hooks (the OOM-fallback test's controls; no flag, no env var) ----
+
+    // Arm the next alloc_dev_ calls to fail: call numbers are 1-based from the arming
+    // call, and a set bit (1 << (n-1)) fails call n.  Each trigger performs a REAL
+    // impossible cudaMalloc first, so the sticky last-error is planted exactly as a real
+    // OOM leaves it, and records what it planted (the test checks both).  Disarm with
+    // test_fail_alloc_disarm() (mask 0); the planted records clear on every arm.
+    void test_fail_alloc_calls(unsigned mask) {
+        test_fail_alloc_mask_ = mask;
+        test_fail_alloc_call_ = 0;
+        test_fail_planted_count_ = 0;
+        test_fail_planted_rc_ = cudaSuccess;
+        test_fail_planted_peek_ = cudaSuccess;
+    }
+    void test_fail_alloc_disarm() { test_fail_alloc_mask_ = 0; }
+    // Arm the KV-growth prefix copy to fail once: the next ensure_kv_capacity_ copy walk
+    // fails its first memcpy the same planted way, then disarms itself.
+    void test_fail_prefix_copy() { test_fail_prefix_copy_ = true; }
+    int test_planted_count() const { return test_fail_planted_count_; }
+    cudaError_t test_planted_rc() const { return test_fail_planted_rc_; }
+    cudaError_t test_planted_peek() const { return test_fail_planted_peek_; }
+
     // The pinned store's writable bytes for one expert - the caller fills them from the
     // checkpoint (a plain memcpy; no CUDA call).  Null when out of range or not inited.
     uint8_t* pinned_expert_bytes(int gid);
@@ -1041,6 +1063,14 @@ private:
     C3GpuExpertLru lru_;
     C3GpuPerfStats perf_;
     std::string growth_note_;  // the failed KV growth's note; the OOM error line's parens
+
+    // The test-only hooks' state (public setters above; zero when no test is running).
+    unsigned test_fail_alloc_mask_ = 0;
+    unsigned test_fail_alloc_call_ = 0;
+    bool test_fail_prefix_copy_ = false;
+    int test_fail_planted_count_ = 0;
+    cudaError_t test_fail_planted_rc_ = cudaSuccess;
+    cudaError_t test_fail_planted_peek_ = cudaSuccess;
 
     // The decode-side CPU-miss MoE (Part 2): dormant unless c3_cpu_miss_active says
     // otherwise at init; when active, each MoE block dispatches its 0..6 missed experts

@@ -227,6 +227,20 @@ if(STRATA_CASCADE3_MAIN)
       $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
       $<$<CXX_COMPILER_ID:MSVC>:/W4>)
   get_property(_c3_main_languages GLOBAL PROPERTY ENABLED_LANGUAGES)
+  # A refused start says why on stderr (the server keeps stderr as the log; stdout is the
+  # protocol pipe): run the built binary with a refused argument (--ctx 0), expect a
+  # non-zero exit and the reason on stderr.  POSIX only (the shell's 2> capture); no
+  # card, no downloads.  The add_test lives in the tests block below (enable_testing
+  # there); this only builds the checker and makes it wait for the binary.
+  if(NOT WIN32)
+    add_executable(c3_die_stderr_test c3_die_stderr_test.cpp)
+    add_dependencies(c3_die_stderr_test strata-cascade3)
+    target_compile_definitions(c3_die_stderr_test PRIVATE
+        C3_DIE_TEST_BINARY="$<TARGET_FILE:strata-cascade3>")
+    target_compile_options(c3_die_stderr_test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
+        $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+  endif()
   if("CUDA" IN_LIST _c3_main_languages)
     if(TARGET c3_gpu_engine)
       target_sources(strata-cascade3 PRIVATE c3_gpu_bridge.cu)
@@ -267,4 +281,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR OR STRATA_BUILD_TESTS)
   add_test(NAME c3_prefix_cache_test COMMAND c3_prefix_cache_test)
   add_test(NAME c3_host_snap_cache_test COMMAND c3_host_snap_cache_test)
   set_tests_properties(c3_cpu_moe_pool_test PROPERTIES TIMEOUT 300)
+  if(TARGET c3_die_stderr_test)
+    add_test(NAME c3_die_stderr_test COMMAND c3_die_stderr_test)
+    set_tests_properties(c3_die_stderr_test PROPERTIES TIMEOUT 60)
+  endif()
 endif()
