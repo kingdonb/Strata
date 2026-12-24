@@ -287,6 +287,11 @@ miss prints nothing), and the request's `DONE` line carries the family's appende
 into the live Context gauge while the request runs. A miss, and the Metal serve until its wiring follows, keep
 the old short `DONE` line.
 
+The engine samples with `temperature`, `top_p`, `top_k` and `seed` only, so `logprobs`, a `min_p` above 0 and a
+repetition, frequency or presence penalty are refused with an error that names the option, whether the request or
+the run config's `sampling` block asks for it; a value that changes nothing (`min_p` 0, a penalty of 0,
+`repetition_penalty` 1) passes.
+
 A long prompt also saves one checkpoint in the middle of its read: the last multiple of 1,024 tokens below the
 prompt's end (the Metal serve's checkpoint grid shape). A client that sends the same long request again (a
 retry, a regenerate button) or asks a different question about the same document shares that beginning but not
