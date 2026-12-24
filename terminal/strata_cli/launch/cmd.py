@@ -361,6 +361,9 @@ def settings_from_args(a: argparse.Namespace, catalog=None) -> tuple[S.LaunchSet
         # AngelSlim's Hy4-Flash GGUF builds are downloaded by the app (Models) or by setup.py; `strata launch` starts files that are already here
         raise ValueError(f"{hy4_gguf.canonical(a.model)} is a Hy4-Flash GGUF build: download it in the app (Models), or give its first file with "
                          f"--family hy4-flash --model-path <folder or {hy4_gguf.first_shard_name(hy4_gguf.canonical(a.model))}>. " + hy4_gguf.ENGINE_NOTE)
+    if a.family == "qwen36" and not a.model_path and not a.preset and catalog is not None and catalog.hardware().get("mac"):
+        from strata_control import mac_q36              # kingdonb fork: the packaged Metal engine has no Qwen3.6 path, whatever the size; the source folder sets it up
+        raise ValueError("; ".join(mac_q36.SOURCE_ONLY))   # the refusal setup.py's mac_control_setup and the MCP install tool give (before anything is resolved or downloaded)
     if a.model:
         if catalog is None:
             raise ValueError("The model list is not available in this Terminal; run it from the full Terminal install.")
