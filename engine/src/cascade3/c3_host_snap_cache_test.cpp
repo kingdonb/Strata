@@ -384,6 +384,39 @@ void test_slice_bounds() {
           "a self-contained snapshot survives the planes being rewritten");
 }
 
+// --- 7. the live-stash eligibility (F3): the dirty flag's polarity is the contract ---
+
+void test_live_eligibility() {
+    std::printf("c3_host_snap_cache_test: the live-stash eligibility (the dirty flag)\n");
+    const size_t budget = 4ull * 1024ull * 1024ull * 1024ull;
+
+    // POLARITY (this test fails if the flag's meaning is swapped): dirty = true must
+    // REFUSE, even when the lengths agree - the half-advanced step's exact shape.
+    check(!c3_host_snap_live_eligible(4, 4, true, c3_host_snap_bytes(4), budget),
+          "a DIRTY slot is refused even when the lengths agree (dirty means not clean)");
+    check(c3_host_snap_live_eligible(4, 4, false, c3_host_snap_bytes(4), budget),
+          "a clean slot with agreeing lengths and room is eligible");
+
+    // The half-advanced step explicitly: the Mamba-2 state moved forward, kv_pos and
+    // live_tokens_ did not - the lengths AGREE, only the flag knows to refuse.
+    check(!c3_host_snap_live_eligible(8, 8, true, c3_host_snap_bytes(8), budget),
+          "the half-advanced step: agreeing lengths, dirty flag, refused");
+
+    // The pre-existing guards keep their shape under the flag:
+    check(!c3_host_snap_live_eligible(0, 0, false, c3_host_snap_bytes(0), budget),
+          "kv_pos 0 is refused (nothing to stash)");
+    check(!c3_host_snap_live_eligible(4, 3, false, c3_host_snap_bytes(4), budget),
+          "a short live stream is refused (the length guard)");
+    check(!c3_host_snap_live_eligible(4, 5, false, c3_host_snap_bytes(4), budget),
+          "a long live stream is refused (the length guard, the other way)");
+    check(!c3_host_snap_live_eligible(4, 4, false, c3_host_snap_bytes(4),
+                                      c3_host_snap_bytes(4) - 1),
+          "an over-budget snapshot is refused");
+    check(!c3_host_snap_live_eligible(4, 4, true, c3_host_snap_bytes(4),
+                                      c3_host_snap_bytes(4) - 1),
+          "dirty and over budget: still refused");
+}
+
 }  // namespace
 
 int main() {
@@ -394,6 +427,7 @@ int main() {
     test_eviction();
     test_lookup();
     test_slice_bounds();
+    test_live_eligibility();
     std::printf("c3_host_snap_cache_test: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

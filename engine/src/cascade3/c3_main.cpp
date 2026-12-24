@@ -2708,6 +2708,7 @@ public:
         : cfg_(cfg), n_slots_(n_slots), kv_dtype_(kv_dtype), elastic_kv_(elastic_kv),
           prefill_chunk_ask_(prefill_chunk), prefill_chunk_serve_(prefill_chunk),
           live_tokens_(static_cast<size_t>(n_slots > 0 ? n_slots : 1)),
+          slot_dirty_(static_cast<size_t>(n_slots > 0 ? n_slots : 1), 0),
           snap_budget_bytes_(parse_snap_budget_()),
           slot_rings_(static_cast<size_t>(n_slots > 0 ? n_slots : 1)) {
         // The KV ceiling is the plan's 512K acceptance ceiling, not the trained context: the
@@ -2852,9 +2853,14 @@ public:
                     err = std::string("gpu prefix-cache restore: ") +
                           cudaGetErrorString(static_cast<cudaError_t>(rc));
                     if (c3_gpu_fatal_text(err)) c3_die_gpu_fatal(err);
+                    slot_dirty_[static_cast<size_t>(cur_slot_)] = 1;  // the copy may have half-run
                     return false;
                 }
                 gpu::bridge::c3_gpu_bridge_set_kv_pos(eng_, cur_slot_, static_cast<int>(reuse));
+                // The restore copied the checkpoint's exact state back: the slot is known
+                // clean again (F3) - a slot that failed once must not stay unstorable
+                // forever once it lives on ring hits.
+                slot_dirty_[static_cast<size_t>(cur_slot_)] = 0;
                 if (resume_report_) resume_report_(reuse);   // the family's RESUME line (the hit's reused prefix)
                 start = reuse;
                 std::fprintf(stderr, "[c3] prefix_cache: hit %zu/%zu tokens\n", reuse,
@@ -2889,7 +2895,8 @@ public:
                     if (snap_idx != kC3HostSnapNone) {
                         const auto snap_t0 = std::chrono::steady_clock::now();
                         std::string snap_err;
-                        if (restore_host_snap_(snap_idx, snap_reuse, snap_err)) {
+                        const int snap_st = restore_host_snap_(snap_idx, snap_reuse, snap_err);
+                        if (snap_st == 0) {
                             if (resume_report_) resume_report_(snap_reuse);   // the RESUME line, as the ring hit reports
                             start = snap_reuse;
                             const double snap_ms = std::chrono::duration<double, std::milli>(
@@ -2898,10 +2905,23 @@ public:
                             std::fprintf(stderr,
                                          "[c3] prefix_cache: host_snap hit %zu/%zu (%.1f ms)\n",
                                          snap_reuse, req.prompt.size(), snap_ms);
-                        } else {
+                        } else if (snap_st == 1) {
+                            // The failed restore left the slot at the engine's reset state
+                            // (the engine re-zeroed; see restore_host_snap_'s contract) -
+                            // dirty until the full prefill below has rebuilt everything, so
+                            // the state cannot be stashed half-rebuilt.
                             std::fprintf(stderr, "[c3] prefix_cache: host_snap restore failed: "
                                                  "%s (full prefill follows)\n",
                                          snap_err.c_str());
+                        } else {
+                            // The engine's re-zero failed too: the slot is neither the
+                            // snapshot nor the reset state - the request fails (the dirty
+                            // mark is set by the restore itself).
+                            std::fprintf(stderr, "[c3] prefix_cache: host_snap restore failed: "
+                                                 "%s (the request fails)\n",
+                                         snap_err.c_str());
+                            err = snap_err;
+                            return false;
                         }
                     }
                 }
@@ -3010,6 +3030,10 @@ public:
             }
             if (pp_done != n_prompt) pp_fire(n_prompt);
             if (!save_slot_checkpoint_(req.prompt, err)) return false;
+            // The prompt was consumed in full and the state now matches live_tokens_ exactly:
+            // the slot is clean again (F3) - this is also what re-opens the stash after a
+            // failed restore's conservative dirty mark above.
+            slot_dirty_[static_cast<size_t>(cur_slot_)] = 0;
             next_id = tok;
             return true;
         }
@@ -3052,6 +3076,7 @@ public:
         if (rc != 0) {
             err = std::string("gpu decode_step: ") + cudaGetErrorString(static_cast<cudaError_t>(rc));
             if (c3_gpu_fatal_text(err)) c3_die_gpu_fatal(err);
+            slot_dirty_[static_cast<size_t>(slot)] = 1;  // the state may be half-advanced
             if (pool_slots() == 0)
                 err += " (the VRAM expert pool is empty: --vram-experts-mb 0 leaves no slot for a "
                        "routed expert)";
@@ -4422,6 +4447,8 @@ private:
             if (c3_gpu_fatal_text(err)) c3_die_gpu_fatal(err);
             return false;
         }
+        // A reset leaves the slot exactly at its bookkeeping (zero state, kv_pos 0): clean.
+        slot_dirty_[static_cast<size_t>(slot)] = 0;
         return true;
     }
 
@@ -4581,13 +4608,23 @@ private:
         if (snap_budget_bytes_ == 0) return;
         const size_t slot = static_cast<size_t>(cur_slot_);
         const int kv_pos = gpu::bridge::c3_gpu_bridge_kv_pos(eng_, cur_slot_);
-        if (kv_pos > 0 && live_tokens_[slot].size() == static_cast<size_t>(kv_pos) &&
-            c3_host_snap_bytes(kv_pos, kv_dtype_) <= snap_budget_bytes_) {
+        // F3: the lengths alone cannot see a half-advanced step (the Mamba-2 state moved
+        // forward while kv_pos and live_tokens_ stayed put) - the slot's dirty flag is what
+        // refuses that state.  The other refusals stay silent (as before); a dirty refusal
+        // says so, so an operator can see why a stash went missing.
+        if (c3_host_snap_live_eligible(kv_pos, live_tokens_[slot].size(),
+                                       slot_dirty_[slot] != 0,
+                                       c3_host_snap_bytes(kv_pos, kv_dtype_),
+                                       snap_budget_bytes_)) {
             C3HostSnap snap;
             std::string why;
             if (!fill_live_snap_(snap, kv_pos, why) || !insert_snap_(std::move(snap), why))
                 std::fprintf(stderr, "[c3] prefix_cache: host_snap stash skipped: %s\n",
                              why.c_str());
+        } else if (kv_pos > 0 && live_tokens_[slot].size() == static_cast<size_t>(kv_pos) &&
+                   slot_dirty_[slot] != 0) {
+            std::fprintf(stderr, "[c3] prefix_cache: host_snap stash skipped: the slot's state "
+                                 "is dirty after a failed step\n");
         }
         for (const C3PrefixRingEntry& e : slot_rings_[slot].entries) {
             if (!e.ck.valid) continue;
@@ -4684,32 +4721,49 @@ private:
     }
 
     // The host-hit restore: the snapshot's Mamba-2 halves and its KV prefix [0, reuse) come
-    // back H2D, then the KV position rewinds to the boundary.  Returns false on any CUDA
-    // error (the caller falls through to a full prefill from the reset state - kv_pos is
-    // still 0 there, so the prefill rebuilds everything the failed restore may have touched).
-    bool restore_host_snap_(size_t idx, size_t reuse, std::string& err) {
+    // back H2D, then the KV position rewinds to the boundary.  The old two-step road could
+    // fail between its halves and leave the slot neither the snapshot nor the reset state
+    // (the full prefill would build on the snapshot's Mamba-2 state - silently wrong
+    // output); the engine-level all-or-nothing wrapper (F4) re-zeroes on every failure way
+    // out.  The host-snapshot restore's status: 0 = the snapshot is back (the slot is
+    // clean); 1 = the restore failed but the slot is back at the reset state - the caller
+    // logs and falls through to the full prefill (the cache stays a non-failure source);
+    // 2 = the engine's re-zero failed too, the slot is neither the snapshot nor the reset
+    // state - the caller fails the request and the slot is marked dirty.  A fatal error
+    // ends the engine at the fatal check below before any road is chosen.
+    int restore_host_snap_(size_t idx, size_t reuse, std::string& err) {
         C3HostSnap& snap = host_snaps_.entries[idx];
         // A snapshot is never converted between dtypes: a mismatch is a miss (the entry
         // stays evictable; the caller falls through to a full prefill).
         if (snap.kv_dtype != kv_dtype_) {
             err = std::string("gpu host-snap restore: the snapshot's KV dtype ") +
                   kv_dtype_name(snap.kv_dtype) + " is not the engine's " + kv_dtype_name(kv_dtype_);
-            return false;
+            return 1;
         }
-        int rc = gpu::bridge::c3_gpu_bridge_restore_slot_states_host(
-            eng_, cur_slot_, reinterpret_cast<const float*>(snap.conv.data()),
-            reinterpret_cast<const float*>(snap.ssm.data()), stream_);
-        if (rc == 0)
-            rc = gpu::bridge::c3_gpu_bridge_restore_slot_kv_prefix(
-                eng_, cur_slot_, snap.kv.data(), static_cast<int>(reuse), stream_);
-        if (rc != 0) {
-            err = std::string("gpu host-snap restore: ") +
-                  cudaGetErrorString(static_cast<cudaError_t>(rc));
-            if (c3_gpu_fatal_text(err)) c3_die_gpu_fatal(err);
-            return false;
+        int first_err = 0;
+        const int st = gpu::bridge::c3_gpu_bridge_restore_host_snap_slot(
+            eng_, cur_slot_, snap.conv.data(), snap.ssm.data(), snap.kv.data(),
+            static_cast<int>(reuse), stream_, &first_err);
+        if (st == 0) {
+            // The snapshot's exact [0, reuse) state is back: the slot is known clean again.
+            slot_dirty_[static_cast<size_t>(cur_slot_)] = 0;
+            return 0;
         }
-        gpu::bridge::c3_gpu_bridge_set_kv_pos(eng_, cur_slot_, static_cast<int>(reuse));
-        return true;
+        err = std::string("gpu host-snap restore: ") +
+              cudaGetErrorString(static_cast<cudaError_t>(first_err));
+        if (c3_gpu_fatal_text(err)) c3_die_gpu_fatal(err);
+        if (st > 0) {
+            // The engine's re-zero failed too: the slot is neither the snapshot nor the
+            // reset state - a full prefill must not start on it, the request fails.
+            slot_dirty_[static_cast<size_t>(cur_slot_)] = 1;
+            err += " (the engine's re-zero failed too: the slot is neither the snapshot nor "
+                   "the reset state)";
+            return 2;
+        }
+        // st < 0: the engine re-zeroed - the slot is at the reset state; the caller falls
+        // through to the full prefill (the state is dirty until that prefill completes).
+        slot_dirty_[static_cast<size_t>(cur_slot_)] = 1;
+        return 1;
     }
 
     size_t mamba_conv_bytes_() const {
@@ -4735,6 +4789,7 @@ private:
         if (rc != 0) {
             err = std::string("gpu decode_step: ") + cudaGetErrorString(static_cast<cudaError_t>(rc));
             if (c3_gpu_fatal_text(err)) c3_die_gpu_fatal(err);
+            slot_dirty_[static_cast<size_t>(slot)] = 1;  // the state may be half-advanced
             if (pool_slots() == 0)
                 err += " (the VRAM expert pool is empty: --vram-experts-mb 0 leaves no slot for a "
                        "routed expert)";
@@ -4772,6 +4827,7 @@ private:
         if (rc != 0) {
             err = std::string("gpu prefill_chunk: ") + cudaGetErrorString(static_cast<cudaError_t>(rc));
             if (c3_gpu_fatal_text(err)) c3_die_gpu_fatal(err);
+            slot_dirty_[static_cast<size_t>(slot)] = 1;  // the state may be half-advanced
             if (pool_slots() == 0)
                 err += " (the VRAM expert pool is empty: --vram-experts-mb 0 leaves no slot for a "
                        "routed expert)";
@@ -4843,6 +4899,13 @@ private:
     // bytes; 0 turns the feature off entirely.
     C3HostSnapCache host_snaps_;
     std::vector<std::vector<int>> live_tokens_;  // [slot]
+    // The slot's state-trust flag (F3): 1 = dirty - a step failed after the Mamba-2
+    // state moved forward while kv_pos and live_tokens_ stayed put, so the live state no
+    // longer matches its bookkeeping and the live stash must refuse it.  0 = clean: the
+    // state is known to match (after a successful reset, a successful restore, or a
+    // completed prefill call).  The polarity is the dangerous part - the extracted
+    // eligibility rule's test fails if the two are swapped.
+    std::vector<char> slot_dirty_;  // [slot], 0 = clean
     size_t snap_budget_bytes_ = 0;
 
     // STRATA_C3_HOST_SNAP_MB: the snapshot cache's host budget in MiB (default 2048; 0 turns

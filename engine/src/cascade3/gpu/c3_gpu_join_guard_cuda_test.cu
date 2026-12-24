@@ -24,8 +24,11 @@
 //           still running), the stream stays clean, and the healthy call after the last
 //           planted round still succeeds.
 #include "c3_gpu_engine.hpp"
+#include "c3_host_snap_cache.hpp"  // c3_host_snap_kv_bytes (the F4 case's snapshot size)
 
 #include <cstdio>
+#include <cstring>
+#include <vector>
 #include <cuda_runtime.h>
 
 namespace {
@@ -210,6 +213,75 @@ int main() {
     check(rc == cudaSuccess, "the healthy call after the planted rounds succeeds");
     check(cudaStreamSynchronize(g_stream) == cudaSuccess, "the final stream is clean");
     check(engine.test_cpu_miss_idle(), "the pool is idle at the end");
+
+    // ---- F4: the host-snapshot restore's all-or-nothing shape ----
+    std::printf("c3_gpu_join_guard_cuda_test: the host-snap restore's all-or-nothing shape\n");
+    {
+        const size_t conv_b = (size_t)C3Mamba2Dims::kConvStatePerSlot * 4;  // one Mamba block
+        const size_t ssm_b = (size_t)C3Mamba2Dims::kSsmStatePerSlot * 4;
+        const int reuse = 8;
+        const size_t kv_b = c3_host_snap_kv_bytes(reuse);
+        std::vector<uint8_t> conv_in(conv_b), ssm_in(ssm_b), kv_in(kv_b);
+        for (size_t i = 0; i < conv_b; ++i) conv_in[i] = static_cast<uint8_t>(i % 251 + 1);
+        for (size_t i = 0; i < ssm_b; ++i) ssm_in[i] = static_cast<uint8_t>((i % 241) + 7);
+        for (size_t i = 0; i < kv_b; ++i) kv_in[i] = static_cast<uint8_t>((i % 233) + 3);
+        std::vector<uint8_t> conv_back(conv_b), ssm_back(ssm_b);
+
+        // RED (the old two-step shape, the documented hazard): the Mamba-2 halves land,
+        // then the KV copy is planted to fail - the slot is neither the snapshot nor the
+        // reset state, and a full prefill from 0 would build on the snapshot's state.
+        engine.test_fail_restore_kv_copy();
+        check(engine.restore_slot_states_host(0, reinterpret_cast<const float*>(conv_in.data()),
+                                              reinterpret_cast<const float*>(ssm_in.data()),
+                                              g_stream) == cudaSuccess,
+              "F4 red: the Mamba-2 halves restore");
+        check(engine.restore_slot_kv_prefix(0, kv_in.data(), reuse, g_stream) ==
+                  cudaErrorInvalidValue,
+              "F4 red: the planted KV-copy failure comes back");
+        check(engine.save_slot_states_host(0, reinterpret_cast<float*>(conv_back.data()),
+                                           reinterpret_cast<float*>(ssm_back.data()),
+                                           g_stream) == cudaSuccess,
+              "F4 red: the state reads back");
+        check(std::memcmp(conv_back.data(), conv_in.data(), conv_b) == 0 &&
+                  std::memcmp(ssm_back.data(), ssm_in.data(), ssm_b) == 0,
+              "F4 red: the pools hold the snapshot's Mamba-2 (the half-restored hazard)");
+        check(engine.kv_pos(0) == 0, "F4 red: kv_pos never moved");
+
+        // GREEN (the wrapper): the same planted KV failure, and the engine re-zeroes on
+        // the way out - the slot is exactly at the reset state, the caller's full prefill
+        // from position 0 is safe.
+        engine.test_fail_restore_kv_copy();
+        cudaError_t fe = cudaSuccess;
+        const int st = engine.restore_host_snap_slot(
+            0, reinterpret_cast<const float*>(conv_in.data()),
+            reinterpret_cast<const float*>(ssm_in.data()), kv_in.data(), reuse, g_stream, &fe);
+        check(st == -1, "F4 green: the wrapper reports the reset-state road");
+        check(fe == cudaErrorInvalidValue, "F4 green: the underlying error rides first_err");
+        check(engine.kv_pos(0) == 0, "F4 green: kv_pos untouched on the failure road");
+        check(engine.save_slot_states_host(0, reinterpret_cast<float*>(conv_back.data()),
+                                           reinterpret_cast<float*>(ssm_back.data()),
+                                           g_stream) == cudaSuccess,
+              "F4 green: the state reads back");
+        bool all_zero = true;
+        for (size_t i = 0; i < conv_b; ++i) all_zero = all_zero && conv_back[i] == 0;
+        for (size_t i = 0; i < ssm_b; ++i) all_zero = all_zero && ssm_back[i] == 0;
+        check(all_zero, "F4 green: the Mamba-2 pools are re-zeroed (the reset state)");
+
+        // A healthy wrapper call restores the snapshot exactly: status 0, the bytes match,
+        // kv_pos rewinds to the boundary.
+        const int st_ok = engine.restore_host_snap_slot(
+            0, reinterpret_cast<const float*>(conv_in.data()),
+            reinterpret_cast<const float*>(ssm_in.data()), kv_in.data(), reuse, g_stream, &fe);
+        check(st_ok == 0, "F4: the healthy restore reports restored");
+        check(engine.kv_pos(0) == reuse, "F4: kv_pos rewinds to the boundary");
+        check(engine.save_slot_states_host(0, reinterpret_cast<float*>(conv_back.data()),
+                                           reinterpret_cast<float*>(ssm_back.data()),
+                                           g_stream) == cudaSuccess,
+              "F4: the state reads back");
+        check(std::memcmp(conv_back.data(), conv_in.data(), conv_b) == 0 &&
+                  std::memcmp(ssm_back.data(), ssm_in.data(), ssm_b) == 0,
+              "F4: the healthy restore lands the snapshot's exact Mamba-2 bytes");
+    }
 
     cudaStreamDestroy(g_stream);
     cudaFree(shared_up);

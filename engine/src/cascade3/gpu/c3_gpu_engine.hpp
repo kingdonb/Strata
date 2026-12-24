@@ -830,6 +830,10 @@ public:
     // once with a plain invalid-value error - the early return the CPU-miss join guard
     // must survive (the recovery tests' red).  Self-disarming; the context stays alive.
     void test_fail_miss_copy() { test_fail_miss_copy_ = true; }
+    // Arm the host-snapshot restore's KV-copy walk to fail at its first plane copy -
+    // the half-restored shape the all-or-nothing wrapper (F4) must recover from.  Self-
+    // disarming; a plain invalid-value keeps the context alive.
+    void test_fail_restore_kv_copy() { test_fail_restore_kv_copy_ = true; }
     // The CPU-miss pool's join probe (the guard test): true when the workers are joined.
     bool test_cpu_miss_idle() const { return cpu_pool_.idle(); }
     // The overlap road's direct entry (the guard test calls it with its own routing
@@ -889,6 +893,14 @@ public:
                                       cudaStream_t stream);
     cudaError_t restore_slot_states_host(int slot, const float* src_conv_host,
                                          const float* src_ssm_host, cudaStream_t stream);
+    // The host-snapshot restore's all-or-nothing wrapper (F4): 0 = restored; -1 = failed
+    // but back at the reset state (the caller's full prefill from 0 is safe); >0 = the
+    // re-zero failed too with this CUDA error (the caller fails the request and marks
+    // the slot dirty).  The underlying first error rides *first_err.  Sits beside the
+    // plain two-step restore, which stays working for its other callers.
+    int restore_host_snap_slot(int slot, const float* src_conv_host, const float* src_ssm_host,
+                               const void* src_kv_host, int kv_pos, cudaStream_t stream,
+                               cudaError_t* first_err);
     cudaError_t save_slot_kv_prefix(int slot, void* dst_host, int kv_pos, cudaStream_t stream);
     cudaError_t restore_slot_kv_prefix(int slot, const void* src_host, int kv_pos,
                                        cudaStream_t stream);
@@ -1094,6 +1106,7 @@ private:
     unsigned test_fail_alloc_call_ = 0;
     bool test_fail_prefix_copy_ = false;
     bool test_fail_miss_copy_ = false;
+    bool test_fail_restore_kv_copy_ = false;
     int test_fail_planted_count_ = 0;
     cudaError_t test_fail_planted_rc_ = cudaSuccess;
     cudaError_t test_fail_planted_peek_ = cudaSuccess;

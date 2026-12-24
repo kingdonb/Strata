@@ -184,6 +184,14 @@ int c3_gpu_bridge_save_slot_kv_prefix(C3GpuBridge engine, int slot, void* dst_ho
 int c3_gpu_bridge_restore_slot_kv_prefix(C3GpuBridge engine, int slot, const void* src_host,
                                          int kv_pos, void* stream);
 
+// The host-snapshot restore's all-or-nothing wrapper (F4): 0 = restored; -1 = failed but
+// back at the reset state (the caller's full prefill from 0 is safe); >0 = the re-zero
+// failed too, with this CUDA error in *first_err (the caller fails the request and marks
+// the slot dirty).  Sits beside the plain two-step restore, which stays working.
+int c3_gpu_bridge_restore_host_snap_slot(C3GpuBridge engine, int slot, const void* src_conv_host,
+                                         const void* src_ssm_host, const void* src_kv_host,
+                                         int kv_pos, void* stream, int* first_err);
+
 // Sets a slot's KV position (the prefix-cache restore rewinds it to the checkpoint boundary;
 // the caller only ever sets a position the slot has actually reached).
 void c3_gpu_bridge_set_kv_pos(C3GpuBridge engine, int slot, int pos);

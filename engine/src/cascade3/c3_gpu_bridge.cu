@@ -197,6 +197,20 @@ int c3_gpu_bridge_restore_slot_kv_prefix(C3GpuBridge engine, int slot, const voi
         slot, src_host, kv_pos, static_cast<cudaStream_t>(stream)));
 }
 
+// The host-snapshot restore's all-or-nothing wrapper (F4): see
+// C3GpuEngine::restore_host_snap_slot for the status contract.
+int c3_gpu_bridge_restore_host_snap_slot(C3GpuBridge engine, int slot, const void* src_conv_host,
+                                         const void* src_ssm_host, const void* src_kv_host,
+                                         int kv_pos, void* stream, int* first_err) {
+    if (engine == nullptr) return cudaErrorInvalidValue;
+    cudaError_t fe = cudaSuccess;
+    const int st = impl(engine).restore_host_snap_slot(
+        slot, static_cast<const float*>(src_conv_host), static_cast<const float*>(src_ssm_host),
+        src_kv_host, kv_pos, static_cast<cudaStream_t>(stream), &fe);
+    if (first_err != nullptr) *first_err = static_cast<int>(fe);
+    return st;
+}
+
 int c3_gpu_bridge_decode_step(C3GpuBridge engine, int slot, int token, int* out_token,
                               void* stream) {
     if (engine == nullptr) return cudaErrorInvalidValue;

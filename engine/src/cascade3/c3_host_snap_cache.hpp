@@ -68,6 +68,22 @@ inline size_t c3_host_snap_bytes(int kv_pos, C3KvDtype dtype = C3KvDtype::BF16) 
     return c3_host_snap_kv_bytes(kv_pos, dtype) + static_cast<size_t>(plan::MAMBA2_STATE_BYTES_PER_SLOT);
 }
 
+// The live stash's eligibility (the serve engine's stash guard, extracted so the CPU test
+// can red/green it): the slot's live state may only be stashed when the bookkeeping agrees
+// (the consumed stream's length equals the KV position), the slot is CLEAN, and the bytes
+// fit the budget.  The lengths alone cannot see a half-advanced step: a decode that fails
+// after some segments leaves the Mamba-2 state moved forward while kv_pos and live_tokens_
+// stay put, and the lengths still agree - the dirty flag is what refuses that state.
+// POLARITY (the dangerous part, the test fails if the two are swapped): slot_dirty is
+// true = NOT clean = refuse; false = clean = may stash.
+inline bool c3_host_snap_live_eligible(int kv_pos, size_t live_len, bool slot_dirty,
+                                       size_t snapshot_bytes, size_t budget_bytes) {
+    if (kv_pos <= 0) return false;
+    if (static_cast<size_t>(kv_pos) != live_len) return false;
+    if (slot_dirty) return false;
+    return snapshot_bytes <= budget_bytes;
+}
+
 // One plane's chunk bytes at kv_pos - the per-chunk stride of the KV host buffer.  BF16:
 // kv_pos * 256.  Q8/FP8: kv_pos * 130 (the data region [kv_pos * 128) then the scale region
 // [kv_pos * 2)).

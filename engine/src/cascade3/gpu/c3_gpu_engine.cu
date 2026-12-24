@@ -3187,6 +3187,12 @@ cudaError_t C3GpuEngine::restore_slot_kv_prefix(int slot, const void* src_host, 
     // reach past the slot's current position; a rewind restore needs no growth at all).
     if (kv_pos > kv_tier_)
         C3_GPU_CUDA_CHECK(ensure_kv_capacity_(slot, kv_pos - kv_pos_[(size_t)slot], stream));
+    // The test hook's planted failure (the F4 tests' red): the KV walk fails at its first
+    // plane copy, after the Mamba-2 halves have landed - the half-restored shape.
+    if (test_fail_restore_kv_copy_) {
+        test_fail_restore_kv_copy_ = false;
+        return cudaErrorInvalidValue;
+    }
     const uint8_t* src = static_cast<const uint8_t*>(src_host);
     const size_t chunk = c3_host_snap_plane_chunk_bytes(kv_pos, cfg_.kv_dtype);
     for (int layer = 0; layer < A::kNLayers; ++layer)
@@ -3211,6 +3217,35 @@ cudaError_t C3GpuEngine::restore_slot_kv_prefix(int slot, const void* src_host, 
                 }
             }
     return cudaStreamSynchronize(stream);
+}
+
+// The host-snapshot restore's all-or-nothing shape (F4).  The plain two-step restore
+// (restore_slot_states_host, then restore_slot_kv_prefix) can fail between its halves: the
+// Mamba-2 halves land, the KV copy fails, and the caller's full prefill from position 0
+// would build on the snapshot's Mamba-2 state - silently wrong output for the whole
+// request.  This wrapper re-zeroes the Mamba-2 pools on every failure way out (exactly
+// what reset_slot leaves), keeps kv_pos untouched (0 in the caller's flow, where the reset
+// already ran), and reports which road the caller may take:
+//   0  - the snapshot restored (the Mamba-2 halves, the KV prefix [0, kv_pos), kv_pos set);
+//   -1 - the restore failed but the slot is back at the reset state: the caller's full
+//        prefill from position 0 is safe (the failure text rides *first_err);
+//   >0 - the re-zero itself failed with this CUDA error: the slot is neither the snapshot
+//        nor the reset state, and the caller must fail the request and mark the slot dirty.
+// A fatal first error ends the engine at the caller's check before any of this matters.
+int C3GpuEngine::restore_host_snap_slot(int slot, const float* src_conv_host,
+                                        const float* src_ssm_host, const void* src_kv_host,
+                                        int kv_pos, cudaStream_t stream, cudaError_t* first_err) {
+    cudaError_t rc = restore_slot_states_host(slot, src_conv_host, src_ssm_host, stream);
+    if (rc == cudaSuccess) {
+        rc = restore_slot_kv_prefix(slot, src_kv_host, kv_pos, stream);
+        if (rc == cudaSuccess) {
+            set_kv_pos(slot, kv_pos);
+            return 0;
+        }
+    }
+    if (first_err != nullptr) *first_err = rc;
+    const cudaError_t rz = reset_slot(slot, stream);
+    return rz == cudaSuccess ? -1 : static_cast<int>(rz);
 }
 
 // Joins the CPU-miss workers on every way out of run_expert_section_'s overlap road.
