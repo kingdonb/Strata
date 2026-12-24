@@ -31,15 +31,13 @@
    "programs": ["strata-nemochonk", "strata-nemochonk-metal"],
    "repos": [
     "strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata",
-    "mistralai/NemoChonk-Nano-95B-A7B-Preview"
+    "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+    "ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF"
    ],
-   "sizes": ["Ultra", "Compact"],
+   "sizes": ["GSQ-RCO-IQ3_S", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ2_S", "GSQ-RCO-IQ2_XS", "GSQ-RCO-IQ2_XXS", "Ultra", "Compact"],
    "sizes_left_out": {
     "CHiPS-Ultra": "a third party's packs of this family; the maker is not on the owner's list",
-    "CHiPS-Compact": "a third party's packs of this family; the maker is not on the owner's list",
-    "GSQ-2.75": "not published by upstream yet; to be ruled on when it is",
-    "GSQ-3.0": "not published by upstream yet; to be ruled on when it is",
-    "GSQ-3.25": "not published by upstream yet; to be ruled on when it is"
+    "CHiPS-Compact": "a third party's packs of this family; the maker is not on the owner's list"
    }
   },
   {

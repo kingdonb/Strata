@@ -19714,6 +19714,105 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_GLIMMER_NO_W2_KV5",
+   "backends": [
+    "sycl"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/glimmer/sycl/glimmer_sycl_w2_kv5.hpp",
+     "line": 55,
+     "backend": "sycl",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "357f3ec3eb",
+   "first_date": "2026-12-24",
+   "since": "v0.2.42",
+   "last_commit": "357f3ec3eb",
+   "last_date": "2026-12-24",
+   "status": "rollback",
+   "owner": "glimmer",
+   "note": "1 turns off the faster attention over a q5_0 chat memory on Intel Arc Battlemage. The faster path is the default (upstream v0.2.42).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_GLIMMER_NO_W2_NORM",
+   "backends": [
+    "sycl"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/glimmer/sycl/glimmer_sycl_w2_norm.hpp",
+     "line": 34,
+     "backend": "sycl",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "357f3ec3eb",
+   "first_date": "2026-12-24",
+   "since": "v0.2.42",
+   "last_commit": "357f3ec3eb",
+   "last_date": "2026-12-24",
+   "status": "rollback",
+   "owner": "glimmer",
+   "note": "1 turns off the faster fused norm kernels on Intel Arc (Xe2 and newer). They are the default (upstream v0.2.42).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_GLIMMER_NO_W2_PREFILL",
+   "backends": [
+    "sycl"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/glimmer/sycl/glimmer_sycl_w2_prefill.hpp",
+     "line": 866,
+     "backend": "sycl",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "d1bf24b9b5",
+   "first_date": "2026-12-24",
+   "since": "v0.2.42",
+   "last_commit": "d1bf24b9b5",
+   "last_date": "2026-12-24",
+   "status": "rollback",
+   "owner": "glimmer",
+   "note": "1 turns off the second version of the prompt kernels on Intel Arc. It is the default (upstream v0.2.42).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_GLIMMER_SYCL_SPILLS",
    "backends": [
     "sycl"
@@ -104780,6 +104879,39 @@
    "status": "opt-in",
    "owner": "core",
    "note": "[auto] documented for users (docs/DETAILS.md:1541), 1 more",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_W2_B70",
+   "backends": [
+    "sycl"
+   ],
+   "reads": [
+    {
+     "file": "engine/sycl/src/kernels/cuda/b70_xmx_esimd.dp.cpp",
+     "line": 1006,
+     "backend": "sycl",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "on",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "0dbc5b13dc",
+   "first_date": "2026-12-24",
+   "since": "v0.2.42",
+   "last_commit": "0dbc5b13dc",
+   "last_date": "2026-12-24",
+   "status": "rollback",
+   "owner": "kernels",
+   "note": "0 turns off the faster Xe2 prompt and verify kernels of the Qwen4 path on Intel Arc (Battlemage). On by default (upstream v0.2.42).",
    "retire_after": "",
    "retired_in": ""
   },

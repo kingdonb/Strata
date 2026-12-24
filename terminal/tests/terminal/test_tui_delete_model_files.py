@@ -114,6 +114,7 @@ class ModelDeleteControlTests(unittest.TestCase):
         done = shards[0].with_name(shards[0].name + ".done")
         for f in (ple, other, head, done, *trunks, *shards):
             f.write_bytes(b"x")
+            provenance.record_download(f)      # (the fork keeps files without a mark that Strata fetched them)
 
         plan = model_delete.plan_delete(cfgs[0], all_configs=cfgs)
         self.assertEqual(set(plan["disk_files"]), {trunks[0], shards[0], done})
@@ -135,6 +136,7 @@ class ModelDeleteControlTests(unittest.TestCase):
         gsq = mdir / "trunk40-GSQ-RCO-IQ3_XXS.gguf"
         for f in (ple, shard1, trunk, gsq):
             f.write_bytes(b"x")
+            provenance.record_download(f)      # (the fork keeps files without a mark that Strata fetched them)
         cfg = self._write_cfg("q6", ["--native", str(trunk), "--ple-gguf", str(ple)])
         cfg_gsq = self._write_cfg("gsq", ["--native", str(gsq), "--ple-gguf", str(ple)])
 
@@ -158,6 +160,7 @@ class ModelDeleteControlTests(unittest.TestCase):
         shards = [mdir / f"Swift-Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-{i:05d}-of-00002.gguf" for i in (1, 2)]
         for f in shards:
             f.write_bytes(b"x")
+            provenance.record_download(f)      # (the fork keeps files without a mark that Strata fetched them)
         cfg = self._write_cfg("swift", ["--native", str(shards[0]), "--ple-gguf", str(shards[0])], extra={"arch": "qwen4exp"})
         self.assertEqual(model_delete.plan_delete(cfg, all_configs=[cfg])["disk_files"], shards)
 
@@ -288,6 +291,7 @@ class ModelDeleteControlTests(unittest.TestCase):
         mdir.mkdir(parents=True)
         w = mdir / "Compact.strata"
         w.write_bytes(b"a" * 1024)
+        provenance.record_download(w)
         cfg = self._write_cfg("qwen4-compact", ["--native", str(w)])
         plan = model_delete.plan_delete(cfg, all_configs=[cfg])
         serving = [{"profile": "a running Strata server", "state": "serving"}]

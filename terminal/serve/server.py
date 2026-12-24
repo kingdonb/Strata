@@ -7261,7 +7261,7 @@ class Service:
             return ids                 # the engine expands the placeholders itself: only it knows the count
         if self.offline and any(src.startswith(("http://", "https://")) for src in images):
             raise ValueError("offline mode cannot download an image URL; send a data: image instead")
-        if isinstance(self.vision, (Hy4FlashPictures, ds_pictures.DsPictures)):
+        if isinstance(self.vision, Hy4FlashPictures):       # (DeepSeek's reader counts in expand_image_tokens below: upstream's own way since v0.2.42)
             images = self._fetch_images(images, fetched, cancel)
             marks = [i for i, t in enumerate(ids) if t == self.vision.image_token]
             if len(marks) != len(images):
@@ -7269,9 +7269,7 @@ class Service:
             out, last = [], 0
             for pos, src in zip(marks, images):                    # the spans build() writes into the DSI1 file, without the file
                 w, h, _ = self.vision.prepare(src if isinstance(src, bytes) else Vision.load(src))
-                n = self.vision.span(w, h) if isinstance(self.vision, Hy4FlashPictures) \
-                    else ds_pictures.span_length(w, h, self.vision.patch, self.vision.merge)
-                out += ids[last:pos] + [self.vision.image_token] * n
+                out += ids[last:pos] + [self.vision.image_token] * self.vision.span(w, h)
                 last = pos + 1
             return out + ids[last:]
         if isinstance(self.vision, MuseVision):

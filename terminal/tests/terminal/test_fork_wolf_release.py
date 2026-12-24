@@ -355,7 +355,7 @@ class TrainFile(Scratch):
                     for name in policy["not_named"]:                                 # the new text names no model the train leaves out
                         self.assertNotIn(name.lower(), new.lower())
         self.assertEqual(len(fr._family_commands((REPO / GUIDE).read_text(encoding="utf-8"), policy)), 4)   # the tree's own guide still names qwen there
-        self.assertEqual(sorted(self.train["package"]["replace"]), [GUIDE, "terminal/setup.py", CLI])
+        self.assertEqual(sorted(self.train["package"]["replace"]), [GUIDE, CLI])
 
     def test_what_the_reworded_option_rows_say_is_what_the_code_does(self):
         """Rows of package.replace put sentences into the launch guide that say what --kv, --parallel, --mtp and --drafting do for the train's two
