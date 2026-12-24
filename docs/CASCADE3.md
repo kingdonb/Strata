@@ -675,6 +675,10 @@ Measured on the sandbox (i5-13500, 62 GB RAM, CPU backend only; pack built from
   Per prompt file (mean KL / p99 / max / top-1): prose-01 0.0283 / 0.1466 / 0.2115 / 93.8%; prose-02
   0.0165 / 0.0895 / 0.0925 / 96.9%; code-01 0.0055 / 0.0298 / 0.0300 / 98.4%; code-02 0.0129 / 0.0734 /
   0.0936 / 96.9%; json-01 0.0168 / 0.1104 / 0.1407 / 95.3%; json-02 0.0314 / 0.2234 / 0.3373 / 98.4%.
+- **Quality against NVIDIA's BF16 files** (2026-12-24, RTX 5060 Ti machine, CPU backend, the same six prompts): mean KL
+  0.0680, top-1 agreement 88.8%. The shipped pack has 0.0670 and 88.8% in the same test, so the 8-bit trunk adds nothing
+  that 384 positions can show. The table and the method are in
+  [CASCADE3_QUANT_ROADMAP.md](CASCADE3_QUANT_ROADMAP.md#the-order-of-work), step 0.
 - **The France check:** "The capital of France is" teacher-forced, the next-token argmax is id 6993 =
   " Paris" on both packs, with the same top-5 order.
 
