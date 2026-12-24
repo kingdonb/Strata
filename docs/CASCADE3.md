@@ -661,7 +661,7 @@ Metal engine) refuses the pack with a clear line instead of misreading it. The C
 Q8G32 pack for now; the CUDA loader and kernels are the next ticket.
 
 Measured on the sandbox (i5-13500, 62 GB RAM, CPU backend only; pack built from
-`nvidia/Nemotron-Labs-Cascade-3-30B-A3B` BF16 shards at commit `556a2100e`):
+`nvidia/Nemotron-Labs-Cascade-3-30B-A3B` BF16 shards at revision `69f8b672dd1512d2c3025183798d2276ef400c52`):
 
 - **Pack size:** the Q8G32-trunk pack is **18,891,194,624 bytes (17.59 GiB)** beside the v1 pack's
   20,948,321,024 (19.51 GiB). Buckets: 237 FP32 (0.03 GiB), 5,888 Q4G32 routed experts (15.39 GiB, the

@@ -89,7 +89,7 @@ error divided by the size of the weights.
 | Weight error of the experts, relative RMS | 4.5 bits: 0.097 to 0.100. 3.5 bits: 0.193 to 0.203. 2.5 bits: 0.451 to 0.483 (sandbox) |
 | Smaller experts against the shipped pack | 3.5 bits: top-1 71.9 to 82.8%. 2.5 bits: 53.1 to 57.8% (sandbox, CPU, 256 positions) |
 | 8-bit trunk (Q8G32) against the shipped pack | 17.59 GiB, mean KL 0.0186, top-1 96.6% (sandbox, CPU, 384 positions). The GPU half is on hold ([session log](chudmax-sessions/2026-12-23.md)) |
-| **The shipped pack against the BF16 model** | **Not measured** |
+| **The shipped pack against the BF16 model** | mean KL 0.0670, median 0.0401, p99 0.430, top-1 88.8% (chudmax, CPU, 384 positions; [step 0](#the-order-of-work)) |
 | How it rounds | Each group of 32 weights gets one scale: its largest weight divided by 7. No calibration data. The 16th code, -8, is never written (by reading the code) |
 
 How small the experts must be to fit all 2,944 on the card (arithmetic, from two measured pools: 9.33 GiB in the sandbox
@@ -108,7 +108,7 @@ takes 11.97 GiB: it just misses, even with the Q8G32 trunk.
 
 ## What we measure first
 
-1. **The shipped pack against the BF16 model.** This is the missing number in the table above.
+1. **The shipped pack against the BF16 model.** Measured on 2026-12-24, see step 0 below.
 2. **`c3_pack_stats`**, a small tool that we still have to write. It runs no model and needs no GPU. For each tensor,
    expert and block of a pack it counts how the 16 codes are used, how the scales vary, and which units are dead.
 
@@ -133,26 +133,41 @@ times too small on both sides: the input side counts twice, because the model sq
 
 ## The order of work
 
-**Step 0: the BF16 baseline. No code.** `--logits-dump` accepts `--model-dir` (by reading the code; this loop was not
-run). Run it in the sandbox, from the repository's top folder. First set `MODEL` to the folder with NVIDIA's BF16 files
-and `PACK` to the shipped pack:
+**Step 0: the BF16 baseline. Done on 2026-12-24.** The first number that says how far our pack is from NVIDIA's own
+files. The pack keeps the trunk in BF16, so all of the difference comes from the routed experts at 4.5 bits.
+
+| Prompt, 64 positions each | Mean KL | p99 KL | Max KL (position) | Top-1 agreement |
+| --- | --- | --- | --- | --- |
+| prose-01 | 0.1157 | 0.5621 | 0.7717 (58) | 87.5% |
+| prose-02 | 0.0737 | 0.2808 | 0.3817 (58) | 82.8% |
+| code-01 | 0.0321 | 0.1521 | 0.1832 (19) | 93.8% |
+| code-02 | 0.0588 | 0.5934 | 1.3031 (22) | 92.2% |
+| json-01 | 0.0644 | 0.3654 | 0.5616 (10) | 85.9% |
+| json-02 | 0.0571 | 0.1974 | 0.2378 (4) | 90.6% |
+| **all 384** | **0.0670** | **0.4303** | **1.3031** | **88.8%** (341 of 384) |
+
+- **Does the pack predict the text worse?** Not by much, and this test is too short to say how much. The mean loss on
+  the real next token is 2.822 with the BF16 files and 2.852 with the pack: 0.030 more, with a standard error of 0.024
+  (378 next tokens). Both name the real next token first in 44.4% of the cases.
+- **Where they name a different first token, BF16 itself was nearly undecided.** At those 43 positions its first token
+  led the second by 0.027 (median, as a share of all probability). At the other 341 it led by 0.252.
+- The six prompts are the first 64 tokens of short texts. That is little context, so the model is often unsure. Long
+  prompts and whole answers were not compared.
+
+How it was run: engine 0.1.93.1 as released in `v0.2.41-mbp.rtx.1`, `--backend cpu`, on chudmax (i5-10400), NVIDIA's
+files at revision `69f8b672dd1512d2c3025183798d2276ef400c52`, the shipped pack (sha256 `7078e81d…d6b09`). For each of
+the six `NAME-short.ids` files in `tools/cascade3_prompts`, with `MODEL` and `PACK` set to the two sets of weights:
 
 ```
-MODEL=/path/to/Nemotron-Labs-Cascade-3-30B-A3B
-PACK=/path/to/cascade3-q4g32-bf16trunk.c3q
-mkdir -p .scratch/bf16
-for p in prose-01 prose-02 code-01 code-02 json-01 json-02; do
-  ids=tools/cascade3_prompts/$p-short.ids
-  strata-cascade3 --logits-dump .scratch/bf16/$p-bf16.c3logits --model-dir "$MODEL" --parity-tokens-file $ids --backend cpu --expert-cache-mb 16384
-  strata-cascade3 --logits-dump .scratch/bf16/$p-pack.c3logits --pack "$PACK" --parity-tokens-file $ids --backend cpu --expert-cache-mb 16384
-  python3 tools/cascade3_pack_compare.py .scratch/bf16/$p-bf16.c3logits .scratch/bf16/$p-pack.c3logits
-done
+strata-cascade3 --logits-dump $p-bf16.c3logits --model-dir "$MODEL" --parity-tokens-file $ids --backend cpu --expert-cache-mb 4500
+strata-cascade3 --logits-dump $p-pack.c3logits --pack "$PACK" --parity-tokens-file $ids --backend cpu --expert-cache-mb 4500
+python3 tools/cascade3_pack_compare.py $p-bf16.c3logits $p-pack.c3logits
 ```
 
-The six prompts are 64 positions each, 384 in all. Keep it one dump at a time, as written: three at once ran the sandbox
-out of memory (62 GB). A dump of a pack took 9 to 12 minutes a prompt there, so the pack half is about an hour
-(arithmetic). The BF16 half has not been timed there. At the 12.8 s a token that chudmax measured on its BF16 CPU path,
-it is about 80 minutes (arithmetic).
+The rows per prompt are the tool's. The last row, the loss and the lead were computed from the same dumps with the
+tool's own reading functions. A prompt takes 8 to 9 minutes with the BF16 files and 6 minutes with the pack (measured),
+and each run takes 12.2 GiB of memory, so two ran side by side, each held under 14 GiB. A new pack needs only its own
+six dumps.
 
 **Step 1: `c3_pack_stats`.** One ticket. It records the owner's request, because [AGENTS.md](../AGENTS.md) bars tools
 that nobody asked for. A pull request over 600 lines links it as the agreed scope. `c3_quantize` stays as it is.
@@ -196,7 +211,7 @@ How this fits the backlog of [2026-12-21](chudmax-sessions/2026-12-21.md) ("Rema
 
 ## What nobody knows
 
-- Whether Cascade-3 has dead units, and how far our shipped pack is from the BF16 model. Steps 0 and 1 answer these.
+- How far our shipped pack is from the BF16 model on long prompts and in whole answers. Step 0 measured short texts.
 - What each step of the chart's method gives alone, and what its builds score outside their author's own test.
 - Why the units die (the scan's author blames the activation function, which outputs zero for every negative input).
 - How unevenly real text uses the 128 experts of a block.
