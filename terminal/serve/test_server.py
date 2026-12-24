@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import base64
 import contextlib
 import io
 import json
@@ -21,7 +22,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from serve.frontend import ChatTemplate, literal_tags, mark_think_literals, unmark_think_literals  # noqa: E402
+from serve.frontend import ChatTemplate, anthropic_to_messages, literal_tags, mark_think_literals, openai_to_messages, unmark_think_literals  # noqa: E402
 from serve.server import (ANSWER_RESERVE_MIN, CTX_SLACK, ByteTokenizer, EngineDied, EngineNonFinite, GpuBusy, MockEngine,  # noqa: E402
                           PP_DONE_TAIL, Service,
                           StrataEngine, Vision, api_key_of, engine_args, key_matches, layer_split_value, max_tokens_from_config, prompt_progress,
@@ -1262,6 +1263,233 @@ class TokenizeEndpoint(unittest.TestCase):
         self.assertEqual(s, 400, b)
         s, b = self.post("/tokenize", {"model": "m", "messages": [], "continue_final_message": True})
         self.assertEqual(s, 400, b)
+
+
+def picture_png(size, color):
+    from PIL import Image
+    image = io.BytesIO()
+    Image.new("RGB", size, color).save(image, "PNG")
+    return image.getvalue()
+
+
+class CountTokensPictures(unittest.TestCase):
+    """The count routes answer the prompt the same request to the chat route would read: pictures included where
+    the server can size them, the chat's own refusal where it refuses, a tool picture it cannot read as its note.
+    MockEngine and the fake reader: no GPU, no pack, no model loaded."""
+
+    USER_IMG = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}}
+    USER_OPENAI = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tok = tok = ByteTokenizer()
+        cls.dir = tempfile.mkdtemp(prefix="strata-count-tokens-")
+        template = ChatTemplate(ROOT / "serve/chat_template.jinja")
+        cls.svc = Service(MockEngine(tok, "ok", max_context=CTX), tok, template,
+                          vision=ImageMarkers.FakeVision(cls.dir))
+        cls.bare = Service(MockEngine(ByteTokenizer(), "ok", max_context=CTX), ByteTokenizer(),
+                           template)                                   # no reader: the note and the refusal roads
+
+        def nc(info, idle=False):
+            engine = MockEngine(ByteTokenizer(), "ok", max_context=CTX)
+            engine.nemochonk_engine = True
+            engine.info = info
+            if idle:
+                engine.alive = lambda: False           # no engine has started
+            return Service(engine, ByteTokenizer(), template)
+
+        cls.nc = nc({"images": 0})
+        cls.ncx = nc({"images": 1, "engine": "ncx-cuda"})
+        cls.idle = nc({}, idle=True)
+        cls.httpds = [serve(s, port=0) for s in (cls.svc, cls.bare, cls.nc, cls.ncx, cls.idle)]
+        cls.bases = [f"http://127.0.0.1:{h.server_address[1]}" for h in cls.httpds]
+
+    @classmethod
+    def tearDownClass(cls):
+        for h in cls.httpds:
+            h.shutdown()
+            h.server_close()
+        shutil_rmtree(cls.dir)
+
+    def post(self, base, path, body, headers=None):
+        req = urllib.request.Request(base + path, json.dumps(body).encode(),
+                                     {"Content-Type": "application/json", **(headers or {})})
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def tool_conversation(self):
+        call = {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Read",
+                                                 "input": {"file_path": "a.png"}}]}
+        return call, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
+                                                  "content": [self.USER_IMG]}]}
+
+    def openai_tool_conversation(self):
+        return [{"role": "user", "content": "look at a.png"},
+                {"role": "assistant", "content": "", "tool_calls": [{"id": "t1", "type": "function",
+                 "function": {"name": "Read", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": "t1", "content": [self.USER_OPENAI]}]
+
+    def clean(self, svc):
+        if svc.embeddings.path: svc.embeddings.path.unlink(missing_ok=True)
+
+    def test_user_picture_count_tokens_matches_tokenize_and_prepare(self):
+        req = {"model": "m", "messages": [{"role": "user", "content":
+            [{"type": "text", "text": "look"}, self.USER_IMG]}]}
+        s, b = self.post(self.bases[0], "/v1/messages/count_tokens", req)
+        self.assertEqual(s, 200, b)
+        s2, b2 = self.post(self.bases[0], "/tokenize", {"model": "m", "messages":
+            [{"role": "user", "content": [{"type": "text", "text": "look"}, self.USER_OPENAI]}]})
+        self.assertEqual(s2, 200, b2)
+        m, _, _ = anthropic_to_messages(req)
+        ids, _, _ = self.svc.prepare(m, None, {})
+        self.clean(self.svc)
+        self.assertEqual((b["input_tokens"], b2["count"]), (len(ids), len(ids)))
+
+    def test_tool_result_picture_count_tokens_matches_tokenize_and_prepare(self):
+        call, result = self.tool_conversation()
+        req = {"model": "m", "messages": [{"role": "user", "content": "look at a.png"}, call, result]}
+        s, b = self.post(self.bases[0], "/v1/messages/count_tokens", req)
+        self.assertEqual(s, 200, b)
+        m, _, _ = anthropic_to_messages(req)
+        ids, _, _ = self.svc.prepare(m, None, {})
+        self.clean(self.svc)
+        openai = {"model": "m", "messages": self.openai_tool_conversation()}
+        s2, b2 = self.post(self.bases[0], "/tokenize", openai)
+        self.assertEqual(s2, 200, b2)
+        mo, _, _ = openai_to_messages(openai)
+        idso, _, _ = self.svc.prepare(mo, None, {})
+        self.clean(self.svc)
+        self.assertEqual(b["input_tokens"], len(ids))
+        self.assertEqual(b2["count"], len(idso))       # each route counts what its own request would read
+
+    def test_text_only_count_is_unchanged(self):
+        req = {"model": "m", "messages": [{"role": "user", "content": "how many tokens is this?"}]}
+        s, b = self.post(self.bases[0], "/v1/messages/count_tokens", req)
+        self.assertEqual(s, 200, b)
+        m, _, _ = anthropic_to_messages(req)
+        ids = self.svc.encode_prompt(m, None, dict(), store=False)
+        self.assertEqual(b["input_tokens"], len(ids))
+
+    def test_tool_picture_counts_as_its_note_without_an_encoder(self):
+        call, result = self.tool_conversation()
+        req = {"model": "m", "messages": [{"role": "user", "content": "look at a.png"}, call, result]}
+        s, b = self.post(self.bases[1], "/v1/messages/count_tokens", req)
+        self.assertEqual(s, 200, b)
+        m, _, _ = anthropic_to_messages(req)
+        ids, _, _ = self.bare.prepare(m, None, {})
+        self.assertIn("[image omitted: this server has no image encoder]", self.bare.tok.decode(ids))
+        self.assertEqual(b["input_tokens"], len(ids))
+
+    def test_user_picture_refused_like_the_chat_without_an_encoder(self):
+        req = {"model": "m", "messages": [{"role": "user", "content": [self.USER_IMG]}]}
+        s, b = self.post(self.bases[1], "/v1/messages/count_tokens", req)
+        self.assertEqual(s, 400, b)
+        self.assertIn("started without the vision encoder", b["error"]["message"])
+        s2, b2 = self.post(self.bases[1], "/tokenize", {"model": "m", "messages":
+            [{"role": "user", "content": [self.USER_OPENAI]}]})
+        self.assertEqual(s2, 400, b2)
+        self.assertEqual(b2["error"]["message"], b["error"]["message"])
+
+    def test_family_engine_that_says_images_0_gives_the_chats_own_reason(self):
+        from serve import nemochonk_kind
+        s, b = self.post(self.bases[2], "/v1/messages/count_tokens",
+                         {"model": "m", "messages": [{"role": "user", "content": [self.USER_IMG]}]})
+        self.assertEqual(s, 400, b)
+        self.assertEqual(b["error"]["message"], nemochonk_kind.NO_IMAGES_REPLY)
+        s2, b2 = self.post(self.bases[2], "/tokenize", {"model": "m", "messages":
+            [{"role": "user", "content": [self.USER_OPENAI]}]})
+        self.assertEqual(s2, 400, b2)
+        self.assertEqual(b2["error"]["message"], nemochonk_kind.NO_IMAGES_REPLY)
+
+    def test_family_engine_not_started_counts_as_today(self):
+        # no engine has started: whether the model reads pictures is not known yet, and a count never loads a model
+        req = {"model": "m", "messages": [{"role": "user", "content": [self.USER_IMG]}]}
+        s, b = self.post(self.bases[4], "/v1/messages/count_tokens", req)
+        self.assertEqual(s, 200, b)
+        m, _, _ = anthropic_to_messages(req)
+        ids = self.idle.encode_prompt(m, None, dict(), store=False)
+        self.assertEqual(b["input_tokens"], len(ids))
+
+    def test_count_tokens_does_not_wait_for_a_running_answer(self):
+        self.svc.vision.requires_engine_turn = False
+        self.svc.vision.lock = threading.RLock()
+        self.svc.vision.all_cached = lambda sources: True
+        call, result = self.tool_conversation()
+        req = {"model": "m", "messages": [{"role": "user", "content": "look at a.png"}, call, result]}
+        finished, answer = threading.Event(), []
+
+        def count():
+            answer.append(self.post(self.bases[0], "/v1/messages/count_tokens", req))
+            finished.set()
+
+        self.svc.fifo.acquire()                        # a running answer holds the FIFO
+        worker = threading.Thread(target=count)
+        try:
+            worker.start()
+            self.assertTrue(finished.wait(5), "a count of a cached tool picture must not queue behind a running answer")
+        finally:
+            self.svc.fifo.release()
+            worker.join(5)
+            for a in ("requires_engine_turn", "lock", "all_cached"):
+                delattr(self.svc.vision, a)
+        self.assertEqual(answer[0][0], 200, answer)
+
+    def test_tokenize_counts_a_tool_picture_as_its_note_without_an_encoder(self):
+        # the notes pass runs before the prompt is rendered: the ids carry the note, not the picture's placeholder
+        noted = self.openai_tool_conversation()
+        noted[2]["content"] = [{"type": "text", "text": "[image omitted: this server has no image encoder]"}]
+        s, b = self.post(self.bases[1], "/tokenize", {"model": "m", "messages": self.openai_tool_conversation()})
+        self.assertEqual(s, 200, b)
+        s2, b2 = self.post(self.bases[1], "/tokenize", {"model": "m", "messages": noted})
+        self.assertEqual(s2, 200, b2)
+        self.assertEqual(b["count"], b2["count"])      # the same conversation with the note in the picture's place
+
+    def test_a_foreign_page_cannot_count_a_local_file(self):
+        local = str(Path(__file__).resolve())          # exists and reads, and is nobody's picture
+        headers = {"Content-Type": "application/json", "Origin": "http://evil.example"}
+        self.addCleanup(setattr, self.svc, "cors_origins", self.svc.cors_origins)
+        self.svc.cors_origins = ["*"]                  # the page may use the server; a file it names is still not read
+        s, b = self.post(self.bases[0], "/v1/messages/count_tokens", {"model": "m", "messages":
+            [{"role": "user", "content": [{"type": "image", "source": {"type": "url", "url": local}}]}]}, headers)
+        self.assertEqual(s, 400, b)
+        self.assertIn("cannot have a file on this computer read as an image", b["error"]["message"])
+        s2, b2 = self.post(self.bases[0], "/tokenize", {"model": "m", "messages":
+            [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": local}}]}]}, headers)
+        self.assertEqual(s2, 400, b2)
+        self.assertEqual(b2["error"]["message"], b["error"]["message"])
+
+    def test_nemochonk_ncx_counts_the_grid(self):
+        from serve import nemochonk_images as NI
+        data = "data:image/png;base64," + base64.b64encode(picture_png((64, 64), (255, 0, 0))).decode()
+        ids = [1, 10, 4]                               # the ncx template writes one [IMG] (id 10) per picture
+        folder = Path(tempfile.gettempdir()) / "strata-nemochonk-images"
+        names = lambda: {p.name for p in folder.iterdir()} if folder.is_dir() else set()
+        before = names()
+        out = self.ncx.count_prompt_images([{"role": "user", "content": [{"type": "image", "source": data}]}], ids)
+        self.assertEqual(out, [1] + NI.tokens(3, 3) + [4])     # 64 px -> a 3 x 3 grid (ncx_vision_img.cpp's rule)
+        self.assertEqual(names(), before)              # a count leaves no picture file behind
+        with self.assertRaises(ValueError):            # a broken second picture: write_images leaves nothing, and so does the count
+            self.ncx.count_prompt_images([{"role": "user", "content": [
+                {"type": "image", "source": data}, {"type": "image", "source": b"not a picture"}]}], [1, 10, 10, 4])
+        self.assertEqual(names(), before)
+
+    def test_dsi_pictures_count_their_spans(self):
+        from serve.hy4_flash_pictures import Hy4FlashPictures
+        with tempfile.TemporaryDirectory() as td:
+            svc = Service(MockEngine(ByteTokenizer(), "ok", max_context=CTX), ByteTokenizer(),
+                          ChatTemplate(ROOT / "serve/chat_template.jinja"), vision=Hy4FlashPictures(Path(td)))
+            data = "data:image/png;base64," + base64.b64encode(picture_png((64, 64), (255, 0, 0))).decode()
+            ids = [1, svc.vision.image_token, 4]
+            out = svc.count_prompt_images(
+                [{"role": "user", "content": [{"type": "image", "source": data}]}], ids)
+            w, h, _ = svc.vision.prepare(base64.b64decode(data.split(",", 1)[1]))
+            self.assertEqual(list(Path(td).glob("*.dsi")), [])         # a count writes no DSI1 file
+            self.assertEqual(out, [1] + [svc.vision.image_token] * svc.vision.span(w, h) + [4])
+            built, _ = svc.vision.build(list(ids), [base64.b64decode(data.split(",", 1)[1])])   # the chat's road: the same span
+            self.assertEqual(len(built), len(out))
 
 
 def shutil_rmtree(path):
