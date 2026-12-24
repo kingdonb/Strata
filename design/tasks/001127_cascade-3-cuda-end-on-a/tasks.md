@@ -79,9 +79,9 @@ turns are short — tick items as they land.
 
 ## Checks (in this order)
 - [x] `python3 tools/check_no_ggml.py --sources` — 0 problems (also re-run after F3-F6)
-- [x] CPU CMake + CTest: `.venv/bin/cmake -S engine/src/cascade3 -B .scratch/build-c3 -G Ninja && .venv/bin/cmake --build .scratch/build-c3 -j && .venv/bin/ctest --test-dir .scratch/build-c3 --output-on-failure` (skip `tools/check --only py-tests` per project rule 3) — 21/21 passed, re-run green after F3-F6
-- [x] Docker CUDA compile inside `nvidia/cuda:13.0.2-devel-ubuntu24.04`, `-Wall -Wextra`: sm_89 and sm_120 — both clean after F3-F6
-- [x] On-card runs of the new `.cu` test + the OOM test + the sampling tests on the sandbox RTX 4000 SFF Ada (`nvidia-smi` first: 1.88/20 GiB used; nothing killed; model loaded only while measuring) — PR 1: join-guard 79/79, fatal road 41/41; PR 2 re-run: join-guard 93/93 (F4 cases in), sample 237/237 (F5 cases in), the 5 other on-card tests green, fatal road 41/41 again
+- [x] CPU CMake + CTest: `.venv/bin/cmake -S engine/src/cascade3 -B .scratch/build-c3 -G Ninja && .venv/bin/cmake --build .scratch/build-c3 -j && .venv/bin/ctest --test-dir .scratch/build-c3 --output-on-failure` (skip `tools/check --only py-tests` per project rule 3) — 21/21 passed, re-run green after F3-F6; 22/22 re-run green after the final rebase (an upstream sync added one test)
+- [x] Docker CUDA compile inside `nvidia/cuda:13.0.2-devel-ubuntu24.04`, `-Wall -Wextra`: sm_89 and sm_120 — both clean after F3-F6 and again on the final rebased code (75/75 targets each)
+- [x] On-card runs of the new `.cu` test + the OOM test + the sampling tests on the sandbox RTX 4000 SFF Ada (`nvidia-smi` first: 1.88/20 GiB used; nothing killed; model loaded only while measuring) — PR 1: join-guard 79/79, fatal road 41/41; PR 2 re-run: join-guard 93/93 (F4 cases in), sample 237/237 (F5 cases in), the 5 other on-card tests green, fatal road 41/41 again; all re-run green after the final rebase (the rebase took the maintainer's comment-placement fix 1d23c3a03, one conflict resolved)
 - [x] Delete the build folders and the CUDA libraries under `.scratch/`; say so in the PR
 
 ## Pull request
