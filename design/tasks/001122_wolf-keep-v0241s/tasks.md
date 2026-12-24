@@ -22,4 +22,4 @@
   - [x] (6) the `--family nemochonk --model SQ-15` path pinned: the "choose:" hint lists only Ultra, Compact
 - [x] Fail-on-main shown again after the six points: 13 failed on main `12921ec5f` (`.scratch/fail-on-main-2.txt`), 261 passed after (`.scratch/pass-after-2.txt`)
 - [x] `python3 -m py_compile` on changed .py files after each edit; `git status` clean (8 files, no strays); scratch kept untracked under `.scratch/`
-- [~] PR #212 open (proposal approved): CI/Fork check passed (cleanroom, fork py-tests, Cascade-3 CPU build) — awaiting the user's merge on GitHub; Part B (`spt_01majmv91qdmxjvhm4j31ec8vw`) starts when it merges
+- [x] PR #212 merged into main (`ea699755b`, via `e388892ea` which merged main in first with docs/FORK.md both sides kept); CI/Fork check passed (cleanroom, fork py-tests, Cascade-3 CPU build). Part A is DONE. Part B (`spt_01majmv91qdmxjvhm4j31ec8vw` — pack file on the disk, run config of one, packaged sources JSON, HF cache, the glimmer_fetch "already downloaded" route) is its own ticket and starts from main; no Wolf tag is cut until it lands
