@@ -22,11 +22,17 @@ What the hooks do (the names are the ``hook`` values of ``HOOK_SITES``):
   retired     upstream's own "this Strata no longer runs DeepSeek" checks (about 20 call sites: a typed name, a saved preset, a run
               config, the server's start, the lists) also refuse what the train does not allow, in words that name the train.
   models      the person's own files (``strata launch --model-path``, ``strata models import``): refused when upstream's own
-              inspection says they are a family the train does not allow.
+              inspection says they are a family the train does not allow, and when they are files of its own families that it leaves out
+              (file_refused).
   model_scan  ``strata scan`` and the download service list only the train's families; a split set of another family that the scan finds
-              by its file names is listed as the person's files, with nothing to start and nothing to download.
+              by its file names is listed as the person's files, with nothing to start and nothing to download.  So is a file of the
+              train's own families that comes from a repository the policy does not list (file_refused).
   netpolicy   the guard on every fetch built on ``netpolicy.build_opener`` (setup, updates, drafters, picture readers): it refuses a
               model repository, a release file or a host that is not the train's.
+  discovery   the lookup in the model hub's cache on this computer, from which setup and the updates copy a file before they ask the
+              network: a file of a repository the rule refuses is not found there.
+  adopt       strata_cli/launch/adopt.py, which writes a run config for files that are on the disk when setup cannot handle the card:
+              no run config for a file the train does not run (file_refused).
   handover    the Terminal never hands over to a newer Control of another train (or of none).
   drafting    ``strata drafting``: only the train's own drafter is planned or fetched, and only while the policy lists where it comes
               from.  (Wolf lists the two repositories of Inkling-2-Mini's DFlash 2 drafter, so a Wolf Terminal fetches it and asks for it;
@@ -34,11 +40,12 @@ What the hooks do (the names are the ``hook`` values of ``HOOK_SITES``):
   setup       setup.py: the tables offer only the train's families; an install of anything else is refused before any download; a
               setup that names no model stops and asks for one (upstream would choose a Qwen size by itself); the signed feed's model
               list, the hidden image-generation option, the file inspection tool and the switches that update or move a model of
-              another family are off; `--check` on a PC stops where upstream would list the sizes of its main engine's models, and
-              the RAM line there names no model.  The hook also looks at main() itself: a setup path it has not seen before stops
-              the hook.
+              another family are off; a file the person names (--gguf-dir) is judged before an installer takes it (file_refused);
+              `--check` on a PC stops where upstream would list the sizes of its main engine's models, and the RAM line there names no
+              model.  The hook also looks at main() itself: a setup path it has not seen before stops the hook.
   server      serve/server.py: the run config is judged BEFORE the server moves or repairs anything, and again as the server's own
-              shape rule would rewrite it.  A server on the scripted engine (--engine mock: client tests, the release's smoke test) loads
+              shape rule would rewrite it; and so is the config of every engine that is started (child_env), the ones of
+              ``strata tune run`` included.  A server on the scripted engine (--engine mock: client tests, the release's smoke test) loads
               no weights, so the config it is started with is not judged as a model; its image generation section is judged all the
               same, because the server sets that up for every engine.
   mcp         tools/strata_mcp.py, the one catalog of the Terminal, the screens, the MCP tools and the web chat's tools: only the
@@ -93,10 +100,12 @@ HOOK_SITES = (
     {"file": "terminal/strata_control/models.py", "where": "eof", "hook": "models"},
     {"file": "terminal/strata_control/model_scan.py", "where": "eof", "hook": "model_scan"},
     {"file": "terminal/strata_control/netpolicy.py", "where": "eof", "hook": "netpolicy"},
+    {"file": "terminal/strata_control/discovery.py", "where": "eof", "hook": "discovery"},
     {"file": "terminal/strata_control/hy4_gguf.py", "where": "eof", "hook": "hy4_gguf"},
     {"file": "terminal/strata_control/glimmer_family.py", "where": "eof", "hook": "glimmer_family"},
     {"file": "terminal/strata_control/nemochonk_family.py", "where": "eof", "hook": "nemochonk_family"},
     {"file": "terminal/strata_cli/launch/catalog.py", "where": "eof", "hook": "catalog"},
+    {"file": "terminal/strata_cli/launch/adopt.py", "where": "eof", "hook": "adopt"},
     {"file": "terminal/strata_cli/handover.py", "where": "eof", "hook": "handover"},
     {"file": "terminal/strata_cli/drafting_cmd.py", "where": "eof", "hook": "drafting"},
     {"file": "terminal/strata_cli/tier_update_cmd.py", "where": "eof", "hook": "tier_update"},
@@ -112,24 +121,27 @@ HOOK_SITES = (
 #: helpers and the self-test look for the same names in the file's text (needs_problem_in), so a function upstream renamed is found before a
 #: release is published and not at the first start of the module.  A name with a dot is a method of a class of that module.
 HOOK_NEEDS = {
-    "retired": ("is_name", "config_reason", "config_file_reason", "folder_reason", "read_config", "title", "refusal", "row_line", "own_files", "server_line", "left_as_is",
+    "retired": ("is_name", "config_reason", "config_file_reason", "folder_reason", "read_config", "title", "refusal", "row_line", "own_files", "server_line", "left_as_is", "config_folders",
                 "WHY", "TAG", "REFUSED", "NEXT", "ROW", "ROW_FILES", "NOT_OFFERED", "OWN_FILES", "OWN_FILES_NOSIZE", "SERVER", "LEFT_AS_IS"),
     "models": ("plan_import", "ProfileError"),
-    "model_scan": ("build_sets", "_generic_sets"),
+    "model_scan": ("build_sets", "_generic_sets", "Registry", "Registry.__init__", "_pin", "scan", "_use"),
     "netpolicy": ("build_opener", "urllib"),
+    "discovery": ("find_in_hf_cache",),
     "hy4_gguf": ("canonical", "FAMILY"),
-    "glimmer_family": ("FAMILY", "BUILDS", "ALL_BUILDS", "EXTENDED_BUILDS", "BY", "resolve_build", "build_repo"),
-    "nemochonk_family": ("FAMILY", "BUILDS", "ALL_BUILDS", "resolve_build", "is_chips_build", "gguf_unsupported_words", "CHIPS_GGUF_UNSUPPORTED_WORDS", "GGUF_UNSUPPORTED_WORDS"),
+    "glimmer_family": ("FAMILY", "BUILDS", "ALL_BUILDS", "EXTENDED_BUILDS", "BY", "resolve_build", "build_repo", "MODEL_FILES", "build_of_file", "local_model_in", "size_of"),
+    "nemochonk_family": ("FAMILY", "BUILDS", "ALL_BUILDS", "resolve_build", "is_chips_build", "gguf_unsupported_words", "CHIPS_GGUF_UNSUPPORTED_WORDS", "GGUF_UNSUPPORTED_WORDS",
+                       "ALL_MODEL_FILES", "build_of_file", "local_model_in", "size_of"),
     "catalog": ("Catalog", "Catalog.resolve"),
+    "adopt": ("plan", "model_files"),
     "handover": ("find_target", "maybe_hand_over"),
     "drafting": ("run", "_is_inkling_drafting", "_inkling_missing_drafter"),
     "tier_update": ("run", "check", "run_update"),
     "route_move": ("run", "check", "run_move"),
     "custom": ("find", "use_installed"),
     "setup": ("main", "say", "fail", "FAMILIES", "INKLING_FAMILIES", "NEMOCHONK_FAMILIES", "QWEN4_FAMILIES", "model_alias", "sizes_of_family", "menu_families", "feed_models_setup",
-              "setup_images", "inkling_fetch_dflash2", "inkling_family", "intel_control_setup", "prepare_pack_only", "mac_setup", "mac_control_setup", "sycl_setup",
+              "setup_images", "inkling_fetch_dflash2", "inkling_family", "nemochonk_family", "cascade3_family", "intel_control_setup", "prepare_pack_only", "mac_setup", "mac_control_setup", "sycl_setup",
               "MODELS", "model_fit_label", "confirm_risk", "ok", "warn"),
-    "server": ("main", "_main", "_autocorrect_shape_config"),
+    "server": ("main", "_main", "_autocorrect_shape_config", "child_env"),
     "mcp": ("Strata", "Tools", "FALLBACK_FAMILIES", "ToolError", "INSTRUCTIONS", "tool_defs", "config_tag", "Strata.setup_module", "Strata.tables", "Strata.own_families",
             "Strata.recommend", "Strata._mac_recommend", "Strata.model_table", "Strata.engine_gpus", "Strata.sizes_of", "Strata.installed", "Strata.configs", "Strata.find_config",
             "Strata.read_config", "Tools.install_plan", "Tools.strata_start"),
@@ -353,6 +365,66 @@ def size_allowed(family_id: Any, size: Any) -> bool:
     return repo is None or repo.lower().strip("/") in entry["repos"]
 
 
+def _file_table(family_id: Any) -> tuple | None:
+    """(the family's module, {size: file name}) for the two families that have packs from more than one repository, None for every other family.
+    The tables are upstream's whole ones: the family hooks filter the lists of sizes, not these."""
+    from strata_control import glimmer_family, nemochonk_family
+    return {nemochonk_family.FAMILY: (nemochonk_family, nemochonk_family.ALL_MODEL_FILES), glimmer_family.FAMILY: (glimmer_family, glimmer_family.MODEL_FILES)}.get(family_id)
+
+
+#: a folder of the model hub's cache: models--OWNER--NAME (neither part can hold "--")
+_HUB_FOLDER = re.compile(r"models--(.+?)--(.+)", re.I)
+
+
+def file_refused(family_id: Any, path: Any) -> bool:
+    """Is this model file (or folder) of one of the train's families one that the policy leaves out, as far as its path says.  Two things say so:
+
+    * its name is upstream's name for a size the train does not offer (size_allowed);
+    * it lies in a folder of the model hub's cache (models--OWNER--NAME) of a repository that is not under the family's "repos", whatever the file is
+      called: a third party can publish its pack under the maker's own file name.
+
+    The path is judged as given and as it resolves, because the cache is made of links.  A file that says neither is not judged: it is the
+    person's own, as without a policy.  A renamed file is such a file: this is a filter, not a lock.  Nothing is read from the file.  It does
+    not look at "start_excluded": the places that START a file do."""
+    entry = family(family_id)
+    if entry is None or not str(path or "").strip():
+        return False
+    places = [str(path)]
+    try:
+        places.append(str(Path(path).resolve()))
+    except (OSError, RuntimeError, ValueError):           # a loop of links, or no path of this system: judged as given
+        pass
+    table = _file_table(entry["id"])
+    for place in places:
+        cached = [m for m in map(_HUB_FOLDER.fullmatch, re.split(r"[\\/]", place)) if m]
+        if any(f"{m[1]}/{m[2]}".lower() not in entry["repos"] for m in cached):
+            return True
+        size = table[0].build_of_file(_base(place)) if table else None
+        if size is not None and not size_allowed(entry["id"], size):
+            return True
+    return False
+
+
+def folder_refused(family_id: Any, place: Any, size: Any = None) -> bool:
+    """file_refused() for a file or folder the person names to set up `size` from (setup's --gguf-dir): the file upstream's setup would take there, by
+    the family's own lookup, else the folder itself.  A file that lies beside it and is not taken decides nothing."""
+    entry = family(family_id)
+    if entry is None or not place:
+        return False
+    from strata_control import cascade3_family, glimmer_family, inkling_family, nemochonk_family
+    look = {cascade3_family.FAMILY: lambda folder, _size: cascade3_family.own_pack(folder), glimmer_family.FAMILY: glimmer_family.local_model_in,
+            inkling_family.FAMILY: inkling_family.model_file_in, nemochonk_family.FAMILY: nemochonk_family.local_model_in}.get(entry["id"])
+    try:
+        found = look(place, size) if look else None
+    except (LookupError, OSError, ValueError):            # no pack there, no size named, or a folder that cannot be read: upstream's to say
+        found = None
+    return file_refused(entry["id"], found or place)
+
+
+#: what a refusal calls such a file: its own name is not repeated, because it can hold the name of what the train leaves out
+_THAT_FILE = "That model file"
+
+
 def recommend_order() -> tuple:
     """The allowed families in the order a recommendation tries them."""
     policy = load()
@@ -439,16 +511,18 @@ def _strata_program(exe: str) -> bool:
 
 
 def config_refusal(cfg: Any) -> str | None:
-    """Why the train does not start this run config ("train-arch", "train-engine", "train-family", "train-images", "train-reader"), or None.
+    """Why the train does not start this run config ("train-arch", "train-engine", "train-family", "train-images", "train-reader",
+    "train-size"), or None.
 
     Every field that names a model or a program of Strata's must name an allowed family's: the arch; the engine program when it is one of
     Strata's (`strata`, `strata-...`, `component:...`); the family when the config carries one; the engine a "split_fallback" section would
     start instead, and the picture reader of a "vision" section, when they are Strata's programs of another model.  An "images" section
-    (image generation) is refused: no family of a train has one.  A config that names no engine at all (no "exe", no "arch": the front end
-    of `--engine remote`) is not refused for that here; the server fills both in from the model file's name, and the hook on
-    serve/server.py judges the config again as the server would rewrite it.  The config a server on the scripted engine was started with
-    is not judged as a model in that server's own process (hook "server"); what the server sets up for every engine is judged there too
-    (scripted_refusal).  None without a policy, and with "start_excluded": "allow"."""
+    (image generation) is refused: no family of a train has one.  Then the model file that its "args" and "user_args" name is judged
+    (file_refused): a Terminal without this policy, on the same computer, sets up packs of the train's families that the train leaves out.
+    A config that names no engine at all (no "exe", no "arch": the front end of `--engine remote`) is not refused for that here; the server
+    fills both in from the model file's name, and the hook on serve/server.py judges the config again as the server would rewrite it.  The
+    config a server on the scripted engine was started with is not judged as a model in that server's own process (hook "server"); what the
+    server sets up for every engine is judged there too (scripted_refusal).  None without a policy, and with "start_excluded": "allow"."""
     policy = load()
     if policy is None or policy["start_excluded"] != "refuse" or not isinstance(cfg, Mapping):
         return None
@@ -472,6 +546,10 @@ def config_refusal(cfg: Any) -> str | None:
     reader = vision.get("exe") if isinstance(vision, Mapping) else None
     if isinstance(reader, str) and reader.strip() and _strata_program(reader) and not _exe_family(reader):
         return "train-reader"                           # (the train's own models read pictures inside their own engine; only setups of other families write this section)
+    args = [v for key in ("args", "user_args") if isinstance(cfg.get(key), list) for v in cfg[key]]        # ("user_args": the person's own options, which the server puts over "args")
+    fid, folder = config_family(cfg) or named, Path(str(cfg.get("cwd") or "."))                             # (the engine is started in "cwd")
+    if any(file_refused(fid, folder / path) for flag in ("--model", "--native", "--pack") for path in _argv_values(args, flag)):      # (an engine's name for the model's file)
+        return "train-size"
     return None
 
 
@@ -514,7 +592,7 @@ def sentences() -> dict:
     t, offer = _plain(title() or ""), _plain(offer_words())
     return {
         "REFUSED": f"{{name}} is not a model of this Strata. This is the {t} release, which runs only {offer}, so it was not started.",
-        "NEXT": "Run `strata launch` to choose one of those models. If you no longer need the other files, you can delete that folder to free the space.",
+        "NEXT": "Run `strata launch` to choose one of those models. If you no longer need this model's files, you can delete them to free the space.",
         "ROW": f"Not run by the {t} release of Strata.",
         "ROW_FILES": f"Not run by the {t} release of Strata. {{size}} in {{folder}}.",
         "NOT_OFFERED": f"The {t} release of Strata does not offer that model. It offers only {offer}. Run `strata launch` to choose one.",
@@ -529,7 +607,7 @@ def sentences() -> dict:
 #: model name", and under a policy the names the train leaves out are refused by the same check, so the train's words are true for both.
 WHY = {"train-arch": "its arch is not one of this release's models", "train-engine": "its engine program is not one of this release's",
        "train-family": "its family is not one of this release's", "train-images": "it carries an image generation section, which this release does not run",
-       "train-reader": "its picture reader is not one of this release's programs", "name": "its model name is not one of this release's"}
+       "train-reader": "its picture reader is not one of this release's programs", "train-size": "its model file is not one of this release's", "name": "its model name is not one of this release's"}
 
 
 def server_line(reason: str) -> str:
@@ -837,7 +915,14 @@ def _hook_retired(ns: dict) -> None:
             return str(named) if isinstance(named, str) and named.strip() else (stem or "This model")
         return title
 
+    def config_folders(upstream):
+        def config_folders(cfg: Mapping) -> list:
+            # a file of one of the train's own families can lie beside the train's own packs: the folder and its size are not said as if all of it were that model's
+            return [] if config_refusal(cfg) == "train-size" else upstream(cfg)
+        return config_folders
+
     _wrap(ns, "is_name", is_name)
+    _wrap(ns, "config_folders", config_folders)
     _wrap(ns, "config_reason", config_reason)
     _wrap(ns, "config_file_reason", config_file_reason_of)
     _wrap(ns, "title", title_of)
@@ -848,6 +933,10 @@ def _hook_models(ns: dict) -> None:
     _need(ns, "models")
     refused = ns["ProfileError"]
 
+    def named_family(path: str) -> str | None:
+        """The family whose table of files has this name: upstream's reading tells none for a Muse-Glimmer GGUF."""
+        return next((fid for fid in families() for table in [_file_table(fid)] if table and table[0].build_of_file(path)), None)
+
     def plan_import(upstream):
         def plan_import(raw_path: str) -> dict:
             plan = upstream(raw_path)
@@ -855,7 +944,19 @@ def _hook_models(ns: dict) -> None:
             if isinstance(picked, dict) and family_refused(picked.get("family")):     # upstream's own reading of the files says which family they are
                 from strata_control import retired
                 raise refused(retired.own_files(raw_path), 5)                         # the same error, exit code and (train) words as its DeepSeek refusal a few lines in
-            return plan
+            # a file of one of the train's own families that the train leaves out: nothing to set up, and not one of the models a folder holds
+            several = plan.get("folder_holds") or []
+            files = [(h["family"], str(Path(h["folder"], h["file"]))) for h in several] or [((picked or {}).get("family"), f["path"]) for f in plan.get("files") or []]
+            mine = [path for fid, path in files if not file_refused(fid or named_family(path), path)]
+            if len(mine) == len(files):
+                return plan
+            if not several or not mine:
+                raise refused(not_offered(_THAT_FILE).rstrip("."), 5)
+            if len(mine) == 1:
+                return {**plan_import(mine[0]), "setup_path": mine[0]}
+            said = f"The folder holds {len(mine)} models: {'; '.join(mine)}. Choose the folder of the one you want, or type the path of its file."
+            return {**plan, "folder_holds": [h for h, (_fid, path) in zip(several, files) if path in mine],
+                    "messages": [said if m.startswith("The folder holds ") else m for m in plan.get("messages") or []]}
         return plan_import
     _wrap(ns, "plan_import", plan_import)
 
@@ -869,6 +970,12 @@ def _hook_model_scan(ns: dict) -> None:
             return [s for s in upstream(setup) if not family_refused(s.get("family"))]
         return build_sets
 
+    def nothing_to_fetch(build: dict) -> None:
+        for key in ("missing", "optional_missing"):
+            if key in build:
+                build[key] = [{**m, "bytes": None, "source": ""} for m in build[key] or [] if isinstance(m, dict)]
+        build["download_gb"] = 0.0
+
     def generic_sets(upstream):
         def _generic_sets(*args, **kwargs) -> list:
             # a split set the scan knows only by its file names (upstream pins those file by file): one of a family the train leaves out stays in the list as the
@@ -877,13 +984,68 @@ def _hook_model_scan(ns: dict) -> None:
             for build in found:
                 if isinstance(build, dict) and family_refused(build.get("family")):
                     build["can_start"] = False
-                    build["missing"] = [{**m, "bytes": None, "source": ""} for m in build.get("missing") or [] if isinstance(m, dict)]
-                    build["download_gb"] = 0.0
+                    nothing_to_fetch(build)
                     build["note"] = sentences()["ROW"]
             return found
         return _generic_sets
+
+    def registry(upstream):
+        def __init__(self, *args, **kwargs):
+            # A pack the train leaves out can be byte for byte as big as the one it was made from, and the scan tells a file by its size, its name breaking the
+            # tie.  With the left-out packs gone from the sets such a file is taken for the train's own pack, and hides that one in the same folder; or it is
+            # found among setup's pins by repository, and its row names that repository.  So each gets a set of its own again, after the train's: scan()
+            # below says what the train does with a file of one.
+            upstream(self, *args, **kwargs)
+            left = {name.lower(): (fid, module, size, name) for fid in families() for module, files in [_file_table(fid) or (None, {})]
+                    for size, name in files.items() if not size_allowed(fid, size)}
+            self.generic = [p for p in self.generic if p["name"].lower() not in left]
+            for index in (self.by_size, self.by_name):
+                for key, pins in index.items():
+                    index[key] = [p for p in pins if p["name"].lower() not in left]
+            for low, (fid, module, size, name) in left.items():
+                pin = ns["_pin"](name, module.size_of(name), None, fid, size, "model")
+                self.sets.append({"family": fid, "model": size, "title": family(fid)["title"], "slots": [{"role": "model", "optional": False, "pins": [pin]}], "prepared": []})
+                self.pins.append(pin)
+                self.by_size.setdefault(pin["size"], []).append(pin)
+                self.by_name.setdefault(low, []).append(pin)
+        return __init__
+
+    def scan(upstream):
+        def scan(*args, **kwargs) -> dict:
+            result = upstream(*args, **kwargs)
+            left = [b for b in result.get("builds") or [] if any(file_refused(b.get("family"), f.get("path")) for f in b.get("files") or [] if f.get("role") in ("model", "shard1", "shard2"))]
+            for build in left:
+                nothing_to_fetch(build)
+                if load()["start_excluded"] == "refuse":
+                    build["can_start"] = False
+                    build["note"] = sentences()["ROW"]
+                    build["title"] = f"{build.get('title')} (a file that is not part of the {title()} release of Strata)"        # (`strata scan` prints a row's title and not its note)
+            if left:
+                result["use"] = ns["_use"](result["builds"], Path(result["folder"]))
+            return result
+        return scan
     _wrap(ns, "build_sets", build_sets)
     _wrap(ns, "_generic_sets", generic_sets)
+    _wrap_method(ns["Registry"], "__init__", registry)
+    _wrap(ns, "scan", scan)
+
+
+# ---- discovery.py
+def _hook_discovery(ns: dict) -> None:
+    _need(ns, "discovery")
+
+    def find_in_hf_cache(upstream):
+        def find_in_hf_cache(url: str, *args, **kwargs):
+            # setup.py's download() and transfer.py copy the file that is found here and never ask the network, so the guard on the openers does not see it.
+            # The same rule is asked here (check_url: the policy's network mode counts too), and "not there" sends them on to the network, where the
+            # guard refuses the same address.
+            try:
+                check_url(url)
+            except _refusal_type():
+                return None
+            return upstream(url, *args, **kwargs)
+        return find_in_hf_cache
+    _wrap(ns, "find_in_hf_cache", find_in_hf_cache)
 
 
 # ---- netpolicy.py
@@ -1132,6 +1294,21 @@ def _hook_catalog(ns: dict) -> None:
             return pair
         return resolve
     _wrap_method(ns["Catalog"], "resolve", resolve)
+
+
+# ---- strata_cli/launch/adopt.py
+def _hook_adopt(ns: dict) -> None:
+    _need(ns, "adopt")
+
+    def plan(upstream):
+        def plan(*, family: str, model_dir: Any, family_def: dict, **kwargs) -> tuple:
+            # the files plan() would run, by its own lookup; it writes nothing, and its caller writes the config it returns
+            files = ns["model_files"](model_dir, family, family_def) or [model_dir]
+            if load()["start_excluded"] == "refuse" and any(file_refused(family, f) for f in files):
+                return None, [not_offered(_THAT_FILE).rstrip(".")]                        # (the launcher joins the problems and ends the sentence)
+            return upstream(family=family, model_dir=model_dir, family_def=family_def, **kwargs)
+        return plan
+    _wrap(ns, "plan", plan)
 
 
 # ---- strata_cli/launch/custom.py
@@ -1404,8 +1581,31 @@ def _hook_setup(ns: dict) -> None:
         def guarded(a, family, *args, **kwargs):
             if family_refused(family):
                 stop(not_offered(f"The model family {family}"))
+            # the person's own files (--gguf-dir): the file that is there decides the size before the named size does.  A file picked under a name of the
+            # person's own is in custom_source, and main() has put its folder in gguf_dir.  Without --gguf-dir no file is adopted, so the default
+            # models folder is not looked at: a pack left there must not stop the setup of a size the train offers.
+            if any(folder_refused(family, getattr(a, key, None), getattr(a, "model", None)) for key in ("gguf_dir", "custom_source")):
+                # (the launcher shows the person setup's [X] line and the line under it, and nothing else of a setup that stopped)
+                ns["say"]("  [X]  " + not_offered(_THAT_FILE))
+                ns["say"]("       leave the file out to download the model, or name another file; your files were left as they are")
+                raise SystemExit(2)
             return upstream(a, family, *args, **kwargs)
         return guarded
+
+    def pack_of_config(upstream):
+        def pack_of_config(config):
+            # Cascade-3 with no --gguf-dir: setup takes the pack an earlier run config names.  Not one the train leaves out: setup then downloads the train's own
+            pack = upstream(config)
+            return None if file_refused(ns["cascade3_family"].FAMILY, pack) else pack
+        return pack_of_config
+
+    def fail(upstream):
+        def fail(msg, hint=None, **detail):
+            nemochonk = ns["nemochonk_family"]              # its GGUF is refused with a hint that names upstream's packs, the third party's among them
+            if any(size in str(hint) for size in nemochonk.CHIPS_BUILDS if size not in nemochonk.BUILDS):
+                hint = f"install {' or '.join(nemochonk.BUILDS)} (.strata) instead"
+            return upstream(msg, hint, **detail)
+        return fail
 
     def mac_setup(upstream):
         def mac_setup(argv) -> int:
@@ -1524,6 +1724,8 @@ def _hook_setup(ns: dict) -> None:
 
     _wrap(ns, "main", main)
     _wrap(ns, "say", say_title)
+    _wrap(ns, "fail", fail)
+    _wrap(vars(ns["cascade3_family"]), "pack_of_config", pack_of_config)
     _wrap(ns, "menu_families", menu_families)
     _wrap(ns, "feed_models_setup", feed_models_setup)
     _wrap(ns, "setup_images", setup_images)
@@ -1627,18 +1829,29 @@ def _hook_server(ns: dict) -> None:
                     _mock_servers.pop()
         return main
 
+    def stop_for(why: str | None) -> None:
+        if why:
+            print(server_line(why), flush=True)
+            raise SystemExit(2)
+
     def autocorrect(upstream):
         def _autocorrect_shape_config(cfg, *args, **kwargs):
             # the same judgement at the place itself, for a config the lines above could not read the way the server does
             out = upstream(cfg, *args, **kwargs)
-            why = scripted_refusal(cfg) if _mock_servers else config_refusal(cfg)
-            if why:
-                print(server_line(why), flush=True)
-                raise SystemExit(2)
+            stop_for(scripted_refusal(cfg) if _mock_servers else config_refusal(cfg))
             return out
         return _autocorrect_shape_config
+
+    def child_env(upstream):
+        def child_env(cfg, *args, **kwargs):
+            # called right before every start of an engine, also of one the lines above did not see: a "split_fallback" section's, a replica's, and the
+            # one `strata tune run --config` starts with no server
+            stop_for(config_refusal(cfg))
+            return upstream(cfg, *args, **kwargs)
+        return child_env
     _wrap(ns, "main", main)
     _wrap(ns, "_autocorrect_shape_config", autocorrect)
+    _wrap(ns, "child_env", child_env)
 
 
 # ---- tools/strata_mcp.py
@@ -1828,7 +2041,13 @@ def _hook_mcp(ns: dict) -> None:
                     raise tool_error(not_offered(f"The model {model}"))
             if family is not None and model is not None and not size_allowed(family, model):
                 raise tool_error(not_offered(f"The model {model}"))       # a size of the train's own family from a repository the policy does not list
-            return upstream(self, family, model, *args, **kwargs)
+            plan, line = upstream(self, family, model, *args, **kwargs)
+            # the person's own files, as the command line that was made for setup names them (upstream has checked and spelled out the paths, and chosen the
+            # size when none was named): setup's hook stops the same files, but only once the install has been started
+            files = [v.partition("=")[2] for v in _argv_values(line, "--gguf-file")]
+            if any(folder_refused(plan["family"], v, plan["model"]) for v in _argv_values(line, "--gguf-dir")) or any(file_refused(plan["family"], f) for f in files):
+                raise tool_error(not_offered(_THAT_FILE))
+            return plan, line
         return install_plan
 
     _wrap_method(strata, "setup_module", setup_module)
@@ -1893,8 +2112,8 @@ def _hook_inspect(ns: dict) -> None:
     _wrap(ns, "main", main)
 
 
-_HOOKS = {"retired": _hook_retired, "models": _hook_models, "model_scan": _hook_model_scan, "netpolicy": _hook_netpolicy, "hy4_gguf": _hook_hy4_gguf,
-          "glimmer_family": _hook_glimmer_family, "nemochonk_family": _hook_nemochonk_family, "catalog": _hook_catalog,
+_HOOKS = {"retired": _hook_retired, "models": _hook_models, "model_scan": _hook_model_scan, "netpolicy": _hook_netpolicy, "discovery": _hook_discovery,
+          "hy4_gguf": _hook_hy4_gguf, "glimmer_family": _hook_glimmer_family, "nemochonk_family": _hook_nemochonk_family, "catalog": _hook_catalog, "adopt": _hook_adopt,
           "handover": _hook_handover, "drafting": _hook_drafting, "tier_update": _hook_tier_update, "route_move": _hook_route_move, "custom": _hook_custom,
           "setup": _hook_setup, "server": _hook_server, "mcp": _hook_mcp, "quantscope": _hook_quantscope, "inspect": _hook_inspect}
 
@@ -2198,6 +2417,16 @@ def _selftest_checks(allow_log: bool) -> list:
                 raise RuntimeError(f"tools/{name}.py ended the program while it was loaded ({got[1]})")
         return sys.modules[key]
 
+    def left_out_file() -> tuple | None:
+        """(a family of the train, a size it offers, that size's file name, the file name of a size it leaves out), from upstream's own tables; None
+        when the policy leaves no size out."""
+        for fid in allowed:
+            files = (_file_table(fid) or (None, {}))[1]
+            mine, theirs = next(((s, n) for s, n in files.items() if size_allowed(fid, s)), None), next((n for s, n in files.items() if not size_allowed(fid, s)), None)
+            if mine and theirs:
+                return (fid, *mine, theirs)
+        return None
+
     for site in HOOK_SITES:
         checks.append((f"the hook line is in {site['file']}", functools.partial(site_problem, site, root)))
 
@@ -2258,8 +2487,11 @@ def _selftest_checks(allow_log: bool) -> list:
     @check("run configs: the train's start, another model's does not" if refuse_start else "run configs: the train's start (the policy lets other models start)")
     def _configs():
         from strata_control import retired
+        left = left_out_file()
         for fid, f in policy["families"].items():
             mine = [{"arch": a} for a in f["arch"]] + [{"exe": "component:" + p} for p in f["programs"]] + [{"exe": "/opt/strata/engine/" + p} for p in f["programs"]]
+            if left and left[0] == fid:
+                mine += [{**cfg, "args": ["--model", "/models/" + left[2]]} for cfg in mine]
             if f["arch"] and f["programs"]:
                 mine.append({"arch": f["arch"][0], "exe": "component:" + f["programs"][0], "family": fid})
                 mine.append({"arch": f["arch"][0], "exe": "component:" + f["programs"][0], "split_fallback": {"exe": "component:" + f["programs"][0]},
@@ -2280,6 +2512,10 @@ def _selftest_checks(allow_log: bool) -> list:
         if mine:
             others += [({**mine, "family": "train-selftest-family"}, "train-family"), ({**mine, "images": {"model": "train-selftest"}}, "train-images"),
                        ({**mine, "split_fallback": {"exe": "component:strata-train-selftest"}}, "train-engine"), ({**mine, "vision": {"exe": "/opt/strata/engine/strata-vision"}}, "train-reader")]
+        if left:                                          # every field is the train's, and the model file is of a size the policy leaves out
+            f = policy["families"][left[0]]
+            engine = {"arch": f["arch"][0]} if f["arch"] else {"exe": "component:" + f["programs"][0]}
+            others += [({**engine, "family": left[0], "args": args}, "train-size") for args in (["--model", "/models/" + left[3]], ["--model=/models/" + left[3]])]
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "strata-another-model.json"
             for cfg, why in others:
@@ -2299,7 +2535,7 @@ def _selftest_checks(allow_log: bool) -> list:
     @check("own files and the scan: only the train's families")
     def _own_files():
         from strata_control import model_scan, models
-        problem = _marked(models, "plan_import") or _marked(model_scan, "build_sets", "_generic_sets")
+        problem = _marked(models, "plan_import") or _marked(model_scan, "build_sets", "_generic_sets", "scan")
         if problem:
             return problem
         listed = sorted({str(s.get("family")) for s in model_scan.build_sets() if not allowed_family(s.get("family"))})
@@ -2310,36 +2546,52 @@ def _selftest_checks(allow_log: bool) -> list:
             def __init__(self, message, exit_code=1):
                 super().__init__(message)
                 self.exit_code = exit_code
+        left = left_out_file()
         plans = {"other": {"candidate_selection": {"family": other}}, "mine": {"candidate_selection": {"family": allowed[0]}}, "unknown": {"candidate_selection": None}}
+        if left:
+            plans["left out"] = {"candidate_selection": {"family": left[0]}, "files": [{"path": "/models/" + left[3]}]}
         ns = {"__name__": "strata_control.models (the self-test's stand-in)", "plan_import": lambda raw_path: plans[raw_path], "ProfileError": Stop}
         _hook_models(ns)
-        try:
-            ns["plan_import"]("other")
-            return f"the person's own files of the family {other} would be imported"
-        except Stop as stop:
-            if stop.exit_code != 5 or title() not in str(stop):
-                return f"own files of another family are refused, but not as upstream refuses a DeepSeek folder ({stop.exit_code}: {stop})"
+        for what in ("other", "left out") if left else ("other",):
+            try:
+                ns["plan_import"](what)
+                return f"the person's own files of {'the family ' + other if what == 'other' else 'a size the train leaves out'} would be imported"
+            except Stop as stop:
+                if stop.exit_code != 5 or title() not in str(stop):
+                    return f"own files of another family are refused, but not as upstream refuses a DeepSeek folder ({stop.exit_code}: {stop})"
         if ns["plan_import"]("mine") is not plans["mine"] or ns["plan_import"]("unknown") is not plans["unknown"]:
             return "own files of the train's family are not passed on as they are"
         sets = [{"family": other, "id": 1}, {"family": allowed[0], "id": 2}, {"family": "", "id": 3}]
         found = [{"family": other, "can_start": True, "missing": [{"name": "x.gguf", "bytes": 5, "source": "a hub"}], "download_gb": 1.0},
                  {"family": allowed[0], "can_start": True, "missing": [], "download_gb": 0.0}]
-        ns = {"__name__": "strata_control.model_scan (the self-test's stand-in)", "build_sets": lambda setup=None: list(sets), "_generic_sets": lambda *a: found}
+        part = {"name": "x.gguf", "bytes": 5, "source": "a hub"}
+        rows = [{"family": left[0], "can_start": True, "files": [{"role": "model", "path": "/models/" + n}], "missing": [dict(part)], "optional_missing": [dict(part)], "download_gb": 1.0}
+                for n in (left[3], left[2])] if left else []
+        ns = {"__name__": "strata_control.model_scan (the self-test's stand-in)", "build_sets": lambda setup=None: list(sets), "_generic_sets": lambda *a: found,
+              "Registry": type("Registry", (), {"__init__": lambda self: None}), "_pin": None, "scan": lambda: {"folder": "/models", "builds": rows, "use": rows[0]},
+              "_use": lambda builds, folder: next((b for b in builds if b["can_start"]), None)}
         _hook_model_scan(ns)
         if [x["id"] for x in ns["build_sets"]()] != [2, 3]:
             return "the scan's table still holds a set of another family"
         got = ns["_generic_sets"]()
         if got[0]["can_start"] or got[0]["missing"][0]["source"] or got[0]["download_gb"] or not got[1]["can_start"]:
             return "a split set of another family that the scan finds can still be started, or names where to download its missing part"
+        if left:
+            got = ns["scan"]()
+            theirs, mine = got["builds"]
+            if theirs["can_start"] == refuse_start or theirs["missing"][0]["source"] or theirs["optional_missing"][0]["source"] or theirs["download_gb"]:
+                return "the scan lists a file of a size the train leaves out as one to start, or names where to download a part of it"
+            if not mine["can_start"] or not mine["missing"][0]["source"] or got["use"] is not (mine if refuse_start else theirs):
+                return "the scan does not leave the train's own file as it was"
         return None
 
     @check("downloads: a repository, release file or host that is not the train's is refused")
     def _network():
-        from strata_control import netpolicy, transfer
+        from strata_control import discovery, netpolicy, transfer
         import urllib.request
         hub = _hub_address()
         hub_in_capitals = "https://" + hub.split("://", 1)[-1].upper()
-        problem = _marked(netpolicy, "build_opener")
+        problem = _marked(netpolicy, "build_opener") or _marked(discovery, "find_in_hf_cache")
         if problem:
             return problem
         guards = [[h for h in opener.handlers if type(h).__name__ == "TrainGuard"] for opener in (netpolicy.build_opener(), transfer._opener)]
@@ -2410,6 +2662,15 @@ def _selftest_checks(allow_log: bool) -> list:
         second = _quietly(lambda: _refused_quietly(bad[0][0]))[1]
         if title() not in first or second:
             return "a refused download is not said once, in the train's words, where the person reads it (stderr)"
+        with tempfile.TemporaryDirectory() as tmp:        # the hub's cache on this computer, from which a file is copied with no request at all
+            revision = "0" * 40
+            for repo, wanted in ((another_repo, False), *((repo, True) for repo in repos[:1])):
+                folder = Path(tmp) / ("models--" + repo.replace("/", "--")) / "snapshots" / revision
+                folder.mkdir(parents=True)
+                (folder / "file.bin").write_bytes(b"x")
+                got = _quietly(lambda: discovery.find_in_hf_cache(f"{hub}/{repo}/resolve/{revision}/file.bin", expected_size=1, environ={"HF_HUB_CACHE": tmp}))[0]
+                if (got is not None) != wanted:
+                    return f"a file of {repo} in the hub's cache is {'not found' if wanted else 'used, and the guard on downloads never sees it'}"
         return None
 
     @check("the scripted engine (--engine mock): its config is not judged as a model in its own server, an image generation section is; every other start is "
@@ -2434,7 +2695,7 @@ def _selftest_checks(allow_log: bool) -> list:
             if argv and argv[-1] == "then the shape rule":
                 ns["_autocorrect_shape_config"](dict(bare))
             return 0
-        ns = {"__name__": "serve.server (the self-test's stand-in)", "main": server_main, "_main": server_main, "_autocorrect_shape_config": shape_rule}
+        ns = {"__name__": "serve.server (the self-test's stand-in)", "main": server_main, "_main": server_main, "_autocorrect_shape_config": shape_rule, "child_env": dict}
         _hook_server(ns)
         try:                                              # a server whose _main() no longer builds the parser: the hook could not read a shortened --conf
             _hook_server({**ns, "main": server_main, "_main": lambda argv=None: 0, "_autocorrect_shape_config": shape_rule})
@@ -2467,6 +2728,8 @@ def _selftest_checks(allow_log: bool) -> list:
                 got, said = _quietly(ns["_autocorrect_shape_config"], dict(bare))          # the same judgement at the shape rule itself
                 if got != ("exit", 2) or title() not in said:
                     return "a config the server's shape rule turns into another model's is not stopped there"
+                if _quietly(ns["child_env"], dict(cfg))[0] != ("exit", 2):
+                    return "an engine that is not the one of the server's own config is started without being judged"
                 _mock_servers.append(True)                # and in a server on the scripted engine: the engine is let through there, image generation is not
                 try:
                     got, said = _quietly(ns["_autocorrect_shape_config"], dict(pictures))
@@ -2739,7 +3002,7 @@ def _selftest_checks(allow_log: bool) -> list:
             return "the install tool does not say what its families are"
         return None
 
-    @check("installs: another family is refused before anything is planned")
+    @check("installs: another family, and a file on this computer that the train leaves out, is refused before anything is planned")
     def _installs():
         if "setup" not in state:
             return "the catalog did not load"
@@ -2757,6 +3020,23 @@ def _selftest_checks(allow_log: bool) -> list:
                 import inspect
                 if list(inspect.signature(vars(state["setup"])[func]).parameters)[:2] == ["a", "family"]:
                     return f"setup.py's {func} is not guarded"
+        from strata_cli.launch import adopt
+        problem = _marked(adopt, "plan")
+        left = left_out_file()
+        if problem or not left:
+            return problem
+        fid, size, _mine, theirs = left
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / theirs).write_bytes(b"")
+            for func in [k for k, v in vars(state["setup"]).items() if k.startswith("install_") and getattr(v, _MARK, None)]:
+                got, said = _quietly(vars(state["setup"])[func], argparse.Namespace(family=fid, model=size, gguf_dir=tmp), fid)
+                if got != ("exit", 2) or not_offered(_THAT_FILE) not in said:
+                    return f"setup.py's {func} takes a file of a size the train leaves out for {size}"
+            if refuse_start:
+                cfg, problems = adopt.plan(family=fid, model=size, model_dir=Path(tmp), data_dir=Path(tmp), src=root, context=0, kv=None, model_name="train-selftest", family_def={},
+                                           log=Path(tmp) / "x.log", backend=None)
+                if cfg is not None or [not_offered(_THAT_FILE)] != [p + "." for p in problems]:
+                    return "a run config is written for a file of a size the train leaves out"
         return None
 
     @check("a model of another family that is still on the disk: listed apart, and not started")

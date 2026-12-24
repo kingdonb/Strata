@@ -24,6 +24,7 @@ import io
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -40,8 +41,12 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(REPO / "tools" / "fork"))
 
 import fork_release  # noqa: E402
+from strata_cli.launch import settings as S  # noqa: E402
+from strata_cli.launch.catalog import Catalog  # noqa: E402
+from strata_cli.launch.runner import LaunchError, Runner  # noqa: E402
+from tests.terminal.launch_support import HW_12, Home  # noqa: E402
 from serve import inkling_kind, nemochonk_kind, qwen4_kind  # noqa: E402
-from strata_control import cascade3_family, glimmer_family, inkling_family, nemochonk_family, netpolicy  # noqa: E402
+from strata_control import cascade3_family, cascade3_fit, glimmer_family, inkling_family, nemochonk_family, netpolicy  # noqa: E402
 
 MODULE = ROOT / "strata_control" / "train_policy.py"
 WOLF_POLICY = REPO / "tools" / "fork" / "trains" / "wolf.policy.json"
@@ -79,6 +84,11 @@ def wolf_without_drafter(keep: tuple = ()) -> dict:
 
 def hf(repo: str, name: str = "model.gguf", revision: str = "main") -> str:
     return f"https://huggingface.co/{repo}/resolve/{revision}/{name}"
+
+
+def c3q() -> bytes:
+    """The smallest file cascade3_family.pack_problem() has nothing against: the header and one empty tensor."""
+    return struct.pack("<4sIII8x", b"C3Q4", 1, 1, 32) + struct.pack("<136xQQ8x", 184, 0)
 
 
 class PolicyCase(unittest.TestCase):
@@ -531,6 +541,13 @@ class RunConfigs(PolicyCase):
         ("train-engine", {"exe": "/opt/not-component:strata-inkling"}),
         ("train-family", {"family": "hy4-flash", "args": ["--native", "/m/Hy4-Flash.strata"]}),                 # no engine named: the family the config carries decides
         ("train-family", {"arch": "nemochonk", "family": "qwen4-35b-a3b"}),
+        # every field names an allowed family, and the model file is a pack the policy does not list: another Terminal on this computer set it up
+        ("train-size", {"arch": "nemochonk", "exe": "component:strata-nemochonk", "family": NEMOCHONK, "model_name": "nemochonk-chips-ultra",
+                        "args": ["--model", "/m/NemoChonk-Nano-95B-A7B-CHiPS-Abliterated-Ultra.strata"]}),
+        ("train-size", {"arch": "muse-glimmer", "exe": "component:strata-glimmer", "family": GLIMMER, "model_name": "muse-glimmer-chips-nvfp4",
+                        "args": ["--model", "/m/" + glimmer_family.KUJIRACHAN_UNSLOTH_FILENAMES["CHiPS-NVFP4"], "--ctx", "32768"]}),
+        ("train-size", {"arch": cascade3_family.ARCH, "exe": "component:strata-cascade3", "family": CASCADE, "model_name": "cascade3-q4g32",
+                        "args": cascade3_fit.engine_args("/hub/models--Someone--Not-Listed/snapshots/0/" + cascade3_family.PACK_FILE)}),
     )
     INKLING_CFG = {"arch": "inkling2_loop", "exe": "component:strata-inkling", "family": INKLING, "args": ["--native", "/m/Inkling-2-Mini-SQ-15.strata"]}
     #: sections of a run config that start another program or another model beside the engine: (the reason, the section)
@@ -572,6 +589,69 @@ class RunConfigs(PolicyCase):
         for section in self.SECTIONS_ALLOWED:
             self.assertIsNone(tp.config_refusal({**self.INKLING_CFG, **section}), section)
         self.assertEqual(tp.config_refusal({"arch": "qwen4", "images": {"x": 1}}), "train-arch")       # the first reason found is the engine's
+
+    def test_the_model_file_is_judged_in_every_spelling_and_by_the_folder_of_the_hubs_cache(self):
+        """The model's path stands behind `--model` or in `--model=...`, with either separator. A file in the hub's cache is judged by the repository its
+        folder names, whatever the file is called: the third party's NemoChonk packs carry the maker's file names there."""
+        tp = self.tp
+        chips, ours = nemochonk_family.CHIPS_MODEL_FILES["CHiPS-Ultra"], nemochonk_family.MODEL_FILES["Ultra"]
+        self.assertEqual(nemochonk_family.REMOTE_FILENAMES[chips], ours)        # (the reason for the folder rule)
+        cache = "/home/u/.cache/huggingface/hub/models--{}/snapshots/" + "a" * 40 + "/" + ours
+        theirs, listed = cache.format(nemochonk_family.CHIPS_REPO.replace("/", "--")), cache.format(nemochonk_family.HF_REPO.replace("/", "--"))
+        base = {"arch": "nemochonk", "exe": "component:strata-nemochonk", "family": NEMOCHONK}
+        for args in (["--model", "/m/" + chips], ["--model=/m/" + chips], ["--ctx", "32768", "--model", "D:\\models\\" + chips], ["--model", "/m/" + chips.upper()],
+                     ["--model", theirs], ["--model=" + theirs], ["--model", theirs.replace("/", "\\")], ["--model", theirs.lower()],
+                     ["--model", "/m/" + ours, "--model", "/m/" + chips], ["--native", "/m/" + chips], ["--native=/m/" + chips]):
+            self.assertEqual(tp.config_refusal({**base, "args": args}), "train-size", args)
+            self.assertEqual(tp.config_refusal({**base, "args": ["--model", "/m/" + ours], "user_args": args}), "train-size", args)      # (the server puts these over "args")
+            self.assertEqual(tp.config_refusal({"exe": "component:strata-nemochonk", "args": args}), "train-size", args)      # (no arch, no family: the engine says which it is)
+        for args in (["--model", "/m/" + ours], ["--model=/m/" + ours], ["--model", listed], ["--model=" + listed], ["--model", "/m/my-own-pack.strata"], ["--model"], [], None,
+                     ["--model", "/m/models--a-folder-of-mine/" + ours], ["--log", "/m/" + chips]):
+            self.assertIsNone(tp.config_refusal({**base, "args": args}), args)
+        # a path that is not absolute is one from the config's "cwd", where the engine is started, and not from the folder this program runs in
+        folder = self.tmp / theirs.strip("/").rsplit("/", 1)[0]
+        folder.mkdir(parents=True)
+        (folder / ours).write_bytes(b"")
+        self.assertEqual(tp.config_refusal({**base, "cwd": str(folder), "args": ["--model", ours]}), "train-size")
+        self.assertIsNone(tp.config_refusal({**base, "cwd": str(self.tmp), "args": ["--model", ours]}))
+        # the switch: "allow" lets a file of a model that is left out start
+        self.use({**wolf(), "start_excluded": "allow"})
+        self.assertIsNone(tp.config_refusal({**base, "args": ["--model", theirs]}))
+
+    @unittest.skipIf(os.name == "nt", "makes links; the train builds no Terminal for Windows")
+    def test_a_folder_is_judged_by_the_file_setup_would_take_there_for_every_family(self):
+        """The folder of the person's own holds a link to a file in the hub's cache, of a repository the policy does not list."""
+        tp = self.tp
+        wanted = {INKLING: ("SQ-15", inkling_family.build_file("SQ-15")), CASCADE: ("Q4G32", cascade3_family.PACK_FILE),
+                  NEMOCHONK: ("Ultra", nemochonk_family.MODEL_FILES["Ultra"]), GLIMMER: ("GSQ-RCO-IQ3_S", glimmer_family.GSQ_FILENAMES["GSQ-RCO-IQ3_S"])}
+        self.assertEqual(set(wanted), {f["id"] for f in wolf()["families"]})
+        listed = {f["id"]: f["repos"][0] for f in wolf()["families"]}
+        for family, (size, name) in wanted.items():
+            for repo, refused in (("Someone/Not-Listed", True), (listed[family], False)):
+                hub = self.tmp / family / ("models--" + repo.replace("/", "--"))
+                folder = self.tmp / family / ("theirs" if refused else "ours")
+                for d in (hub, folder):
+                    d.mkdir(parents=True)
+                (hub / name).write_bytes(c3q())
+                (folder / name).symlink_to(hub / name)
+                self.assertIs(tp.folder_refused(family, folder, size), refused, (family, repo))
+                self.assertIs(tp.folder_refused(family, folder / name, size), refused, (family, repo))
+            self.assertFalse(tp.folder_refused(family, self.tmp, size), family)            # nothing of the family there: upstream's to say
+
+    def test_a_folder_that_cannot_be_read_is_upstreams_to_report(self):
+        for family, module in ((GLIMMER, glimmer_family), (NEMOCHONK, nemochonk_family)):
+            with mock.patch.object(module, "local_model_in", side_effect=PermissionError(13, "Permission denied")):
+                self.assertFalse(self.tp.folder_refused(family, "/locked/folder", "any"), family)
+                self.assertTrue(self.tp.folder_refused(family, "/locked/models--Someone--Not-Listed", "any"), family)
+
+    def test_a_train_that_lists_the_repository_starts_its_packs(self):
+        """The policy's data decides, not this code: with the third party's repository under the family's "repos" the same configs start."""
+        data = wolf()
+        next(f for f in data["families"] if f["id"] == NEMOCHONK)["repos"].append(nemochonk_family.CHIPS_REPO)
+        self.use(data)
+        nemochonk, glimmer, _cascade = (cfg for why, cfg in self.REFUSED if why == "train-size")
+        self.assertIsNone(self.tp.config_refusal(nemochonk))
+        self.assertEqual(self.tp.config_refusal(glimmer), "train-size")
 
     def test_on_the_scripted_engine_the_engine_is_not_judged_and_image_generation_is(self):
         """serve/server.py sets image generation up for every engine, the scripted one too (--engine mock): with the picture model's files on the disk
@@ -1008,7 +1088,7 @@ class HookLines(PolicyCase):
         self.assertEqual({s["hook"] for s in sites if s.get("path")}, {s["hook"] for s in sites if "/tools/" in s["file"]})
         for site in sites:                              # the shape tools/fork/fork_release.py reads
             self.assertLessEqual(set(site), {"file", "where", "hook", "path"}, site)
-        self.assertEqual(len(sites), 18)
+        self.assertEqual(len(sites), 20)
 
     def test_every_hook_says_what_it_needs_and_the_tree_has_it(self):
         """HOOK_NEEDS is what each hook changes in its module. The bake helpers look for those names in the file's TEXT, so a function upstream
@@ -1098,7 +1178,11 @@ def private_copy(rel: str, name: str):
     """A private copy of one module of terminal/, for a hook to change: the session's own copy stays upstream's."""
     spec = importlib.util.spec_from_file_location(name, ROOT / rel)
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    sys.modules[name] = mod                             # (a module with a dataclass looks itself up there while it loads)
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        del sys.modules[name]
     return mod
 
 
@@ -1154,6 +1238,24 @@ class Hooks(PolicyCase):
         self.assertIsNot(r.config_file_reason, upstream["config_file_reason"])   # upstream un-retired DeepSeek in 0.2.39: its config_file_reason is a None stub now, so the hook wraps it to read the file and judge it as the train does
         self.assertEqual(self.tp.applied(), {"retired": ["retired_under_test", "retired_under_test"]})
 
+    def test_a_file_that_is_left_out_is_not_explained_with_the_folder_it_shares_with_the_trains_own(self):
+        """Both packs of NemoChonk in one folder: the folder's size is not the size of the one that is refused, and the folder is not one to delete."""
+        r = private_copy("strata_control/retired.py", "retired_under_test")
+        self.tp.hook("retired", vars(r))
+        ours, theirs = nemochonk_family.MODEL_FILES["Ultra"], nemochonk_family.CHIPS_MODEL_FILES["CHiPS-Ultra"]
+        for name in (ours, theirs):
+            (self.tmp / name).write_bytes(bytes(10))
+        cfg = {"arch": "nemochonk", "model_name": "left", "args": ["--model", str(self.tmp / theirs)]}
+        self.assertEqual(r.config_reason(cfg), "train-size")
+        for said in (r.refusal(cfg), r.row_line(cfg)):
+            self.assertNotIn(str(self.tmp), said)
+            self.assertNotIn("folder", said)
+            self.assertEqual(self.tp.names_left_out(said), [])
+        self.assertTrue(r.refusal(cfg).startswith("left is not a model of this Strata. This is the Wolf release, "))
+        self.assertEqual(r.row_line(cfg), "Not run by the Wolf release of Strata.")
+        qwen = {"exe": "/opt/strata/engine/strata", "model_name": "q", "args": ["--pack", str(self.tmp)]}      # another model's folder is named, as before
+        self.assertIn(f"in {self.tmp}. Nothing was changed or deleted.", r.refusal(qwen))
+
     def test_start_excluded_allow_leaves_installed_models_to_start(self):
         self.use({**wolf(), "start_excluded": "allow"})
         r = private_copy("strata_control/retired.py", "retired_under_test")
@@ -1180,6 +1282,42 @@ class Hooks(PolicyCase):
         for path in ("/m/inkling", "/m/nemochonk", "/m/unknown", "/m/odd"):
             self.assertIs(ns["plan_import"](path), plans[path])
 
+    def test_own_files_the_train_leaves_out_are_refused_and_not_listed_beside_the_trains_own(self):
+        class ProfileError(Exception):
+            def __init__(self, message, exit_code=1):
+                super().__init__(message)
+                self.exit_code = exit_code
+        ultra, compact, theirs = nemochonk_family.MODEL_FILES["Ultra"], nemochonk_family.MODEL_FILES["Compact"], nemochonk_family.CHIPS_MODEL_FILES["CHiPS-Ultra"]
+
+        def one(name):
+            return {"model_dir": "/m", "files": [{"name": name, "path": "/m/" + name}], "candidate_selection": {"family": NEMOCHONK}, "folder_holds": [], "messages": []}
+
+        def several(*names):
+            return {"model_dir": "/m", "files": [{"name": n, "path": "/m/" + n} for n in names], "candidate_selection": None, "issues": ["multiple_model_groups"],
+                    "folder_holds": [{"file": n, "files": 1, "folder": "/m", "family": NEMOCHONK, "model": "x"} for n in names],
+                    "messages": ["The folder holds " + ", ".join(names), "another line"]}
+        plans = {"/m/" + ultra: one(ultra), "/m/" + theirs: one(theirs), "/m/theirs": several(theirs, theirs), "/m/both": several(theirs, ultra),
+                 "/m/three": several(compact, theirs, ultra), "/m/ours": several(compact, ultra)}
+        # upstream's reading knows no family for a Muse-Glimmer GGUF: it is told by its name
+        meta, community = glimmer_family.GSQ_FILENAMES["GSQ-RCO-IQ3_S"], glimmer_family.KUJIRACHAN_GSQ_FILENAMES["GSQ-RCO-CHiPS-IQ3_S"]
+        plans["/m/glimmer"], plans["/m/" + meta] = several(meta, community), {**one(meta), "candidate_selection": None}
+        for row in plans["/m/glimmer"]["folder_holds"]:
+            row["family"] = None
+        ns = {"__name__": "models_stand_in", "plan_import": lambda raw_path: json.loads(json.dumps(plans[raw_path])), "ProfileError": ProfileError}
+        self.tp.hook("models", ns)
+        for path in ("/m/" + theirs, "/m/theirs"):
+            with self.assertRaises(ProfileError) as stop:
+                ns["plan_import"](path)
+            self.assertEqual(stop.exception.exit_code, 5)
+            self.assertEqual(str(stop.exception) + ".", self.tp.not_offered("That model file"), path)              # (the callers end the sentence)
+        self.assertEqual(ns["plan_import"]("/m/both"), {**one(ultra), "setup_path": "/m/" + ultra})      # as if the train's own were there alone, by its file
+        self.assertEqual(ns["plan_import"]("/m/glimmer"), {**plans["/m/" + meta], "setup_path": "/m/" + meta})
+        three = ns["plan_import"]("/m/three")
+        self.assertEqual([h["file"] for h in three["folder_holds"]], [compact, ultra])
+        self.assertEqual(three["messages"], [f"The folder holds 2 models: /m/{compact}; /m/{ultra}. Choose the folder of the one you want, or type the path of its file.", "another line"])
+        for path in ("/m/" + ultra, "/m/ours"):
+            self.assertEqual(ns["plan_import"](path), plans[path])
+
     def test_the_scan_lists_only_the_trains_sets(self):
         def build_sets(setup=None):
             return [{"family": "qwen4-35b-a3b", "id": 1}, {"family": INKLING, "id": 2}, {"family": "hy4-flash", "id": 3}, {"family": NEMOCHONK, "id": 4}]
@@ -1189,7 +1327,8 @@ class Hooks(PolicyCase):
             return [{"family": "qwen36", "id": 5, "can_start": True, "missing": [dict(part)], "download_gb": 5.0, "note": ""},
                     {"family": INKLING, "id": 6, "can_start": True, "missing": [dict(part)], "download_gb": 5.0, "note": "upstream's"},
                     {"family": "hy4-flash", "id": 7, "can_start": False, "missing": None, "download_gb": 0.0, "note": ""}]
-        ns = {"__name__": "scan_stand_in", "build_sets": build_sets, "_generic_sets": generic_sets}
+        ns = {"__name__": "scan_stand_in", "build_sets": build_sets, "_generic_sets": generic_sets, "_pin": None, "_use": None, "scan": lambda path: {},
+              "Registry": type("Registry", (), {"__init__": lambda self, setup=None: None})}
         self.tp.hook("model_scan", ns)
         self.assertEqual([s["id"] for s in ns["build_sets"]()], [2, 4])
         # a split set the scan tells by its file names: one of another family stays in the list as the person's files, but it is nothing to start, and
@@ -1200,6 +1339,64 @@ class Hooks(PolicyCase):
         self.assertEqual(inkling, generic_sets()[1])
         self.assertEqual((hy4["can_start"], hy4["missing"], hy4["note"]), (False, [], self.tp.sentences()["ROW"]))
         self.assertEqual(self.tp.applied(), {"model_scan": ["scan_stand_in"]})
+
+    def test_the_hubs_cache_gives_no_file_of_a_repository_the_train_does_not_fetch_from(self):
+        """setup.py's download() and transfer.py copy a file out of the model hub's cache on this computer before they ask the network, so the guard on
+        the openers never sees it. The lookup itself answers "not there" for an address the rule refuses: a hole for EVERY repository the policy does
+        not list, not only for one maker's."""
+        d = private_copy("strata_control/discovery.py", "discovery_under_test")
+        revision, hub = "0123456789" * 4, self.tmp / "hub"
+        listed = (nemochonk_family.HF_REPO, *DRAFTER_REPOS)
+        others = ("Kujirachan/X", nemochonk_family.CHIPS_REPO, "Qwen/Qwen3.8-Flash-Next", "somebody/a-model-of-theirs")
+        for repo in (*listed, *others):
+            folder = hub / ("models--" + repo.replace("/", "--")) / "snapshots" / revision
+            folder.mkdir(parents=True)
+            (folder / "f.bin").write_bytes(b"weights")
+        environ = {"HF_HUB_CACHE": str(hub)}
+        find = lambda repo: d.find_in_hf_cache(hf(repo, "f.bin", revision), expected_size=7, environ=environ)      # noqa: E731
+        for repo in (*listed, *others):
+            self.assertIsNotNone(find(repo), repo)                              # upstream finds each of them
+        self.tp.hook("discovery", vars(d))
+        for repo in listed:
+            self.assertEqual(find(repo), hub / ("models--" + repo.replace("/", "--")) / "snapshots" / revision / "f.bin", repo)
+        for repo in others:
+            self.assertIsNone(find(repo), repo)
+        self.assertEqual(self.tp.applied(), {"discovery": ["discovery_under_test"]})
+        # the network rule's own switch counts here too: a policy that does not check downloads does not check this copy either
+        self.use({**wolf(), "network": {**wolf()["network"], "mode": "off"}})
+        self.assertIsNotNone(find(others[0]))
+
+    def test_the_run_config_of_files_on_the_disk_is_judged_before_upstream_looks_at_them(self):
+        """strata_cli/launch/adopt.py's plan() on a private copy: a file of the train goes to upstream as it was given, one it leaves out never does,
+        and with "start_excluded": "allow" it does (the file would start; it is still not offered or set up)."""
+        reached = []
+        adopt = private_copy("strata_cli/launch/adopt.py", "adopt_under_test")
+        adopt.plan = lambda **given: reached.append(given) or ({"upstream's": "config"}, [])
+        self.tp.hook("adopt", vars(adopt))
+        given = lambda name: dict(family=NEMOCHONK, model="Ultra", model_dir=self.tmp / name, data_dir=self.tmp, family_def={}, kv=None)      # noqa: E731
+        ours, theirs = nemochonk_family.MODEL_FILES["Ultra"], nemochonk_family.CHIPS_MODEL_FILES["CHiPS-Ultra"]
+        for name in (ours, theirs):
+            (self.tmp / name).write_bytes(b"")
+        self.assertEqual(adopt.plan(**given(ours)), ({"upstream's": "config"}, []))
+        self.assertEqual(reached, [given(ours)])
+        self.assertEqual(adopt.plan(**given(theirs)), (None, [self.tp.not_offered("That model file").rstrip(".")]))
+        self.assertEqual(reached, [given(ours)])
+        self.use({**wolf(), "start_excluded": "allow"})
+        self.assertEqual(adopt.plan(**given(theirs)), ({"upstream's": "config"}, []))
+        self.assertEqual(reached, [given(ours), given(theirs)])
+
+    def test_every_reader_of_the_hubs_cache_asks_through_the_module(self):
+        """The hook changes the function in strata_control/discovery.py. A caller that imported it by name before would keep upstream's."""
+        callers = []
+        for path in sorted(ROOT.rglob("*.py")):
+            rel = path.relative_to(ROOT).as_posix()
+            if "/tests/" in "/" + rel or path.name.startswith("test_") or rel in ("strata_control/discovery.py", "strata_control/train_policy.py"):
+                continue
+            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                if "find_in_hf_cache" in line and not line.lstrip().startswith("#"):
+                    self.assertIn("_disc.find_in_hf_cache(", line, rel)
+                    callers.append(rel)
+        self.assertEqual(callers, ["setup.py", "strata_control/transfer.py"])
 
     def test_no_hand_over_to_a_control_of_another_train(self):
         newer = self.tmp / "control" / "9.9.9"
@@ -1463,7 +1660,7 @@ class Hooks(PolicyCase):
                     shaped = "the server's own error"
             seen.append({"smoke": tp.config_refusal(self.smoke), "qwen": tp.config_refusal(self.qwen), "event": lifecycle_event, "shaped": shaped})
             return 7
-        ns = {"__name__": "serve.server", "main": upstream_main, "_main": upstream_main, "_autocorrect_shape_config": shape_rule}
+        ns = {"__name__": "serve.server", "main": upstream_main, "_main": upstream_main, "_autocorrect_shape_config": shape_rule, "child_env": lambda cfg, *, offline=False: {"offline": offline}}
         tp.hook("server", ns)
         return ns, seen, upstream_main, shape_rule
 
@@ -1514,7 +1711,7 @@ class Hooks(PolicyCase):
         def crashes(argv=None, flags=None):
             return 1 / 0 if argv else ((flags or {}).get("--engine"), (flags or {}).get("--config"))
         with self.assertRaises(ZeroDivisionError):                                      # a server that ends with an error leaves nothing behind
-            tp.hook("server", crash := {"__name__": "serve.server", "main": crashes, "_main": crashes, "_autocorrect_shape_config": len}) or crash["main"](mock_line)
+            tp.hook("server", crash := {"__name__": "serve.server", "main": crashes, "_main": crashes, "_autocorrect_shape_config": len, "child_env": len}) or crash["main"](mock_line)
         self.assertEqual((tp.config_refusal(self.smoke), tp._scripted, tp._mock_servers), ("train-engine", [], []))
 
     def test_a_server_on_the_scripted_engine_does_not_serve_an_image_generation_section(self):
@@ -1611,6 +1808,19 @@ class Hooks(PolicyCase):
         self.use({**wolf(), "start_excluded": "allow"})                                 # what is installed may start: the server is upstream's again
         self.assertEqual(ns["main"](["--config", str(paths["qwen"])]), 7)
 
+    def test_every_start_of_an_engine_is_judged_and_not_only_the_servers_own_config(self):
+        """serve/server.py makes the environment of each engine right before it starts it: the one of --config, the one a "split_fallback" section
+        names, each replica, and the one `strata tune run --config` starts with no server at all."""
+        ns, _seen, _main, _rule = self.server()
+        for why, cfg in RunConfigs.REFUSED:
+            with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit) as end:
+                ns["child_env"](cfg)
+            self.assertEqual((end.exception.code, out.getvalue().strip()), (2, self.tp.server_line(why)), cfg)
+        for _family, cfg in RunConfigs.ALLOWED:
+            self.assertEqual(ns["child_env"](cfg, offline=True), {"offline": True}, cfg)
+        self.use({**wolf(), "start_excluded": "allow"})
+        self.assertEqual(ns["child_env"](RunConfigs.REFUSED[0][1]), {"offline": False})
+
     def test_a_module_that_lost_what_a_hook_changes_is_an_error(self):
         """Upstream renames a function in a later version: the hook must not quietly do less. The bake's self-test then fails and no release is published."""
         for site in self.tp.HOOK_SITES:
@@ -1625,7 +1835,7 @@ class Hooks(PolicyCase):
         for inner, gone in ((lambda argv=None: 0, "--config"), (lambda argv=None, flags=None: (flags or {}).get("--config"), "--engine"),
                             (lambda argv=None, flags=None: (flags or {}).get("--engine"), "--config")):
             with self.assertRaises(self.tp.HookError) as stop:
-                self.tp.hook("server", {"__name__": "serve.server", "main": both, "_main": inner, "_autocorrect_shape_config": len})
+                self.tp.hook("server", {"__name__": "serve.server", "main": both, "_main": inner, "_autocorrect_shape_config": len, "child_env": len})
             self.assertIn(f"_main() no longer has the option {gone}", str(stop.exception))
         with self.assertRaises(self.tp.HookError) as stop:                              # and a server without _main at all
             self.tp.hook("server", {"__name__": "serve.server", "main": both, "_autocorrect_shape_config": len})
@@ -1652,7 +1862,7 @@ def bake(dst: Path, tp) -> Path:
 
 MARK = "@@train-policy-test@@"
 #: the hooks applied in the child that loads the catalog (BAKED): the modules that child loads, by itself or through the catalog
-APPLIED_IN_BAKED = ["catalog", "custom", "glimmer_family", "hy4_gguf", "mcp", "model_scan", "nemochonk_family", "netpolicy", "retired", "setup"]
+APPLIED_IN_BAKED = ["catalog", "custom", "discovery", "glimmer_family", "hy4_gguf", "mcp", "model_scan", "nemochonk_family", "netpolicy", "retired", "setup"]
 #: the start of every child script: argv[1] is the folder that holds strata_control (the baked copy, or the tree), argv[2] a temp folder of its own
 CHILD_HEAD = r'''
 import argparse, contextlib, email, importlib.util, io, json, sys, tempfile, types, urllib.request, urllib.response
@@ -1670,10 +1880,10 @@ def quietly():
 #: and on a copy with the hook lines and no policy file, the two answers have to be the same.
 FINGERPRINT = CHILD_HEAD + r'''
 import hashlib
-from strata_control import glimmer_family, hy4_gguf, model_scan, models, nemochonk_family, netpolicy, retired, train_policy
+from strata_control import discovery, glimmer_family, hy4_gguf, model_scan, models, nemochonk_family, netpolicy, retired, train_policy
 LINE_NAMES = ("_strata_train_policy", "_strata_sys", "_strata_pathlib")      # the names a hook line itself leaves in its module
 from strata_cli import drafting_cmd, handover, route_move_cmd, tier_update_cmd
-from strata_cli.launch import catalog as C, custom
+from strata_cli.launch import adopt, catalog as C, custom
 with quietly():
     from serve import server
     cat = C.Catalog(src=root, root=work / "install", hardware={"ram_gb": 32.0, "gpus": []})
@@ -1682,7 +1892,7 @@ with quietly():
     sys.path.append(str(root / "tools"))                 # the two tools are programs of tools/: loaded here as modules, by the names they import each other by
     import quantscope, strata_inspect
 mcp = sys.modules[type(strata).__module__]
-HOOKED = (retired, models, model_scan, netpolicy, hy4_gguf, glimmer_family, nemochonk_family, C, handover, drafting_cmd, tier_update_cmd, route_move_cmd, custom, setup, server, mcp, quantscope, strata_inspect)
+HOOKED = (retired, models, model_scan, netpolicy, discovery, hy4_gguf, glimmer_family, nemochonk_family, C, adopt, handover, drafting_cmd, tier_update_cmd, route_move_cmd, custom, setup, server, mcp, quantscope, strata_inspect)
 def function(v):
     v = getattr(v, "__func__", v)
     return ["function", v.__qualname__, v.__code__.co_firstlineno, hashlib.sha256(v.__code__.co_code).hexdigest()[:16], bool(getattr(v, "__train_policy__", None))]
@@ -1972,6 +2182,141 @@ out["options"] = sorted(n for n in tp._code_names(upstream_main) if n.startswith
 result(out)
 '''
 
+#: model files that reached this computer some other way than through this Terminal, down every road that would use them: setup.py as the program with
+#: --gguf-dir, strata_cli/launch/adopt.py (a card setup cannot handle), the MCP install and the scan.  `placed` names the folders: a third party's pack
+#: alone, beside the train's own, the train's own, a file Strata does not know, and the maker's file name in the hub's cache, in the folder of a
+#: repository the policy does not list and in one it does.  The packs have their real sizes and take no room on the disk (sparse_sized).
+LEFT_FILES = CHILD_HEAD + r'''
+import socket, struct
+sys.path.append(sys.argv[3])                               # tests/terminal
+from sparse_sized import sparse_sized
+from strata_control import cascade3_family, glimmer_family, model_scan, nemochonk_family, netpolicy, train_policy as tp
+from strata_cli.launch import adopt, catalog as C
+def no_network(*a, **k):
+    raise AssertionError("the network was used")
+socket.socket.connect = no_network
+socket.create_connection = no_network
+netpolicy.urlopen = no_network
+text = (root / "setup.py").read_text(encoding="utf-8")
+head, _tail = text.split(tp.hook_line("setup"), 1)
+ns = {"__name__": "__main__", "__file__": str(root / "setup.py")}
+with quietly():
+    exec(compile(head, str(root / "setup.py"), "exec"), ns)
+    tp.standin_main(ns, [])
+    exec(tp.hook_line("setup"), ns)
+    cat = C.Catalog(src=root, root=work / "install", hardware=dict(tp.SELFTEST_COMPUTERS[1][1]))
+    cat.strata.setup_module()
+mcp = sys.modules[type(cat.strata).__module__]
+tools = mcp.Tools(cat.strata)
+# an install that goes on has chosen its size and asks for the tag of its files next: it is stopped there, with that size
+def went_on(a, family, fam, model):
+    raise SystemExit("went on with " + model)
+ns["run_tag"] = went_on
+ns["own_strata_check"] = lambda path: None                 # (upstream reads the pack's section table here: these files have none)
+def said_by(fn):
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):
+        try:
+            code = fn()
+        except SystemExit as stop:
+            code = f"exit {stop.code}"
+        except Exception as exc:
+            code = f"{type(exc).__name__}: {exc}"
+    return {"code": code, "said": said.getvalue().strip()}
+def gguf(arch):
+    text = lambda v: struct.pack("<Q", len(v)) + v
+    return b"GGUF" + struct.pack("<IQQ", 3, 0, 1) + text(b"general.architecture") + struct.pack("<I", 8) + text(arch)
+def put(folder, name, size):
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / name, "wb") as f:
+        f.write(gguf(glimmer_family.ARCH.encode()) if name.endswith(".gguf") else b"STRATA" + bytes(26))
+        if size:
+            sparse_sized(f, size)
+    (folder / "tokenizer").mkdir(exist_ok=True)            # (what a NemoChonk pack needs beside it before a run config is written)
+    for n in nemochonk_family.TOKENIZER_NEEDED:
+        (folder / "tokenizer" / n).write_text("{}", encoding="utf-8")
+    return folder / name
+def cached(repo):
+    return work / "hub" / ("models--" + repo.replace("/", "--")) / "snapshots" / ("a" * 40)
+FAMILIES = {
+    "nemochonk": {"size": "Ultra", "ours": nemochonk_family.MODEL_FILES["Ultra"], "theirs": nemochonk_family.CHIPS_MODEL_FILES["CHiPS-Ultra"], "own": "my-own-tune.strata", "bytes": nemochonk_family.size_of,
+                "listed": nemochonk_family.HF_REPO, "not listed": nemochonk_family.CHIPS_REPO, "install": "install_nemochonk"},
+    "glimmer": {"size": "GSQ-RCO-IQ3_S", "ours": glimmer_family.GSQ_FILENAMES["GSQ-RCO-IQ3_S"], "theirs": glimmer_family.KUJIRACHAN_GSQ_FILENAMES["GSQ-RCO-CHiPS-IQ3_S"], "own": "my-own-tune.gguf",
+              "bytes": glimmer_family.size_of, "listed": glimmer_family.build_repo("GSQ-RCO-IQ3_S")[0], "not listed": glimmer_family.build_repo("GSQ-RCO-CHiPS-IQ3_S")[0], "install": "install_glimmer"}}
+out = {"start_excluded": tp.load()["start_excluded"], "names": {}, "setup": {}, "adopt": {}, "mcp": {}, "scan": {}}
+def setup_run(fid, **given):
+    f = FAMILIES[fid]
+    a = argparse.Namespace(**{"family": fid, "model": f["size"], "yes": True, "gguf_dir": None, "backend": None, "context": 32768, "models_dir": str(work / fid / "models"), **given})
+    return said_by(lambda: ns[f["install"]](a, fid, {"vram_gb": 24.0, "arch": "89"}, False, False, "", None, None, "64", False))
+def planned(fid, place, **more):
+    try:
+        _plan, args = tools.install_plan(fid, FAMILIES[fid]["size"], None, None, None, None, None, None, None, None, None, gguf_dir=str(place), **more)
+    except mcp.ToolError as exc:
+        return "refused: " + str(exc)
+    return args[args.index("--gguf-dir"):]
+def adopted(fid, place):
+    cfg, problems = adopt.plan(family=fid, model=FAMILIES[fid]["size"], model_dir=Path(place), data_dir=work / "data", src=root, context=32768, kv=None, model_name="m", family_def={},
+                               log=work / "x.log", backend="cuda", vram_gb=24.0, ram_gb=64.0)
+    return {"model": None if cfg is None else Path(cfg["args"][cfg["args"].index("--model") + 1]).name, "problems": problems}
+def scanned(place):
+    got = model_scan.scan(str(place))
+    parts = lambda b: [*(b.get("missing") or []), *(b.get("optional_missing") or [])]
+    return {"builds": [{"family": b["family"], "model": b["model"], "title": b["title"], "can_start": b["can_start"], "note": b.get("note"), "files": [x["name"] for x in b["files"]],
+                        "sources": sorted({str(m["source"]) for m in parts(b)}), "bytes": [m["bytes"] for m in parts(b)], "download_gb": b["download_gb"]} for b in got["builds"]],
+            "families": sorted({str(r["family"]) for r in got["files"]}), "use": None if got.get("use") is None else [got["use"]["model"], sorted(Path(x).name for x in got["use"]["files"].values())], "problems": got["problems"]}
+for fid, f in FAMILIES.items():
+    base = work / fid
+    placed = {"theirs": base / "theirs", "both": base / "both", "ours": base / "ours", "own": base / "own", "not listed": cached(f["not listed"]), "listed": cached(f["listed"])}
+    put(placed["theirs"], f["theirs"], f["bytes"](f["theirs"]))
+    for label in ("both", "ours", "not listed", "listed"):
+        put(placed[label], f["ours"], f["bytes"](f["ours"]))
+    put(placed["both"], f["theirs"], f["bytes"](f["theirs"]))
+    placed["own"] = put(placed["own"], f["own"], 4096)     # the file itself: Strata does not know this name in a folder
+    placed["the file"] = placed["theirs"] / f["theirs"]
+    renamed = put(base / "renamed", "a-name-of-my-own" + Path(f["ours"]).suffix, f["bytes"](f["ours"]))
+    out["names"][fid] = {k: f[k] for k in ("size", "ours", "theirs", "own")}
+    out["setup"][fid] = {label: setup_run(fid, gguf_dir=str(place)) for label, place in placed.items()}
+    # no --gguf-dir: nothing on the disk is adopted, so a file that lies in the default models folder decides nothing
+    put(base / "models" / fid, f["theirs"], f["bytes"](f["theirs"]))
+    out["setup"][fid]["the models folder"] = setup_run(fid)
+    # main() hands the installer the FOLDER of a file that was picked under a name of the person's own; the file is in custom_source
+    out["setup"][fid]["the picked file"] = setup_run(fid, gguf_dir=str(placed["both"]), custom_source=str(placed["both"] / f["theirs"]), custom_label="mine")
+    out["setup"][fid]["the picked file, ours"] = setup_run(fid, gguf_dir=str(placed["both"]), custom_source=str(placed["both"] / f["ours"]), custom_label="mine")
+    out["adopt"][fid] = {label: adopted(fid, place) for label, place in placed.items()}
+    out["mcp"][fid] = {label: planned(fid, place) for label, place in placed.items()}
+    out["mcp"][fid]["gguf_files, theirs"] = planned(fid, placed["ours"], gguf_files={"shard1": str(placed["the file"])})
+    out["mcp"][fid]["gguf_files, ours"] = planned(fid, placed["ours"], gguf_files={"shard1": str(placed["ours"] / f["ours"])})
+    out["scan"][fid] = {label: scanned(place) for label, place in placed.items()}
+    out["scan"][fid]["renamed"] = scanned(renamed)
+# further on in install_glimmer, with no --gguf-dir: the file name it asks glimmer_fetch for, with each size the train offers and with none named, while a
+# third party's pack lies in the models folder (glimmer_fetch hands back a file of that name that is there already, with no request)
+def asked_for(a, filename, folder, own):
+    raise SystemExit("asked for " + filename)
+ns.update(run_tag=lambda a, family, fam, model: "tag", pip_install=lambda *a, **k: None, engine_step=lambda *a, **k: (None, work, {"component": "missing"}, [], {}, None), glimmer_fetch=asked_for)
+out["fetch"] = {str(size): setup_run("glimmer", model=size)["code"] for size in (*glimmer_family.BUILDS, None)}
+out["fetch_names"] = {size: glimmer_family.MODEL_FILES[size] for size in glimmer_family.BUILDS}
+# a NemoChonk GGUF, which no engine of the train reads: upstream's hint says what to install instead
+out["gguf"] = setup_run("nemochonk", gguf_dir=str(put(work / "gguf", "NemoChonk-Nano-95B-A7B-UD-Q3_K_XL.gguf", 0)))
+# Cascade-3: its pack has one name, so only the hub cache's folder tells whose it is.  The person's own (--gguf-dir), or the one an earlier run config names,
+# which setup takes when the train's own pack is not in the models folder; else setup downloads that one
+def cascade(repo):
+    hub, folder = cached(repo), work / "cascade" / repo.split("/")[0]
+    for d in (hub, folder):
+        d.mkdir(parents=True, exist_ok=True)
+    (hub / cascade3_family.PACK_FILE).write_bytes(struct.pack("<4sIII8x", b"C3Q4", 1, 1, 32) + struct.pack("<136xQQ8x", 184, 0))
+    (folder / cascade3_family.PACK_FILE).symlink_to(hub / cascade3_family.PACK_FILE)
+    config = folder / "strata-earlier.json"
+    config.write_text(json.dumps({"args": ["--serve", "--pack", str(hub / cascade3_family.PACK_FILE)]}), encoding="utf-8")
+    run = lambda place, adopted: said_by(lambda: ns["install_cascade3"](argparse.Namespace(family="cascade-3", model="Q4G32", yes=True, gguf_dir=place, data_dir=str(work / "cascade" / "data")),
+                                                                        "cascade-3", {"vram_gb": 24.0, "arch": "89"}, False, False, "", None, None, "64", adopted))
+    return {"folder": run(str(folder), None), "earlier config": run(None, str(config))}
+def downloaded(url, *a, **k):
+    raise SystemExit("asked for " + url)
+ns.update(download=downloaded)
+out["cascade"] = {"not listed": cascade("Someone/Not-Listed"), "listed": cascade(cascade3_family.HF_REPO)}
+result(out)
+'''
+
 #: setup.py's RAM lines of a PC under the policy file that is in the copy: upstream's words (argv[3]) through the hooked confirm_risk, warn and ok
 RAM_LINES = CHILD_HEAD + r'''
 from strata_control import train_policy as tp
@@ -2045,6 +2390,7 @@ class BakedCopy(unittest.TestCase):
         cls.gate = cls.child("-m", "strata_control.train_policy", "--selftest", "--expect", "wolf")
         cls.baked = cls.result(BAKED, json.dumps(cls.addresses()))
         cls.program = cls.result(PROGRAM, json.dumps(cls.COMMANDS), json.dumps(cls.UPSTREAMS_RAM))
+        cls.left = cls.result(LEFT_FILES, str(Path(__file__).resolve().parent))
 
     # ---- the children
     @classmethod
@@ -2688,6 +3034,175 @@ class BakedCopy(unittest.TestCase):
         self.assertIn("ok    Inkling's drafter: the policy lists where it comes from, so it is fetched and asked for when it is missing", self.gate.stdout.splitlines())
 
     # ---- 6. tools/strata_mcp.py started as a program (the MCP server): only tools/ is on its path, and its hook line has to find strata_control
+    def test_5_the_two_modules_a_tool_or_setup_loads_first_load_with_their_hook(self):
+        """strata_control/discovery.py is loaded by tools/_paths.py (from tools/, inside a `try: ... except Exception`: a hook line that cannot find
+        strata_control would lose the folders without a word) and is the first module of Strata that setup.py loads. Each is started from another
+        folder, with nothing on the path but its own."""
+        away = tempfile.mkdtemp(dir=self.work)
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        env.update(PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8", STRATA_INSTALL_DIR=away)
+        ask = "; from strata_control import train_policy as tp; print(sorted(tp.applied()))"
+        for what, code in (("a tool", f"import sys; sys.path[0] = {str(self.copy / 'tools')!r}; import _paths; print(len(_paths._install_dirs()) > 1)" + ask),
+                           ("setup.py", f"import runpy, sys; sys.path[0] = {str(self.copy)!r}; runpy.run_path({str(self.copy / 'setup.py')!r}, run_name='setup_for_its_tables'); print(True)" + ask),
+                           ("the launcher", f"import sys; sys.path[0] = {str(self.copy)!r}; from strata_cli.launch import adopt; print(adopt.plan.__train_policy__ == 'wolf')" + ask)):
+            done = subprocess.run([sys.executable, "-c", code], cwd=away, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+            self.assertEqual(done.returncode, 0, (what, done.stderr[-2000:]))
+            found, applied = done.stdout.strip().splitlines()[-2:]
+            self.assertEqual(found, "True", (what, done.stderr[-2000:]))
+            self.assertIn("'adopt'" if what == "the launcher" else "'discovery'", applied, what)
+
+    # ---- 6. a model file that is on this computer already
+    #: the folders of LEFT_FILES that hold nothing but a file of a repository the policy does not list, and the ones where the train's own pack is found
+    THEIRS, OURS = ("theirs", "the file", "not listed"), ("ours", "both", "listed")
+
+    def refused_file(self, said: str, where) -> None:
+        """The train's sentence, once, about a file; it holds no name of a model the train leaves out, not even in the name of the file."""
+        self.assertIn("That model file is not part of the Wolf release of Strata. It offers only Inkling-2-Mini (Thinking Machines), ", said, where)
+        self.assertEqual(self.words.names_left_out(said), [], where)
+        self.assertNotIn("chips", said.lower(), where)
+
+    def test_6_setup_does_not_take_a_third_partys_pack_for_a_size_it_was_asked_for(self):
+        """`setup.py --family F --model <an allowed size> --gguf-dir FOLDER`: upstream lets the file on the disk decide the build. The train judges the
+        file upstream would take, by its name and by the hub cache's folder it lies in, and stops before anything is set up."""
+        for fid, runs in self.left["setup"].items():
+            names = self.left["names"][fid]
+            for label in (*self.THEIRS, "the picked file"):
+                self.assertEqual(runs[label]["code"], "exit 2", (fid, label, runs[label]))
+                self.refused_file(runs[label]["said"], (fid, label))
+            for label in (*self.OURS, "the picked file, ours"):                  # the train's own pack, also with a third party's in the same folder: it is set up
+                self.assertEqual(runs[label]["code"], "exit went on with " + names["size"], (fid, label, runs[label]))
+            self.assertEqual(runs["own"]["code"], "exit went on with " + names["size"], (fid, runs["own"]))      # a file Strata does not know: as without the policy
+
+    def test_6_setup_takes_no_cascade_pack_of_another_repository(self):
+        """Cascade-3 has a road of its own: with no --gguf-dir setup takes the pack an earlier run config names. One the train leaves out is not
+        taken there, and must not stop the setup either: the train's own pack is downloaded."""
+        theirs, ours = self.left["cascade"]["not listed"], self.left["cascade"]["listed"]
+        self.assertEqual(theirs["folder"]["code"], "exit 2", theirs)
+        self.refused_file(theirs["folder"]["said"], "folder")
+        fetched = f"exit asked for https://huggingface.co/{cascade3_family.HF_REPO}/resolve/"
+        self.assertTrue(theirs["earlier config"]["code"].startswith(fetched) and theirs["earlier config"]["code"].endswith("/" + cascade3_family.PACK_FILE), theirs)
+        for road, run in ours.items():                                           # the pack is there: the first file asked for is one of the tokenizer's
+            self.assertTrue(run["code"].startswith(fetched) and run["code"].endswith("/" + cascade3_family.TOKENIZER_NEEDED[0]), (road, run))
+
+    def test_6_setups_hint_beside_a_gguf_names_only_the_trains_sizes(self):
+        run = self.left["gguf"]
+        self.assertEqual(run["code"], "exit 1", run)
+        self.assertIn("install Ultra or Compact (.strata) instead", run["said"])
+        self.assertNotIn("chips", run["said"].lower())
+
+    def test_6_a_file_in_the_default_models_folder_decides_nothing(self):
+        """Without --gguf-dir upstream adopts no file: it fetches the named size under that size's own name. A third party's pack left in the models folder
+        must not stop the setup of an allowed size. Muse-Glimmer's glimmer_fetch hands back a file that is there already, with no request; it is asked
+        for the model file only here, and only by the name of a size the train offers, so the check of the named size (setup's main()) and the one of
+        --gguf-dir leave it nothing of a third party's to hand back."""
+        for fid, runs in self.left["setup"].items():
+            self.assertEqual(runs["the models folder"]["code"], "exit went on with " + self.left["names"][fid]["size"], (fid, runs["the models folder"]))
+        fetch, names = dict(self.left["fetch"]), self.left["fetch_names"]
+        self.assertEqual(set(names), set(self.baked["sizes"][GLIMMER]))
+        self.assertIn(fetch.pop("None"), ["exit asked for " + name for name in names.values()])          # (no size named, --yes: the one that fits this card)
+        self.assertEqual(fetch, {size: "exit asked for " + name for size, name in names.items()})
+
+    @unittest.skipIf(os.name == "nt", "the stand-in for nvidia-smi is a shell script; the train builds no Terminal for Windows")
+    def test_6_setup_as_the_program_stops_at_such_a_file_and_leaves_it_as_it_is(self):
+        """The whole way, upstream's main() included: the command line of `strata install`, on the PC stand-in. The last one is a file picked under a
+        name of the person's own: main() hands the installer its folder, where the train's own pack lies too, and the file is a link into the hub's cache."""
+        hub = Path(tempfile.mkdtemp(dir=self.work)) / ("models--" + nemochonk_family.CHIPS_REPO.replace("/", "--")) / "snapshots" / ("a" * 40)
+        hub.mkdir(parents=True)
+        (hub / "NemoChonk-Nano-95B-A7B-UD-Q3_K_XL.gguf").write_bytes(b"GGUF")
+        for family, size, names, more in ((NEMOCHONK, "Ultra", [nemochonk_family.CHIPS_MODEL_FILES["CHiPS-Ultra"]], []),
+                                          (GLIMMER, "GSQ-RCO-IQ3_S", [glimmer_family.KUJIRACHAN_GSQ_FILENAMES["GSQ-RCO-CHiPS-IQ3_S"]], []),
+                                          (NEMOCHONK, "Ultra", [nemochonk_family.MODEL_FILES["Ultra"], "mine.gguf"], ["--custom-label", "mine"])):
+            folder = Path(tempfile.mkdtemp(dir=self.work))
+            for name in names:
+                if name == "mine.gguf":
+                    (folder / name).symlink_to(hub / "NemoChonk-Nano-95B-A7B-UD-Q3_K_XL.gguf")
+                else:
+                    (folder / name).write_bytes(b"")
+            done, install = self.pc("--setup", "--yes", "--family", family, "--model", size, "--gguf-dir", str(folder / names[-1] if more else folder), *more)
+            said = done.stdout + done.stderr
+            self.assertEqual(done.returncode, 2, (names, said[-3000:]))
+            self.assertIn("NVIDIA GeForce RTX 4090", said, names)                 # (main() went as far as the installer)
+            line, hint = done.stdout.rstrip().splitlines()[-2:]
+            self.assertTrue(line.startswith("  [X]  "), said[-3000:])
+            self.refused_file(line, names)
+            self.assertEqual(self.words.names_left_out(hint), [])
+            # what `strata launch --model-path` says when its setup ended with these lines: it hands on setup's own [X] line and the line under it, and no other
+            runner = Runner(S.LaunchSettings(family=family, model=size, model_path=str(folder)), catalog=Catalog(hardware=dict(HW_12)))
+            setup = mock.Mock(stdout=iter(done.stdout.splitlines()), **{"wait.return_value": done.returncode})
+            with Home(), mock.patch.object(Runner, "_spawn", return_value=setup), self.assertRaises(LaunchError) as stop:
+                runner.ensure_model()
+            self.refused_file(stop.exception.text, names)
+            self.assertTrue(stop.exception.next.startswith(hint.strip()), stop.exception.next)
+            self.assertNotIn("Run it again", stop.exception.next)                 # (the same file would be refused again)
+            self.assertEqual(sorted(p.name for p in folder.iterdir()), sorted(names))
+            self.assertEqual(list(Path(install).glob("strata-*.json")), [], names)
+
+    def test_6_no_run_config_is_written_for_a_third_partys_pack(self):
+        """strata_cli/launch/adopt.py writes a run config for files that are there when setup cannot handle the card."""
+        for fid, plans in self.left["adopt"].items():
+            names = self.left["names"][fid]
+            for label in self.THEIRS:
+                self.assertIsNone(plans[label]["model"], (fid, label))
+                self.assertEqual(len(plans[label]["problems"]), 1, (fid, label, plans[label]))
+                self.refused_file(plans[label]["problems"][0], (fid, label))
+                self.assertFalse(plans[label]["problems"][0].endswith("."), (fid, label))       # (the launcher joins the problems and ends the sentence itself)
+            for label, name in (("ours", "ours"), ("both", "ours"), ("listed", "ours"), ("own", "own")):
+                self.assertEqual(plans[label], {"model": names[name], "problems": []}, (fid, label))
+
+    def test_6_an_assistant_cannot_install_a_third_partys_pack_from_the_disk(self):
+        for fid, plans in self.left["mcp"].items():
+            for label in (*self.THEIRS, "gguf_files, theirs"):
+                self.assertTrue(str(plans[label]).startswith("refused: "), (fid, label, plans[label]))
+                self.refused_file(plans[label], (fid, label))
+            for label in (*self.OURS, "own", "gguf_files, ours"):
+                self.assertEqual(plans[label][0], "--gguf-dir", (fid, label, plans[label]))
+
+    def test_6_the_scan_lists_a_third_partys_pack_as_nothing_to_start_and_nothing_to_download(self):
+        """The packs are byte for byte as big as the ones they were made from, and the scan tells a file by its size: with the train's lists filtered
+        it took each of them for the train's own pack."""
+        row = self.words.sentences()["ROW"]
+        for fid, scans in self.left["scan"].items():
+            names = self.left["names"][fid]
+            for label in self.THEIRS:
+                got = scans[label]
+                self.assertEqual([(b["can_start"], b["note"], b["download_gb"]) for b in got["builds"]], [(False, row, 0.0)], (fid, label, got))
+                self.assertTrue(got["builds"][0]["title"].endswith(" (a file that is not part of the Wolf release of Strata)"), (fid, label, got))
+                self.assertNotIn("chips", got["builds"][0]["title"].lower(), (fid, label))
+                self.assertLessEqual(set(got["builds"][0]["sources"]), {""}, (fid, label, got))
+                self.assertLessEqual(set(got["builds"][0]["bytes"]), {None}, (fid, label, got))
+                self.assertIsNone(got["use"], (fid, label, got))
+                self.assertEqual(got["families"], [fid], (label, got))           # (setup's pins by repository would name the third party's)
+            for label in self.OURS:
+                got = scans[label]
+                mine = [b for b in got["builds"] if b["files"][0] == names["ours"]]
+                self.assertEqual([(b["model"], b["can_start"], b["note"]) for b in mine], [(names["size"], True, None)], (fid, label, got))
+                self.assertEqual(got["use"], [names["size"], [names["ours"]]], (fid, label, got))
+                self.assertEqual([(b["can_start"], b["note"], b["files"]) for b in got["builds"] if b not in mine], [(False, row, [names["theirs"]])] if label == "both" else [], (fid, label, got))
+            self.assertEqual([b["note"] for b in scans["own"]["builds"] if b["note"]], [], (fid, scans["own"]))
+            # the train's own pack under a name of the person's own is told by its size, as without the policy: not taken for the third party's of that size
+            self.assertEqual([(b["model"], b["can_start"], b["note"]) for b in scans["renamed"]["builds"]], [(names["size"], True, None)], (fid, scans["renamed"]))
+
+    def test_6_start_excluded_allow_lets_such_a_file_start_and_not_be_set_up(self):
+        """"start_excluded": "allow" is about starting what is there. Setup and the MCP install refuse the file in both modes; the run config, the scan's
+        can_start and the config itself follow the switch."""
+        kept = self.policy_file.read_bytes()
+        try:
+            self.policy_file.write_text(json.dumps({**wolf(), "start_excluded": "allow"}), encoding="utf-8")
+            allow = self.result(LEFT_FILES, str(Path(__file__).resolve().parent))
+        finally:
+            self.policy_file.write_bytes(kept)
+        self.assertEqual((self.left["start_excluded"], allow["start_excluded"]), ("refuse", "allow"))
+        self.assertEqual(allow["setup"], self.left["setup"])
+        for fid in (NEMOCHONK, GLIMMER):
+            names = self.left["names"][fid]
+            for label in (*self.THEIRS, "gguf_files, theirs"):
+                self.refused_file(str(allow["mcp"][fid][label]), (fid, label))
+            for label, name in (("theirs", "theirs"), ("the file", "theirs"), ("not listed", "ours")):
+                self.assertEqual(allow["adopt"][fid][label], {"model": names[name], "problems": []}, (fid, label))
+                build, = allow["scan"][fid][label]["builds"]
+                self.assertEqual((build["can_start"], build["note"], build["download_gb"]), (True, None, 0.0), (fid, label, build))
+                self.assertLessEqual(set(build["sources"]), {""}, (fid, label, build))      # startable, and still no place to download a missing part from
+
     def mcp(self, calls: list) -> dict:
         done = self.child(str(self.copy / "tools" / "strata_mcp.py"), "--root", str(self.copy), stdin="".join(json.dumps({"jsonrpc": "2.0", **c}) + "\n" for c in calls))
         self.assertEqual(done.returncode, 0, done.stderr[-2000:])

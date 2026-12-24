@@ -10,7 +10,7 @@ asked of the baked copy from child processes, because a baked file changes the m
 * what a Wolf Terminal offers, refuses and fetches: the catalog, the names, the run configs, the download guard, the hand-over, and
   Inkling-2-Mini's DFlash 2 drafter (fetched and asked for under the Wolf policy; neither once its two repositories are taken out of the policy);
 * the copy's programs, started as a person or an assistant starts them: `strata drafting`, `strata launch --plan` with a left-over build of
-  another model, `setup.py --inspect` and the two tools that fetch by themselves, and what the MCP server tells an assistant;
+  another model, a third party's pack that is on the disk (`strata scan`, the server), `setup.py --inspect` and the two tools that fetch by themselves, and what the MCP server tells an assistant;
 * what the bake wrote: the rolling address, the keys, the channel, the policy file, the hook lines, the package data, the launch guide's
   commands, the example of `strata install --help`, and nothing else;
 * a release: an upstream-like feed signed with a second throwaway key, `carry --train wolf`, the baked copy laid out as
@@ -47,10 +47,13 @@ REPO = ROOT.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(REPO / "tools" / "fork"))
 sys.path.insert(0, str(REPO / "tools" / "packaging"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import fork_release as fr  # noqa: E402
 import package_terminal  # noqa: E402
-from strata_control import signing  # noqa: E402
+from sparse_sized import sparse_sized  # noqa: E402
+from strata_fixtures import synthetic_strata  # noqa: E402
+from strata_control import glimmer_family, nemochonk_family, signing  # noqa: E402
 from strata_control import train_policy as tree_policy  # noqa: E402  (the tree has no policy file: only the table of hook places and the line are read)
 
 UPSTREAM_KEY = "5d1bc23abbeffd0d"
@@ -876,6 +879,81 @@ class WolfEndToEnd(unittest.TestCase):
             self.assertNotIn("Plan for", said, (family, model))
             self.assertIn(f"strata: There is no model called '{model}'.", said, (family, model))
             self.assertEqual(self.left_out_names_in(said), [], (family, model, said[-500:]))
+
+    def test_a_third_partys_pack_that_is_on_the_disk_is_nothing_to_start(self):
+        """A pack another Terminal set up, or a person fetched, of one of the train's own families and from a repository the policy does not list. The
+        programs of the baked copy, started as a person starts them: `strata scan` lists it with the train's note, nothing to start and nothing to
+        download; a run config of it does not start the server; a build of the person's own on it is not planned. The file stays as it is."""
+        for family, size, arch, name, module in ((NEMOCHONK, "Ultra", "nemochonk", nemochonk_family.CHIPS_MODEL_FILES["CHiPS-Ultra"], nemochonk_family),
+                                                 (GLIMMER, "GSQ-RCO-IQ3_S", "muse-glimmer", glimmer_family.KUJIRACHAN_GSQ_FILENAMES["GSQ-RCO-CHiPS-IQ3_S"], glimmer_family)):
+            folder = Path(tempfile.mkdtemp(dir=self.tmp))
+            pack = folder / name
+            with pack.open("wb") as stream:
+                stream.write(b"STRATA" + bytes(26) if name.endswith(".strata") else b"GGUF" + bytes(20))
+                sparse_sized(stream, module.size_of(name))                           # its real size, by which the scan tells a file; it takes no room on the disk
+            before = pack.stat()
+            scan = self.program("strata.py", "scan", folder, "--output", "json")
+            self.assertEqual(scan.returncode, 0, scan.stderr[-1500:])
+            found = json.loads(scan.stdout)
+            self.assertEqual([(b["family"], b["can_start"], b["note"], b["missing"], b["optional_missing"], b["download_gb"]) for b in found["builds"]],
+                             [(family, False, "Not run by the Wolf release of Strata.", [], [], 0.0)], found)
+            self.assertIsNone(found["use"], found)
+            told = self.program("strata.py", "scan", folder)                         # and the same for a person to read
+            self.assertIn(" (a file that is not part of the Wolf release of Strata)", told.stdout.splitlines()[0])
+            self.assertNotIn("ready to start", told.stdout)
+            cfg = {"arch": arch, "exe": f"component:strata-{arch.replace('muse-', '')}", "family": family, "tokenizer": str(folder), "args": ["--model", str(pack)], "model_name": "left"}
+            install = self.left_over(left=cfg, **{"custom-mytune": {**cfg, "custom": True, "display_name": "MyTune", "base_family": family, "base_model": size}})
+            for config in ("strata-left.json", "strata-custom-mytune.json"):
+                served = self.program("serve/server.py", "--engine", "strata", "--config", install / config, "--host", "127.0.0.1", "--port", "0", install=install)
+                self.assertEqual(served.returncode, 2, (config, served.stdout[-1500:], served.stderr[-1500:]))
+                self.assertIn("[strata] this config runs a model that the Wolf release of Strata does not run (its model file is not one of this release's), so the server stops here. "
+                              "The model files were not changed.", served.stdout, config)
+                self.assertEqual(self.left_out_names_in(served.stdout + served.stderr), [], config)
+            planned = self.program("strata.py", "launch", "--plan", "--model", "MyTune", install=install)
+            self.assertEqual(planned.returncode, 2, (planned.stdout[-800:], planned.stderr[-1500:]))
+            self.assertNotIn("Plan for", planned.stdout)
+            self.assertIn("strata: The Wolf release of Strata does not offer that model. " + ONLY, planned.stderr)
+            self.assertEqual((pack.stat().st_size, pack.stat().st_mtime_ns), (before.st_size, before.st_mtime_ns))
+
+    def test_a_third_partys_pack_named_as_a_file_of_ones_own_is_refused_and_not_offered(self):
+        """`strata models import --plan` and `strata launch --plan --model-path`: the file is told by its own words (NemoChonk) and by its name. In a folder
+        that holds the train's pack too, that one is taken, and the other is not named."""
+        theirs, ours, alone = nemochonk_family.CHIPS_MODEL_FILES["CHiPS-Ultra"], nemochonk_family.MODEL_FILES["Ultra"], Path(tempfile.mkdtemp(dir=self.tmp))
+        both = Path(tempfile.mkdtemp(dir=self.tmp))
+        for folder, names in ((alone, (theirs,)), (both, (theirs, ours))):
+            for name in names:
+                with (folder / name).open("wb") as stream:
+                    stream.write(synthetic_strata({"arch": "nemochonk_nano_v31"}))
+                    sparse_sized(stream, nemochonk_family.size_of(name))
+        refused = "That model file is not part of the Wolf release of Strata. " + ONLY[:-1]
+        for line in (["models", "import", "--plan"], ["launch", "--plan", "--model-path"]):
+            for place in (alone / theirs, alone):
+                done = self.program("strata.py", *line, place)
+                self.assertEqual(done.returncode, 5, (line, done.stdout[-800:], done.stderr[-1500:]))
+                self.assertIn(refused, done.stderr, line)
+                self.assertNotIn("Plan for", done.stdout, line)
+                self.assertEqual(self.left_out_names_in(done.stdout + done.stderr), [], (line, done.stderr[-1500:]))
+            for place in (both / ours, both):
+                done = self.program("strata.py", *line, place)
+                self.assertEqual(done.returncode, 0, (line, place, done.stdout[-800:], done.stderr[-1500:]))
+                self.assertIn("NemoChonk" if line[0] == "launch" else "nemochonk Ultra", done.stdout, line)
+                self.assertEqual(self.left_out_names_in(done.stdout + done.stderr), [], (line, done.stdout[-1500:]))
+
+    @unittest.skipIf(os.name == "nt", "the stand-in for an engine is a shell script; the train builds no Terminal for Windows")
+    def test_strata_tune_does_not_start_an_engine_on_a_third_partys_pack(self):
+        """`strata tune run --config` starts the engine itself, with no server: the config is judged there too, before the engine is started."""
+        folder = Path(tempfile.mkdtemp(dir=self.tmp))
+        engine, started = folder / "strata-nemochonk", folder / "started"
+        engine.write_text(f"#!/bin/sh\necho \"$@\" >> '{started}'\nexit 1\n", encoding="utf-8")
+        engine.chmod(0o755)
+        for name, refused in ((nemochonk_family.CHIPS_MODEL_FILES["CHiPS-Ultra"], True), (nemochonk_family.MODEL_FILES["Ultra"], False)):
+            install = self.left_over(left={"arch": "nemochonk", "exe": str(engine), "family": NEMOCHONK, "args": ["--model", str(folder / name)]})
+            started.unlink(missing_ok=True)
+            done = self.program("strata.py", "tune", "run", "--engine", engine, "--backend", "cuda", "--model", "left", "--config", install / "strata-left.json", "--trials", "1",
+                                "--repeats", "1", "--time", "20", "--state-dir", folder / "state", install=install)
+            ran = [line for line in (started.read_text(encoding="utf-8").splitlines() if started.exists() else []) if name in line]
+            self.assertEqual((done.returncode == 2, bool(ran)), (refused, not refused), (name, done.stdout[-1500:], done.stderr[-1500:]))
+            self.assertIs("(its model file is not one of this release's)" in done.stdout, refused, done.stdout[-1500:])
 
     def test_setups_own_help_names_no_third_party_size(self):
         """A5 (j): setup.py run as a program builds its --model choices from the family modules' lists, which the train filters at their import:

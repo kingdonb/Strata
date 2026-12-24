@@ -60,7 +60,7 @@ MAIN_GUARD = 'if __name__ == "__main__":'
 COPIED = ("terminal/strata.py", "terminal/setup.py", "terminal/tools/strata_mcp.py", GUIDE, "docs/MANAGEMENT_PROTOCOL.md",
           "tools/packaging/install.sh", "tools/packaging/install.ps1",
           "terminal/strata_cli/__init__.py", "terminal/strata_cli/update_cmd.py", CLI,
-          "terminal/strata_control/update_keys.json", "terminal/strata_control/updater.py", "terminal/strata_control/feed_models.py",
+          "terminal/strata_control/__init__.py", "terminal/strata_control/update_keys.json", "terminal/strata_control/updater.py", "terminal/strata_control/feed_models.py",
           "terminal/strata_control/drafting_fetch.py", "terminal/strata_control/driver_floor.py", "terminal/strata_control/engine_component.py",
           "terminal/serve/web/index.html")
 #: what a desktop leaves in a folder: never part of a checkout made for a build
@@ -300,6 +300,10 @@ class TrainFile(Scratch):
             "keepandremove": ({**package, "keep": package["keep"] + ["terminal/data/draft_vocab.bin"]}, "one ruling per file"),
             "keepinremoved": ({**package, "keep": package["keep"] + ["terminal/data/experimental-speed-projection/README.md"]}, "one ruling per file"),
             "keepandsources": ({**package, "keep": package["keep"] + ["terminal/data/hy4-sources.json"]}, "one ruling per file"),
+            "sourcesempty": ({**package, "sources": {"terminal/data/hy4-sources.json": {}}}, 'needs "set" (values to write), "keep_hosts"'),
+            "sourcesother": ({**package, "sources": {"terminal/data/hy4-sources.json": {"set": {"sources": []}, "drop": ["x"]}}}, 'needs "set" (values to write), "keep_hosts"'),
+            "sourcesnoset": ({**package, "sources": {"terminal/data/hy4-sources.json": {"set": {}, "keep_hosts": ["huggingface.co"]}}}, 'needs "set" (values to write), "keep_hosts"'),
+            "sourcesnohost": ({**package, "sources": {"terminal/data/hy4-sources.json": {"set": {"sources": []}, "keep_hosts": []}}}, 'needs "set" (values to write), "keep_hosts"'),
             "replacelist": ({**package, "replace": [GUIDE]}, '"package.replace" must be an object'),
             "replaceout": ({**package, "replace": {"../x.md": guide_rows}}, "is not a path inside the repository"),
             "replacerow": ({**package, "replace": {GUIDE: [["only the old text"]]}}, "needs a list of"),
@@ -314,6 +318,9 @@ class TrainFile(Scratch):
             self.assertIn(words, str(stop.exception))
         (folder / "noreplace.json").write_text(json.dumps({**good, "train": "noreplace", "package": {k: v for k, v in package.items() if k != "replace"}}), encoding="utf-8")
         self.assertNotIn("replace", fr.load_train("noreplace", folder)["package"])   # a train may have no text to rewrite; it must still rule on the data
+        both = {"set": {"released": True}, "keep_hosts": ["huggingface.co"]}           # one rule may write values and choose hosts
+        (folder / "both.json").write_text(json.dumps({**good, "train": "both", "package": {**package, "sources": {**package["sources"], "terminal/data/qwen4-sources.json": both}}}), encoding="utf-8")
+        self.assertEqual(fr.load_train("both", folder)["package"]["sources"]["terminal/data/qwen4-sources.json"], both)
 
     def test_every_file_of_terminal_data_has_one_ruling(self):
         package = self.train["package"]
@@ -710,8 +717,71 @@ class BakeTrain(Scratch):
         self.assertIs(nemo["released"], True)
         self.assertEqual([s["base"] for s in nemo["sources"]], ["https://huggingface.co/strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata/resolve/main"])
         self.assertNotIn("modelscope", json.dumps(nemo["sources"]))
-        for rel in package["sources"]:
-            self.assertEqual(json.loads(self.text(rel))["note"], json.loads(self.before[rel].decode("utf-8"))["note"])
+        for rel, rule in package["sources"].items():                                 # upstream's note, or the train's own where upstream's names a third party
+            self.assertEqual(json.loads(self.text(rel))["note"], rule.get("set", {}).get("note", json.loads(self.before[rel].decode("utf-8"))["note"]), rel)
+
+    def test_the_package_data_does_not_carry_a_third_partys_packs(self):
+        """Upstream 0.2.41's data files switch a third party's packs on and hold their addresses. The bake switches them off and blanks the
+        addresses, and no file of the package's data folder names the party or its packs any more."""
+        was = json.loads(self.before["terminal/data/nemochonk-sources.json"].decode("utf-8"))
+        nemo = json.loads(self.text("terminal/data/nemochonk-sources.json"))
+        self.assertIs(was["chips_released"], True)                                   # (upstream's file does carry them: the check below can fail)
+        self.assertIs(nemo["chips_released"], False)
+        self.assertEqual(nemo["chips_sources"], [])
+        self.assertEqual({k: v for k, v in nemo.items() if k not in ("note", "sources", "chips_released", "chips_sources")},
+                         {k: v for k, v in was.items() if k not in ("note", "sources", "chips_released", "chips_sources")})   # and nothing else moved
+        was = json.loads(self.before["terminal/data/glimmer-sources.json"].decode("utf-8"))
+        glimmer = json.loads(self.text("terminal/data/glimmer-sources.json"))
+        blank = [k for k in was if k.startswith("kujirachan_")]
+        self.assertEqual(len(blank), 4)
+        self.assertEqual([glimmer[k] for k in blank], [""] * 4)
+        self.assertEqual({k: v for k, v in glimmer.items() if k != "note" and k not in blank}, {k: v for k, v in was.items() if k != "note" and k not in blank})
+        # Who still names the party, or uses the packs' own word: one place, the four key names above. They are upstream's (glimmer_family reads
+        # them), they are empty, and a bake that dropped them would not notice when upstream renames one.
+        named = re.compile(rb'[^\s"]*(?:kujirachan|abliterated)[^\s"]*')
+        holds = lambda files: {rel: sorted({w.decode() for w in named.findall(data.lower())}) for rel, data in files.items()  # noqa: E731
+                               if rel.startswith(fr.DATA_DIR + "/") and named.search(data.lower())}
+        self.assertEqual(sorted(holds(self.before)), ["terminal/data/glimmer-sources.json", "terminal/data/nemochonk-sources.json"])
+        self.assertEqual(holds(self.after), {"terminal/data/glimmer-sources.json": sorted(blank)})
+
+    def test_the_baked_terminal_still_knows_a_third_partys_packs_and_offers_none(self):
+        """A Wolf Terminal tells a third party's file from the maker's by upstream's own tables. The switched data files must not take that away:
+        glimmer_family falls back to its built-in repository names when the keys are empty, and nemochonk_family's file names are no data at all.
+        Asked in the baked copy, by a child process: its modules, its hook lines, its data files."""
+        script = """
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from strata_control import glimmer_family as g, nemochonk_family as n, train_policy as tp
+print(json.dumps({
+    "policy": tp.name(), "from": [g.__file__, n.__file__, tp.__file__], "keys": sorted(k for k, v in g.sources_doc().items() if v == ""),
+    "chips": [n.chips_released(), n.chips_sources({}, {})],
+    "nemo_files": {b: n.build_of_file("/m/" + f) for b, f in n.CHIPS_MODEL_FILES.items()},
+    "nemo_repo": {b: tp.size_repository("nemochonk", b) for b in n.CHIPS_MODEL_FILES},
+    "nemo_allowed": {b: tp.size_allowed("nemochonk", b) for b in n.MODEL_FILES},
+    "nemo_listed": n.BUILDS,
+    "glimmer_files": all(g.build_of_file("/m/" + f) == b for t in (g.KUJIRACHAN_GSQ_FILENAMES, g.KUJIRACHAN_UNSLOTH_FILENAMES) for b, f in t.items()),
+    "glimmer_repo": {b: tp.size_repository("glimmer", b) for b in ("GSQ-RCO-CHiPS-IQ3_S", "CHiPS-NVFP4")},
+    "glimmer_third": sorted({tp.size_allowed("glimmer", b) for b in (*g.KUJIRACHAN_GSQ_FILENAMES, *g.KUJIRACHAN_UNSLOTH_FILENAMES)}),
+    "glimmer_own": sorted({tp.size_allowed("glimmer", b) for b in (*g.GSQ_FILENAMES, *g.UNSLOTH_FILENAMES, *g.META_FILENAMES)}),
+}))
+"""
+        env = {k: v for k, v in os.environ.items() if not k.startswith("STRATA_")}
+        done = subprocess.run([sys.executable, "-I", "-B", "-c", script, str(self.tree / "terminal")], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        said = json.loads(done.stdout)
+        self.assertEqual(said["policy"], "wolf")
+        for path in said["from"]:
+            self.assertTrue(Path(path).resolve().is_relative_to(self.tree.resolve()), path)   # the copy's own modules, not this checkout's
+        self.assertEqual(said["keys"], ["kujirachan_gsq_repo", "kujirachan_gsq_revision", "kujirachan_unsloth_repo", "kujirachan_unsloth_revision"])
+        self.assertEqual(said["chips"], [False, []])
+        self.assertEqual(said["nemo_files"], {"CHiPS-Ultra": "CHiPS-Ultra", "CHiPS-Compact": "CHiPS-Compact"})
+        self.assertEqual(set(said["nemo_repo"].values()), {"Kujirachan/NemoChonk-Nano-95B-A7B-Preview-CHiPS-Abliterated-Strata"})
+        self.assertEqual(said["nemo_allowed"], {"Ultra": True, "Compact": True, "CHiPS-Ultra": False, "CHiPS-Compact": False})
+        self.assertEqual(said["nemo_listed"], ["Ultra", "Compact"])
+        self.assertIs(said["glimmer_files"], True)
+        self.assertEqual(said["glimmer_repo"], {"GSQ-RCO-CHiPS-IQ3_S": "Kujirachan/Muse-Glimmer-1.5-30B-GSQ-RCO-CHiPS-Abliterated-GGUF",
+                                                "CHiPS-NVFP4": "Kujirachan/Muse-Glimmer-1.5-30B-CHiPS-Abliterated-GGUF"})
+        self.assertEqual((said["glimmer_third"], said["glimmer_own"]), ([False], [True]))
 
     def test_the_switched_sources_are_read_as_switched_by_upstreams_readers(self):
         from strata_control import hy4_family, ling32_family, nemochonk_family, qwen4_family
@@ -920,8 +990,43 @@ class BakeStops(Scratch):
         shutil.rmtree(tree / "terminal" / "data" / "experimental-speed-projection")
         self.stops(tree, "experimental-speed-projection")
         tree = self.tree()
-        (tree / "terminal" / "data" / "nemochonk-sources.json").write_text(json.dumps({"note": "x", "released": True, "sources": [{"base": "https://www.modelscope.cn/x"}]}))
+        nemo = tree / "terminal" / "data" / "nemochonk-sources.json"
+        nemo.write_text(json.dumps({**json.loads(nemo.read_text(encoding="utf-8")), "sources": [{"base": "https://www.modelscope.cn/x"}]}), encoding="utf-8")
         self.stops(tree, "nowhere to download from")
+
+    def test_a_switch_of_the_third_partys_packs_that_upstream_renamed_stops_the_bake(self):
+        for name, key in (("nemochonk-sources.json", "chips_released"), ("nemochonk-sources.json", "chips_sources"), ("glimmer-sources.json", "kujirachan_gsq_repo"),
+                          ("glimmer-sources.json", "kujirachan_unsloth_revision")):
+            with self.subTest(key=key):
+                tree = self.tree()
+                path = tree / "terminal" / "data" / name
+                doc = json.loads(path.read_text(encoding="utf-8"))
+                doc["renamed_" + key] = doc.pop(key)
+                path.write_text(json.dumps(doc), encoding="utf-8")
+                self.stops(tree, f"terminal/data/{name} has no '{key}' to set: upstream changed the file's switches")
+
+    def test_a_sources_rule_writes_values_and_chooses_hosts(self):
+        hub, mirror = {"base": "https://huggingface.co/x"}, {"base": "https://www.modelscope.cn/x"}
+        raw = json.dumps({"note": "n", "extra_released": True, "extra_sources": [hub], "sources": [hub, mirror]}).encode()
+
+        def switched(rule: dict, data: bytes = raw) -> dict:
+            return json.loads(fr._switch_sources(data, rule, "x-sources.json"))
+        off = {"extra_released": False, "extra_sources": []}
+        self.assertEqual(switched({"set": off, "keep_hosts": ["huggingface.co"]}), {"note": "n", **off, "sources": [hub]})
+        self.assertEqual(switched({"keep_hosts": ["huggingface.co"]}), {"note": "n", "extra_released": True, "extra_sources": [hub], "sources": [hub]})
+        self.assertEqual(switched({"set": off}), {"note": "n", **off, "sources": [hub, mirror]})
+        bare = json.dumps({"note": "n", "repo": "a/b"}).encode()                     # a file with no list of sources (glimmer-sources.json): values can be written ...
+        self.assertEqual(switched({"set": {"repo": ""}}, bare), {"note": "n", "repo": ""})
+        for rule in ({"keep_hosts": ["huggingface.co"]}, {"set": {"repo": ""}, "keep_hosts": ["huggingface.co"]}, {"set": {"sources": []}}):
+            with self.subTest(rule=rule), self.assertRaises(SystemExit) as stop:     # ... and a rule about its sources is a rule on a file that changed
+                switched(rule, bare)
+            self.assertIn("has no list of sources any more", str(stop.exception))
+        with self.assertRaises(SystemExit) as stop:
+            switched({"set": {"repo": ""}, "keep_hosts": ["huggingface.co"]})
+        self.assertIn("has no 'repo' to set", str(stop.exception))
+        with self.assertRaises(SystemExit) as stop:
+            switched({"set": {"repo": ""}}, b"[]")
+        self.assertIn("is not a JSON object", str(stop.exception))
 
     def test_a_row_that_breaks_a_program_stops_the_bake(self):
         # package.replace may name a Python file (the help of `strata install`). A row whose new text ends the string early leaves a file that
@@ -1690,7 +1795,8 @@ class Audit(Release):
         self.assertEqual(len(found), 2, found)
 
     def test_package_data_and_docs_that_are_not_the_trains_are_refused_in_the_archive(self):
-        found = self.problems(self.build("data", unbaked=("data/draft_vocab.bin", "data/qwen4-sources.json", "data/experimental-speed-projection/README.md", "docs/TERMINAL_LAUNCH.md"),
+        found = self.problems(self.build("data", unbaked=("data/draft_vocab.bin", "data/qwen4-sources.json", "data/nemochonk-sources.json", "data/glimmer-sources.json",
+                                                                "data/experimental-speed-projection/README.md", "docs/TERMINAL_LAUNCH.md"),
                                          without=("data/hy4-sources.json",), extra={"data/qwen5-sources.json": b'{"released": true}', "data/quant_quality/v2/agent.txt": b"x\n"}))
         name = "strata-control-0.9.9-linux-x86_64.tar.gz"
         self.said(found, name + " still carries data/draft_vocab.bin, which the wolf train leaves out")
@@ -1699,8 +1805,10 @@ class Audit(Release):
         self.said(found, name + " carries data/quant_quality/v2/agent.txt, which the wolf train has no ruling on")
         self.said(found, name + " does not carry data/qwen4-sources.json with its download sources switched")            # upstream's file: released, with sources
         self.said(found, name + " does not carry data/hy4-sources.json with its download sources switched")              # no file: its readers expect it
+        self.said(found, name + " does not carry data/nemochonk-sources.json with its download sources switched")        # upstream's file: a third party's packs switched on
+        self.said(found, name + " does not carry data/glimmer-sources.json with its download sources switched")          # upstream's file: a third party's addresses
         self.said(found, name + " carries docs/TERMINAL_LAUNCH.md, which tells the reader to run `--family qwen`")
-        self.assertEqual(len(found), 14, found)
+        self.assertEqual(len(found), 18, found)
 
     def test_an_installer_on_a_latest_release_is_refused(self):
         for installer in ("install.sh", "install.ps1"):
