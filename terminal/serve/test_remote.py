@@ -758,6 +758,7 @@ class UnfinishedCall(ScriptedBase):
             return [(i["type"], i["status"]) for i in post(self.base, RESPONSES, ASK[RESPONSES])[1]["output"]]
         self.assertEqual(answer("completed", '{"q": 1}'), [("function_call", "completed")])
         self.assertEqual(answer("incomplete", '{"q": "ha'), [("function_call", "incomplete")])
+        self.assertEqual(answer("incomplete", "{}"), [("function_call", "incomplete")])
         self.assertEqual(answer("completed", '{"q": "ha'), [("function_call", "incomplete")])
 
 
