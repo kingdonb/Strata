@@ -133,7 +133,6 @@ class NoPolicy(PolicyCase):
         self.assertTrue(tp.inkling_drafter_allowed())
         for fam, size in ((NEMOCHONK, "CHiPS-Ultra"), (GLIMMER, "CHiPS-NVFP4"), ("qwen", "q2_0"), (NEMOCHONK, None)):
             self.assertTrue(tp.size_allowed(fam, size), (fam, size))
-        self.assertEqual(tp.pruned_sizes(), {})
         self.assertEqual(tp.net_log(), [])
 
     def test_every_hook_leaves_its_module_alone(self):
@@ -418,23 +417,39 @@ class Names(PolicyCase):
         for build in glimmer_family.KUJIRACHAN_GSQ_BUILDS + glimmer_family.KUJIRACHAN_UNSLOTH_BUILDS:
             self.assertFalse(self.tp.size_allowed(GLIMMER, build), build)        # (listed for NemoChonk only: each family has its own list)
 
-    def test_the_tables_of_a_family_that_stays_lose_those_sizes(self):
-        """What the catalog hooks do to setup.py's tables (the same shapes, built here from upstream's family modules): the family stays, the third
-        party's sizes go from the offered sizes and from the ones kept for an install that has them, and pruned_sizes() names them."""
+    def test_the_words_of_a_family_that_stays_are_the_trains_and_fail_closed(self):
+        """A4: the exact-text pins for the family's by-line and about, and a HookError when upstream's text is no longer the pinned one (so a release
+        cannot ship the old name by accident)."""
+        tp = self.tp
+        self.assertEqual(tp._reword_text("glimmer_family.BY", glimmer_family.BY), "Meta Superintelligence Labs (GSQ-RCO, Unsloth, Meta official)")
+        about = ("Meta Muse-Glimmer 1.5 30B dense multimodal reasoning model (DFlash-2 speculative drafter, ViT-G/14 vision, 1M-token context, C1-C64 continuous batching): "
+                 "GSQ-RCO (IQ2_XS..IQ3_S), Unsloth, Meta, and Kujirachan CHiPS-Abliterated GGUF packs from 8 GB hybrid up to 119 GB UMA")
+        self.assertEqual(tp._reword_text("GLIMMER_FAMILIES[glimmer].about", about),
+                         "Meta Muse-Glimmer 1.5 30B dense multimodal reasoning model (DFlash-2 speculative drafter, ViT-G/14 vision, 1M-token context, C1-C64 continuous batching): "
+                         "GSQ-RCO (IQ2_XS..IQ3_S), Unsloth, and Meta official GGUF packs")
+        self.assertEqual(tp._reword_text("GLIMMER_FAMILIES[glimmer].about", "GSQ-RCO (IQ2_XS..IQ3_S), Unsloth, and Meta official GGUF packs"),
+                         "GSQ-RCO (IQ2_XS..IQ3_S), Unsloth, and Meta official GGUF packs")   # a text that names no third party: upstream's to reword
+        with self.assertRaises(tp.HookError) as stop:
+            tp._reword_text("glimmer_family.BY", "Meta Superintelligence Labs (GSQ-RCO, Unsloth, Meta official, and the Kujirachan packs)")
+        self.assertIn("is not the text this hook rewords", str(stop.exception))
+        with self.assertRaises(tp.HookError) as stop:
+            tp._reword_text("GLIMMER_FAMILIES[glimmer].about", "Kujirachan CHiPS-Abliterated GGUF packs from 9 GB hybrid up to 120 GB UMA")
+        self.assertIn("is not the text this hook rewords", str(stop.exception))
+        self.assertEqual(tp._reword_text("glimmer_family.BY", "Meta Superintelligence Labs (GSQ-RCO, Unsloth, Meta official)"),
+                         "Meta Superintelligence Labs (GSQ-RCO, Unsloth, Meta official)")       # already the train's words: nothing to do
+
+    def test_the_tables_of_a_family_that_stays_lose_the_other_families(self):
+        """_prune_tables() takes the families the train does not allow out of the family tables.  The sizes of a family that stay are not pruned
+        here: the family modules' public size lists are filtered at their import (the glimmer_family and nemochonk_family hooks), so every table is
+        built from the offered sizes in the first place; what the filter holds back is pinned at the modules in test_the_trains_sizes_are_the_ones
+        _the_policy_offers and by the children (resolve, the scan, the menu)."""
         tp = self.tp
         ns = {"__name__": "a_setup",
               "NEMOCHONK_FAMILIES": {NEMOCHONK: {"models": {b: {} for b in nemochonk_family.BUILDS}, "legacy_models": {b: {} for b in nemochonk_family.COMMUNITY_SIZES}}},
               "GLIMMER_FAMILIES": {GLIMMER: {"models": {b: {} for b in glimmer_family.BUILDS}, "legacy_models": {b: {} for b in glimmer_family.EXTENDED_BUILDS}}},
               "FAMILIES": {"qwen": {"title": "another family"}, INKLING: {"title": "a table without sizes"}}}
         self.assertEqual(tp._prune_tables(ns), {"FAMILIES": ["qwen"]})
-        self.assertEqual(list(ns["NEMOCHONK_FAMILIES"][NEMOCHONK]["models"]), ["Ultra", "Compact"])
-        self.assertEqual(list(ns["NEMOCHONK_FAMILIES"][NEMOCHONK]["legacy_models"]), list(nemochonk_family.COMMUNITY_SIZES))
-        self.assertEqual(tuple(ns["GLIMMER_FAMILIES"][GLIMMER]["models"]), glimmer_family.GSQ_BUILDS + glimmer_family.UNSLOTH_PRIMARY_BUILDS + glimmer_family.META_BUILDS)
-        self.assertEqual(tuple(ns["GLIMMER_FAMILIES"][GLIMMER]["legacy_models"]), glimmer_family.UNSLOTH_EXTENDED_BUILDS)
-        self.assertEqual(tp.pruned_sizes(), {"a_setup": {NEMOCHONK: list(nemochonk_family.CHIPS_BUILDS),
-                                                         GLIMMER: list(glimmer_family.KUJIRACHAN_GSQ_BUILDS + glimmer_family.KUJIRACHAN_UNSLOTH_BUILDS)}})
         self.assertEqual(tp._prune_tables(ns), {})                               # a second time: nothing is left to take out
-        self.assertEqual(sorted(s for _f, names in tp.pruned_sizes()["a_setup"].items() for s in names), sorted(s for _f, s in self.THIRD_PARTY))
 
     def test_a_family_id(self):
         for fam in LEFT_OUT + ("a-family-of-next-year", "QWEN"):
@@ -993,7 +1008,7 @@ class HookLines(PolicyCase):
         self.assertEqual({s["hook"] for s in sites if s.get("path")}, {s["hook"] for s in sites if "/tools/" in s["file"]})
         for site in sites:                              # the shape tools/fork/fork_release.py reads
             self.assertLessEqual(set(site), {"file", "where", "hook", "path"}, site)
-        self.assertEqual(len(sites), 15)
+        self.assertEqual(len(sites), 17)
 
     def test_every_hook_says_what_it_needs_and_the_tree_has_it(self):
         """HOOK_NEEDS is what each hook changes in its module. The bake helpers look for those names in the file's TEXT, so a function upstream
@@ -1637,7 +1652,7 @@ def bake(dst: Path, tp) -> Path:
 
 MARK = "@@train-policy-test@@"
 #: the hooks applied in the child that loads the catalog (BAKED): the modules that child loads, by itself or through the catalog
-APPLIED_IN_BAKED = ["custom", "hy4_gguf", "mcp", "model_scan", "netpolicy", "retired", "setup"]
+APPLIED_IN_BAKED = ["custom", "glimmer_family", "hy4_gguf", "mcp", "model_scan", "nemochonk_family", "netpolicy", "retired", "setup"]
 #: the start of every child script: argv[1] is the folder that holds strata_control (the baked copy, or the tree), argv[2] a temp folder of its own
 CHILD_HEAD = r'''
 import argparse, contextlib, email, importlib.util, io, json, sys, tempfile, types, urllib.request, urllib.response
@@ -1655,7 +1670,7 @@ def quietly():
 #: and on a copy with the hook lines and no policy file, the two answers have to be the same.
 FINGERPRINT = CHILD_HEAD + r'''
 import hashlib
-from strata_control import hy4_gguf, model_scan, models, netpolicy, retired, train_policy
+from strata_control import glimmer_family, hy4_gguf, model_scan, models, nemochonk_family, netpolicy, retired, train_policy
 LINE_NAMES = ("_strata_train_policy", "_strata_sys", "_strata_pathlib")      # the names a hook line itself leaves in its module
 from strata_cli import drafting_cmd, handover, route_move_cmd, tier_update_cmd
 from strata_cli.launch import catalog as C, custom
@@ -1667,7 +1682,7 @@ with quietly():
     sys.path.append(str(root / "tools"))                 # the two tools are programs of tools/: loaded here as modules, by the names they import each other by
     import quantscope, strata_inspect
 mcp = sys.modules[type(strata).__module__]
-HOOKED = (retired, models, model_scan, netpolicy, hy4_gguf, handover, drafting_cmd, tier_update_cmd, route_move_cmd, custom, setup, server, mcp, quantscope, strata_inspect)
+HOOKED = (retired, models, model_scan, netpolicy, hy4_gguf, glimmer_family, nemochonk_family, handover, drafting_cmd, tier_update_cmd, route_move_cmd, custom, setup, server, mcp, quantscope, strata_inspect)
 def function(v):
     v = getattr(v, "__func__", v)
     return ["function", v.__qualname__, v.__code__.co_firstlineno, hashlib.sha256(v.__code__.co_code).hexdigest()[:16], bool(getattr(v, "__train_policy__", None))]
@@ -1725,7 +1740,10 @@ with quietly():
         rec, launch = strata.recommend(hw), cat.recommendation(hw)
         out["recommend"][label] = {"family": rec.get("family"), "model": rec.get("model"), "why": rec.get("why"), "launch": [launch.get("family"), launch.get("model")],
                                    "listed": sorted({str(f.get("family")) for f in strata.model_table(hw)}), "rows": sorted({str(r.family) for r in cat.rows(hw)})}
-    for model, family in (("sq-15", None), ("ud-q4_k_xl", None), ("ultra", None), ("compact", "nemochonk"), ("q2_0", None), ("q2_0", "qwen"), ("ultra", "qwen4-35b-a3b")):
+    for model, family in (("sq-15", None), ("ud-q4_k_xl", None), ("ultra", None), ("compact", "nemochonk"), ("q2_0", None), ("q2_0", "qwen"), ("ultra", "qwen4-35b-a3b"),
+                          # upstream 0.2.41's third-party packs, by every spelling a person types: the catalog knows none of them (A2)
+                          ("CHiPS-Ultra", "nemochonk"), ("CHiPS-NVFP4", "glimmer"), ("kujirachan-ultra", "nemochonk"), ("kujirachan-compact", "nemochonk"),
+                          ("chips-ultra", "nemochonk"), ("nemochonk-chips-ultra", "nemochonk"), ("gsq-rco-chips-iq3_s", "glimmer"), ("CHiPS-UD-Q4_K_XL", "glimmer")):
         try:
             out["resolve"][f"{model} {family}"] = [str(x) for x in cat.resolve(model, family)][:2]
         except Exception as exc:
@@ -1740,8 +1758,16 @@ with quietly():
         except mcp.ToolError as exc:
             out["install_plan"][f"{family} {model}"] = str(exc)
     out["visible"] = sorted(k for k in vars(mcp.Strata) if k.endswith("_visible") and getattr(strata, k)())
+    # the judgement of a named third-party size reads upstream's modules (resolve_build's aliases, CHIPS_BUILDS, build_repo), which the filter leaves alone
+    out["size_allowed"] = {"nemochonk kujirachan-ultra": tp.size_allowed("nemochonk", "kujirachan-ultra"),
+                           "glimmer CHiPS-NVFP4": tp.size_allowed("glimmer", "CHiPS-NVFP4"),
+                           "nemochonk Ultra": tp.size_allowed("nemochonk", "Ultra"),
+                           "glimmer UD-Q4_K_XL": tp.size_allowed("glimmer", "UD-Q4_K_XL")}
     out["scan"] = sorted({str(s.get("family")) for s in model_scan.build_sets()})
-    pruned_at_load, sizes_at_load = tp.pruned(), tp.pruned_sizes()
+    # the scan's sets and their download places (A3): no set of a size the train does not offer, and no pin from a repository the policy does not list
+    out["scan_sizes"] = sorted({(str(s.get("family")), str(s.get("model"))) for s in model_scan.build_sets()})
+    out["scan_sources"] = sorted({str(p.get("source")) for s in model_scan.build_sets() for sl in s.get("slots", []) for p in sl.get("pins", [])})
+    pruned_at_load = tp.pruned()
     # the catalog's own two layers, with setup.py's pruning out of the way.  1: tables() on a catalog whose setup.py still holds every family
     class Unpruned:
         def setup_module(self):
@@ -1798,7 +1824,7 @@ for label, fetch in (("netpolicy.urlopen", lambda u: netpolicy.urlopen(u, timeou
     except tp._refusal_type() as exc:
         out["fetch"][label] = "refused: " + str(exc)
 
-out["applied"], out["pruned"], out["pruned_sizes"] = tp.applied(), pruned_at_load, sizes_at_load
+out["applied"], out["pruned"] = tp.applied(), pruned_at_load
 result(out)
 '''
 
@@ -1923,6 +1949,20 @@ try:
     out["main"]["an installer with other parameters"] = None
 except tp.HookError as exc:
     out["main"]["an installer with other parameters"] = str(exc)
+# the size menu of a Muse-Glimmer install that names no model (A1): upstream 0.2.41's menu held the third party's packs.  upstream's ask() is stood
+# in for by a note of the question, so the install stops at the menu with nothing set up; the same call with a name that is no build runs into
+# upstream's "choose:" hint, which the filtered list holds only the train's sizes of.
+upstream_ask = ns["ask"]
+asked = []
+def noted_ask(question, choices, default, yes, shown=None):
+    asked.append((question, list(choices), default, yes))
+    raise SystemExit("asked")
+ns["ask"] = noted_ask
+GLIMMER_ARGS = lambda model, yes: a(family="glimmer", model=model, yes=yes, gguf_dir=None, backend=None)   # noqa: E731
+out["menu"] = run(lambda: ns["install_glimmer"](GLIMMER_ARGS(None, False), "glimmer", {"vram_gb": 16.0, "arch": "89"}, False, False, "", None, None, "32", False))
+out["choose_hint"] = run(lambda: ns["install_glimmer"](GLIMMER_ARGS("SQ-15", True), "glimmer", {"vram_gb": 16.0, "arch": "89"}, False, False, "", None, None, "32", False))
+ns["ask"] = upstream_ask
+out["asked"] = list(asked)
 out["options"] = sorted(n for n in tp._code_names(upstream_main) if n.startswith("--"))
 result(out)
 '''
@@ -2004,7 +2044,7 @@ class BakedCopy(unittest.TestCase):
     # ---- the children
     @classmethod
     def child(cls, *args, stdin: str | None = None, **more_env) -> subprocess.CompletedProcess:
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("STRATA_INKLING_", "STRATA_NEMOCHONK_"))}        # (a developer's own mirror would change what is fetched from where)
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("STRATA_INKLING_", "STRATA_NEMOCHONK_", "STRATA_GLIMMER_"))}        # (a developer's own mirror would change what is fetched from where)
         env.update(PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8", **more_env)
         return subprocess.run([sys.executable, *args], cwd=cls.copy, env=env, input=stdin, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
 
@@ -2128,9 +2168,9 @@ class BakedCopy(unittest.TestCase):
                       "one family's own commands and names", "the tools that fetch by themselves:", "the catalog loads", "the catalog offers exactly", "what an assistant is told",
                       "installs:", "a model of another family that is still on the disk:", "setup.py as a program:",
                       "the recommendation for a 16 GB NVIDIA card", "the recommendation for a 24 GB NVIDIA card", "the recommendation for a 32 GB NVIDIA card",
-                      "the recommendation for an Apple Silicon Mac", "the recommendation for a PC with no graphics card"):
+                      "the recommendation for an Apple Silicon Mac", "the recommendation for a PC with no graphics card", "the family modules'"):
             self.assertEqual(len([l for l in lines if l.startswith("ok    " + about)]), 1, about)
-        self.assertEqual(len(lines), 1 + len(self.tp.HOOK_SITES) + 22 + 1, self.gate.stdout)       # the train, a line for each hooked file, the checks above, the result
+        self.assertEqual(len(lines), 1 + len(self.tp.HOOK_SITES) + 23 + 1, self.gate.stdout)       # the train, a line for each hooked file, the checks above (the family modules' lists are one), the result
         # the gate's own words name no model the train leaves out (the path of a hooked file, strata_control/hy4_gguf.py, is not a name given to a reader)
         self.assertEqual(self.words.names_left_out("\n".join(l for l in lines if not l.startswith("ok    the hook line is in "))), [])
 
@@ -2209,10 +2249,6 @@ class BakedCopy(unittest.TestCase):
         # 0.2.41's Kujirachan CHiPS-Abliterated builds, from repositories the policy does not list); the same for NemoChonk above
         self.assertEqual(baked["sizes"][GLIMMER], list(glimmer_family.GSQ_BUILDS + glimmer_family.UNSLOTH_PRIMARY_BUILDS + glimmer_family.META_BUILDS))
         self.assertEqual([s for names in baked["sizes"].values() for s in names if "chips" in s.lower() or "kujirachan" in s.lower()], [])
-        self.assertIn("strata_setup_for_mcp", baked["pruned_sizes"])
-        for module, taken in baked["pruned_sizes"].items():                     # every copy of setup.py that was loaded for its tables lost the same sizes
-            self.assertEqual(taken, {NEMOCHONK: list(nemochonk_family.CHIPS_BUILDS),
-                                     GLIMMER: list(glimmer_family.KUJIRACHAN_GSQ_BUILDS + glimmer_family.KUJIRACHAN_UNSLOTH_BUILDS)}, module)
         self.assertEqual(baked["visible"], ["cascade3_visible", "glimmer_visible", "inkling_visible", "nemochonk_visible"])
         self.assertLessEqual(set(baked["scan"]), {INKLING, NEMOCHONK, CASCADE, GLIMMER})
         for label, rec in baked["recommend"].items():
@@ -2259,6 +2295,30 @@ class BakedCopy(unittest.TestCase):
         self.assertEqual(resolve["compact nemochonk"], [NEMOCHONK, "Compact"])
         for refused in ("q2_0 None", "q2_0 qwen", "ultra qwen4-35b-a3b"):
             self.assertIn("error", resolve[refused], refused)
+        # a size of one of the train's own families whose repository the policy does not list (upstream 0.2.41's packs of a third party), by every
+        # spelling a person types: the family modules' filtered lists leave the catalog no answer (A2).  The words are the Terminal's ordinary
+        # "There is no model called ..." line: the name resolves to no build the train offers, and nothing is planned or fetched.
+        for name, key in (("CHiPS-Ultra", "nemochonk"), ("CHiPS-NVFP4", "glimmer"), ("kujirachan-ultra", "nemochonk"), ("kujirachan-compact", "nemochonk"),
+                          ("chips-ultra", "nemochonk"), ("nemochonk-chips-ultra", "nemochonk"), ("gsq-rco-chips-iq3_s", "glimmer"),
+                          ("CHiPS-UD-Q4_K_XL", "glimmer")):
+            said = resolve[f"{name} {key}"]
+            self.assertIn("error", said, (name, key, said))
+            self.assertIn(f"There is no model called '{name}'.", said["error"], (name, key, said))
+            # the words the train itself says: the model list it names back holds no third-party build and no place to get one
+            self.assertNotIn("kujirachan", said["error"].split("Models:", 1)[1].lower(), (name, key, said))
+            self.assertNotIn("hugging face", said["error"].lower(), (name, key, said))
+
+    def test_3_the_scan_offers_no_set_of_a_size_the_train_does_not_offer(self):
+        """A3: the scan's sets and their download places hold no third-party pack, and no pin from a repository the policy does not list.  The
+        judgement of a named third-party size reads upstream's originals (resolve_build's aliases, CHIPS_BUILDS, build_repo), which the filter
+        leaves alone: size_allowed stays False for them after the two family hooks have applied."""
+        self.assertEqual(self.baked["size_allowed"], {"nemochonk kujirachan-ultra": False, "glimmer CHiPS-NVFP4": False,
+                                                       "nemochonk Ultra": True, "glimmer UD-Q4_K_XL": True})
+        for family, model in self.baked["scan_sizes"]:
+            self.assertTrue(self.tp.size_allowed(family, model), (family, model))
+        for source in self.baked["scan_sources"]:
+            self.assertNotIn("kujirachan", source.lower(), source)
+        self.assertEqual([s for s in self.baked["scan_sources"] if "chips" in s.lower()], [])
 
     def test_3_the_recommendation_is_one_of_the_two_or_nothing_fits(self):
         recommend = self.baked["recommend"]
@@ -2299,6 +2359,26 @@ class BakedCopy(unittest.TestCase):
         # the options the hook reads are setup's own: read from main(), so `--update` is not taken for a short `--update-tier`
         for flag in ("--family", "--model", "--images", "--inspect", "--update", "--update-tier", "--refresh-draft-layer", "--move-to-main", "--yes", "--check"):
             self.assertIn(flag, self.program["options"])
+
+    def test_4_a_muse_glimmer_install_that_names_no_model_offers_the_trains_sizes(self):
+        """A1 (audit W1, the worst one): upstream 0.2.41's `strata install --family glimmer` with no --model asked which of 23 sizes, 11 of them
+        packs of a third party, and judged the pick never.  The train's menu holds one number per size the policy offers, the words above and below
+        it are the train's, and the "choose:" hint of a name that is no build names no third-party size."""
+        menu = self.program["menu"]
+        self.assertEqual(menu["code"], "exit asked", menu["said"][-400:])       # the install stopped at the menu question
+        self.assertEqual(menu["reached"], [])                                  # upstream's main() was never entered
+        question, choices, default, yes = self.program["asked"][0]
+        self.assertEqual((question, yes), ("Which size?", False))
+        self.assertEqual(choices, [str(i) for i in range(1, 13)])               # GSQ_BUILDS + UNSLOTH_PRIMARY_BUILDS + META_BUILDS
+        self.assertIn(default, choices)
+        said = menu["said"]
+        self.assertNotIn("chips", said.lower()) and self.assertNotIn("kujirachan", said.lower())
+        self.assertIn("(GSQ-RCO, Unsloth, Meta official)", said)               # the family's by-line, the train's words
+        self.assertNotIn("119 GB UMA", said)                                   # the range belonged to the third party's packs
+        hint = self.program["choose_hint"]
+        self.assertIn("has no SQ-15 model file", hint["said"], hint["said"][-400:])
+        self.assertIn("choose: " + ", ".join(glimmer_family.GSQ_BUILDS + glimmer_family.UNSLOTH_PRIMARY_BUILDS + glimmer_family.META_BUILDS), hint["said"])
+        self.assertNotIn("CHiPS", hint["said"])
 
     def test_4_a_size_named_alone_goes_to_the_trains_family_and_a_short_option_is_written_out(self):
         runs = self.program["runs"][len(self.REFUSED):]

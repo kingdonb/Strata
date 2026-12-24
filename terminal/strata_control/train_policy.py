@@ -94,6 +94,8 @@ HOOK_SITES = (
     {"file": "terminal/strata_control/model_scan.py", "where": "eof", "hook": "model_scan"},
     {"file": "terminal/strata_control/netpolicy.py", "where": "eof", "hook": "netpolicy"},
     {"file": "terminal/strata_control/hy4_gguf.py", "where": "eof", "hook": "hy4_gguf"},
+    {"file": "terminal/strata_control/glimmer_family.py", "where": "eof", "hook": "glimmer_family"},
+    {"file": "terminal/strata_control/nemochonk_family.py", "where": "eof", "hook": "nemochonk_family"},
     {"file": "terminal/strata_cli/handover.py", "where": "eof", "hook": "handover"},
     {"file": "terminal/strata_cli/drafting_cmd.py", "where": "eof", "hook": "drafting"},
     {"file": "terminal/strata_cli/tier_update_cmd.py", "where": "eof", "hook": "tier_update"},
@@ -115,6 +117,8 @@ HOOK_NEEDS = {
     "model_scan": ("build_sets", "_generic_sets"),
     "netpolicy": ("build_opener", "urllib"),
     "hy4_gguf": ("canonical", "FAMILY"),
+    "glimmer_family": ("FAMILY", "BUILDS", "ALL_BUILDS", "EXTENDED_BUILDS", "BY", "resolve_build", "build_repo"),
+    "nemochonk_family": ("FAMILY", "BUILDS", "ALL_BUILDS", "resolve_build", "is_chips_build", "gguf_unsupported_words", "CHIPS_GGUF_UNSUPPORTED_WORDS", "GGUF_UNSUPPORTED_WORDS"),
     "handover": ("find_target", "maybe_hand_over"),
     "drafting": ("run", "_is_inkling_drafting", "_inkling_missing_drafter"),
     "tier_update": ("run", "check", "run_update"),
@@ -161,7 +165,6 @@ _state: dict = {"read": False, "policy": None, "error": None}
 _scripted: list = []            # the (arch, exe) of the run configs this process serves on the scripted engine (hook "server"): they load no weights
 _applied: dict = {}             # hook name -> the module names it was applied to, in order (the self-test and --show read it)
 _pruned: dict = {}              # module name -> {table name: [family ids taken out]}
-_pruned_sizes: dict = {}        # module name -> {family id: [size names taken out of an allowed family: size_allowed]}
 _net_log: list = []             # network mode "log": the last fetches the rule would have refused (url, reason)
 _NET_LOG_KEEP = 200
 _said: list = []                # network mode "enforce": the addresses whose refusal this process has already said on stderr (each is said once)
@@ -721,12 +724,6 @@ def pruned() -> dict:
     return {k: {t: list(ids) for t, ids in v.items()} for k, v in _pruned.items()}
 
 
-def pruned_sizes() -> dict:
-    """{module name: {family id: [size names]}}: the sizes the catalog hooks took out of the tables of the train's own families in this process
-    (size_allowed: a size from a repository the policy does not list)."""
-    return {k: {f: list(names) for f, names in v.items()} for k, v in _pruned_sizes.items()}
-
-
 def _need(namespace: dict, hook_name: str) -> None:
     """HookError unless the module has everything HOOK_NEEDS lists for this hook (`Class.method`: a method of that class)."""
     missing = []
@@ -762,9 +759,9 @@ def _wrap_method(cls: type, method: str, make: Callable) -> None:
 
 def _prune_tables(namespace: dict) -> dict:
     """Take every family the train does not allow out of the module's family tables (dicts named ...FAMILIES, keyed by family id), in place:
-    other names for the same dict (PREVIEW_FAMILIES) and readers that hold it see the change.  Returns {table: [ids taken out]}.  Of a family
-    that stays, the sizes the train does not offer (size_allowed) are taken out of its "models" and "legacy_models" the same way; pruned_sizes()
-    lists them."""
+    other names for the same dict (PREVIEW_FAMILIES) and readers that hold it see the change.  Returns {table: [ids taken out]}.  A size of a family
+    that stays is never pruned here: the family modules' public size lists are filtered at their import (the glimmer_family and nemochonk_family
+    hooks), so the tables are built from the offered sizes in the first place."""
     out: dict = {}
     seen: set = set()
     for key, table in list(namespace.items()):
@@ -776,18 +773,6 @@ def _prune_tables(namespace: dict) -> dict:
             del table[fid]
         if gone:
             out[key] = gone
-        # the families that stay: a size from a repository the policy does not list for the family goes too (a third party's packs of an
-        # allowed model), from the offered sizes and from the ones that are only kept working for an install that has them
-        for fid, entry in table.items():
-            for part in ("models", "legacy_models"):
-                sizes = entry.get(part) if isinstance(entry, dict) else None
-                if not isinstance(sizes, dict):
-                    continue
-                for size in [n for n in sizes if not size_allowed(fid, n)]:
-                    del sizes[size]
-                    taken = _pruned_sizes.setdefault(str(namespace.get("__name__")), {}).setdefault(str(fid), [])
-                    if str(size) not in taken:
-                        taken.append(str(size))
     if out:
         _pruned.setdefault(str(namespace.get("__name__")), {}).update(out)
     return out
@@ -1010,6 +995,65 @@ def _hook_hy4_gguf(ns: dict) -> None:
             return upstream(name) if allowed_family(ns["FAMILY"]) else None
         return canonical
     _wrap(ns, "canonical", canonical)
+
+
+# ---- strata_control/glimmer_family.py, strata_control/nemochonk_family.py: the public size lists of two families
+#: The words a hooked module holds for a third party's packs, with the train's words beside them.  Each exact text found once; upstream rewording
+#: it leaves a text that still names the third party, and the not_named check below stops the module (HookError at the next load), so a release
+#: cannot ship the old name by accident.  Nothing is judged by these pairs: the sizes are refused by size_allowed(), the words are what a reader
+#: of the module is shown.
+_REWORDINGS = {
+    "glimmer_family.BY": (
+        ("Meta Superintelligence Labs (GSQ-RCO, Unsloth, Meta official, and Kujirachan CHiPS-Abliterated GGUF packs)",
+         "Meta Superintelligence Labs (GSQ-RCO, Unsloth, Meta official)"),
+    ),
+    "GLIMMER_FAMILIES[glimmer].about": (
+        ("Unsloth, Meta, and Kujirachan CHiPS-Abliterated GGUF packs from 8 GB hybrid up to 119 GB UMA",
+         "Unsloth, and Meta official GGUF packs"),
+    ),
+}
+
+
+def _reword_text(where: str, text: str) -> str:
+    """The train's words for one text upstream holds: the pinned old text, replaced once by the pinned new one.  A text that still names a model the
+    train leaves out and matched no pin raises HookError: upstream changed its wording, and the hook has to be looked at again before a release."""
+    for old, new in _REWORDINGS.get(where, ()):
+        if old in text:
+            return text.replace(old, new, 1)
+    if names_left_out(text):
+        raise HookError(f"train policy hook: {where} is not the text this hook rewords ({text[:80]!r}). Upstream changed it; the hook has to be looked at "
+                        "again before a release of this train.")
+    return text
+
+
+def _sizes_offered(family_id: str, names: tuple) -> tuple:
+    """The names of a family module's public size list that the train offers (size_allowed).  The list keeps its order, and the name of nothing it
+    held before comes back another way: every reader of the list - setup's size menu and "choose:" hints, setup's argparse choices and --help (the
+    family tables are built from these lists after the import), Catalog.resolve, the scan's sets, the launcher - sees the train's sizes, in module
+    mode and in program mode.  resolve_build, is_chips_build and build_repo stay upstream's: size_repository() judges a named third-party size
+    with them."""
+    return tuple(b for b in names if size_allowed(family_id, b))
+
+
+def _hook_glimmer_family(ns: dict) -> None:
+    _need(ns, "glimmer_family")
+    ns["BY"] = _reword_text("glimmer_family.BY", ns["BY"])
+    for name in ("BUILDS", "ALL_BUILDS", "EXTENDED_BUILDS"):
+        ns[name] = _sizes_offered(ns["FAMILY"], ns[name])
+
+
+def _hook_nemochonk_family(ns: dict) -> None:
+    _need(ns, "nemochonk_family")
+    for name in ("BUILDS", "ALL_BUILDS"):
+        ns[name] = _sizes_offered(ns["FAMILY"], ns[name])
+
+    def plain_gguf_words(upstream):
+        def gguf_unsupported_words(path=None):
+            # a file name holding chips, abliterated or kujirachan: upstream points at the third party's packs and gives their install command;
+            # the train says upstream's own plain words for a NemoChonk GGUF
+            return ns["GGUF_UNSUPPORTED_WORDS"]
+        return gguf_unsupported_words
+    _wrap(ns, "gguf_unsupported_words", plain_gguf_words)
 
 
 def _one_family_command(ns: dict, hook_name: str, runner: str, result_key: str) -> None:
@@ -1475,6 +1519,13 @@ def _hook_setup(ns: dict) -> None:
         # a copy loaded for its tables (the catalog, the scan, the updater): the tables hold only the train's families.  Run as a program the tables stay whole,
         # because main()'s own first lines index them by name (HY4_FAMILIES["hy4-flash"]); there the wrapped functions above refuse instead.
         _prune_tables(ns)
+    # the words of a family that stays, in both modes (setup prints them on every install of the family, and the catalog gives them to an assistant):
+    # the exact text of upstream's wording, replaced once, and a text that still names a third party stops the module
+    glimmer = ns.get("glimmer_family")
+    fam_id = getattr(glimmer, "FAMILY", None) if glimmer is not None else None
+    entry = ns.get("GLIMMER_FAMILIES", {}).get(fam_id) if fam_id else None
+    if isinstance(entry, dict) and isinstance(entry.get("about"), str):
+        entry["about"] = _reword_text("GLIMMER_FAMILIES[glimmer].about", entry["about"])
 
 
 # ---- serve/server.py
@@ -1812,6 +1863,7 @@ def _hook_inspect(ns: dict) -> None:
 
 
 _HOOKS = {"retired": _hook_retired, "models": _hook_models, "model_scan": _hook_model_scan, "netpolicy": _hook_netpolicy, "hy4_gguf": _hook_hy4_gguf,
+          "glimmer_family": _hook_glimmer_family, "nemochonk_family": _hook_nemochonk_family,
           "handover": _hook_handover, "drafting": _hook_drafting, "tier_update": _hook_tier_update, "route_move": _hook_route_move, "custom": _hook_custom,
           "setup": _hook_setup, "server": _hook_server, "mcp": _hook_mcp, "quantscope": _hook_quantscope, "inspect": _hook_inspect}
 
@@ -2586,6 +2638,27 @@ def _selftest_checks(allow_log: bool) -> list:
         shown = [m for m in hidden if getattr(strata, m)()]
         if len(shown) != len(allowed):
             return f"the visibility switches that still answer are {hidden}; {len(shown)} of them say yes for {len(allowed)} families"
+        return None
+
+    @check("the family modules' public size lists hold only the sizes the policy offers, and the words a reader is shown name no model it leaves out")
+    def _family_lists():
+        if "setup" not in state:
+            return "the catalog did not load"
+        try:
+            from strata_control import glimmer_family, nemochonk_family
+        except ImportError as exc:                        # noqa: F401 - a check that cannot read what it judges is a failed check
+            return f"the family modules cannot be read ({exc})"
+        for mod, names in ((glimmer_family, ("BUILDS", "ALL_BUILDS", "EXTENDED_BUILDS")), (nemochonk_family, ("BUILDS", "ALL_BUILDS"))):
+            for name in names:
+                left = [b for b in getattr(mod, name) if not size_allowed(mod.FAMILY, b)]
+                if left:
+                    return f"{mod.__name__}.{name} still holds {', '.join(map(str, left))}"
+        if names_left_out(glimmer_family.BY):
+            return "glimmer_family.BY still names " + names_left_out(glimmer_family.BY)[0]
+        entry = state["setup"].GLIMMER_FAMILIES.get(glimmer_family.FAMILY) if isinstance(getattr(state["setup"], "GLIMMER_FAMILIES", None), dict) else None
+        about = entry.get("about") if isinstance(entry, dict) else None
+        if not isinstance(about, str) or names_left_out(about):
+            return "the Muse-Glimmer family's about is not the train's words"
         return None
 
     @check("what an assistant is told (the MCP server's instructions and tools): the train's models, and no other by name")

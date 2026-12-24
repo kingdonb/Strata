@@ -344,7 +344,7 @@ class TrainFile(Scratch):
                     for name in policy["not_named"]:                                 # the new text names no model the train leaves out
                         self.assertNotIn(name.lower(), new.lower())
         self.assertEqual(len(fr._family_commands((REPO / GUIDE).read_text(encoding="utf-8"), policy)), 4)   # the tree's own guide still names qwen there
-        self.assertEqual(sorted(self.train["package"]["replace"]), [GUIDE, CLI])
+        self.assertEqual(sorted(self.train["package"]["replace"]), [GUIDE, "terminal/setup.py", CLI])
 
     def test_what_the_reworded_option_rows_say_is_what_the_code_does(self):
         """Rows of package.replace put sentences into the launch guide that say what --kv, --parallel, --mtp and --drafting do for the train's two
@@ -670,6 +670,10 @@ class BakeTrain(Scratch):
         for site in train_policy.HOOK_SITES:
             rel, line = site["file"], train_policy.hook_line(site["hook"])
             lines, was = lines_of(self.after[rel]), lines_of(self.before[rel])
+            was_bytes = self.before[rel]
+            for old, new in self.train["package"].get("replace", {}).get(rel, []):     # the bake rewrites the file's text rows before it adds the hook line
+                was_bytes = was_bytes.replace(old.encode("utf-8"), new.encode("utf-8"))
+            was = lines_of(was_bytes)
             with self.subTest(file=rel):
                 self.assertIn(site["where"], ("eof", "before_main"))
                 self.assertIn(f'_strata_train_policy.hook("{site["hook"]}", globals())', line)

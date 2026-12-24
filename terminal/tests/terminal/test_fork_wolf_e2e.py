@@ -71,7 +71,7 @@ COPIED_FILES = ("terminal/setup.py", "terminal/strata.py", "terminal/ref/load.py
                 "tools/packaging/fork/feed-key.pub.json")
 #: the names of the models the train leaves out, as people write them: no text a Wolf Terminal gives an assistant holds one (the policy's own
 #: "not_named" list is added to these)
-LEFT_OUT_NAMES = ("Qwen", "Hy4", "HY-4", "Hunyuan", "DeepSeek", "Ornith")
+LEFT_OUT_NAMES = ("Qwen", "Hy4", "HY-4", "Hunyuan", "DeepSeek", "Ornith", "Kujirachan")
 #: what a setup that names no model is told, and what every refusal ends with
 NAME_THE_MODEL = ("name the model to set up: --family and --model. The Wolf release of Strata offers only Inkling-2-Mini (Thinking Machines), "
                   "NemoChonk-Nano-95B-A7B (Mistral AI), Nemotron-Labs-Cascade-3-30B-A3B (NVIDIA) and Meta Muse-Glimmer 1.5 30B (Meta Superintelligence Labs)")
@@ -550,11 +550,14 @@ class WolfEndToEnd(unittest.TestCase):
         self.assertEqual(self.baked[fr.POLICY_FILE], (REPO / "tools" / "fork" / "trains" / "wolf.policy.json").read_bytes())
         sites = {site["file"]: site for site in tree_policy.HOOK_SITES}
         self.assertEqual(sorted(rel for rel, data in self.baked.items() if fr.HOOK_MARK in data and rel != fr.POLICY_MODULE and not rel.startswith("tools/fork/")), sorted(sites))
+        train = json.loads((REPO / "tools" / "fork" / "trains" / "wolf.json").read_text(encoding="utf-8"))
         for rel, site in sites.items():
             line = tree_policy.hook_line(site["hook"]).encode() + line_end(self.pristine[rel])       # the line ends as the file's own lines end
             self.assertEqual(self.baked[rel].count(line), 1, rel)
-            self.assertEqual(self.baked[rel].replace(line, b"", 1), self.pristine[rel].replace(b"Niko1221/Strata", b"kingdonb/Strata")
-                             .replace(LATEST.encode(), ROLLING.encode()), rel)       # the line is the one thing added (and the address, where the file names it)
+            pristine = self.pristine[rel].replace(b"Niko1221/Strata", b"kingdonb/Strata").replace(LATEST.encode(), ROLLING.encode())
+            for old, new in train["package"].get("replace", {}).get(rel, []):    # the text rows the bake rewrites in this file
+                pristine = pristine.replace(old.encode("utf-8"), new.encode("utf-8"))
+            self.assertEqual(self.baked[rel].replace(line, b"", 1), pristine, rel)   # the line is the one thing added (and the address, where the file names it)
             self.assertIsNone(tree_policy.site_problem_in(self.baked[rel].decode("utf-8"), site), rel)
             compile(self.baked[rel], rel, "exec")
 
@@ -861,6 +864,32 @@ class WolfEndToEnd(unittest.TestCase):
         self.assertIn("strata: There is no model called 'Q4_K_M'.", unknown.stderr)
         self.assertIn("Models: " + ", ".join(sizes) + ".", unknown.stderr)
         self.assertEqual(self.left_out_names_in(unknown.stdout + unknown.stderr), [])
+
+    def test_a_third_party_size_names_no_plan(self):
+        """A2: `strata launch --plan --family nemochonk --model CHiPS-Ultra` and the Muse-Glimmer spelling: the family modules' filtered size lists
+        leave the catalog no answer, so the name resolves to nothing (exit code 2, no plan, nothing fetched, no name of a model the train leaves out
+        in what is said).  The alias spellings and the other third-party names are pinned in test_fork_train_policy.py's resolve test."""
+        for family, model in ((NEMOCHONK, "CHiPS-Ultra"), (GLIMMER, "chips-nvfp4")):
+            done = self.program("strata.py", "launch", "--plan", "--family", family, "--model", model)
+            said = done.stdout + done.stderr
+            self.assertEqual(done.returncode, 2, (family, model, said[-1500:]))
+            self.assertNotIn("Plan for", said, (family, model))
+            self.assertIn(f"strata: There is no model called '{model}'.", said, (family, model))
+            self.assertEqual(self.left_out_names_in(said), [], (family, model, said[-500:]))
+
+    def test_setups_own_help_names_no_third_party_size(self):
+        """A5 (j): setup.py run as a program builds its --model choices from the family modules' lists, which the train filters at their import:
+        the choices --help shows (and the answer to a name that is none of them) hold no third-party pack."""
+        helped = self.program("setup.py", "--setup", "--yes", "--help")
+        self.assertEqual(helped.returncode, 0, (helped.stdout[-800:], helped.stderr[-1500:]))
+        said = helped.stdout + helped.stderr
+        self.assertEqual([l for l in said.splitlines() if "chips" in l.lower() or "kujirachan" in l.lower()], [])
+        bad = self.program("setup.py", "--setup", "--model", "NOT-A-SIZE")
+        said = bad.stdout + bad.stderr
+        self.assertEqual(bad.returncode, 2, said[-1500:])
+        self.assertNotIn("Plan", said)
+        self.assertIn("is not part of the Wolf release of Strata", said)
+        self.assertEqual([l for l in said.splitlines() if "chips" in l.lower() or "kujirachan" in l.lower()], [])
 
     def test_the_tools_that_fetch_by_themselves_are_off_or_ask_the_trains_rule_first(self):
         """tools/strata_inspect.py and tools/quantscope.py are in the package and open connections with urllib themselves, not through the

@@ -58,6 +58,7 @@ third parties.
 | `deepseek41` | DeepSeek | out | Already retired upstream |
 | `--images qwen-image` | Qwen | out | |
 | The tuned DFlash 2 packs, the MTP layer and the picture reader of Qwen3.8-Flash-Next | made for or from the Qwen base | out | |
+| The Kujirachan CHiPS-Abliterated packs of NemoChonk and Muse-Glimmer that upstream 0.2.41 added (every build, GGUF and `.strata`) | Kujirachan, a third party the owner has not vetted | out | Owner, 2026-12-23. Upstream's own build names, file tables and download places for them are left in the tree; the Wolf train filters the family modules' public size lists at their import, so no Wolf Terminal lists, offers, names or plans one |
 
 Where the tree does not state a maker's country, the country above is from the maker's own public pages, read on
 2026-12-19. Nothing in upstream's catalog is Korean or Japanese today.
@@ -90,6 +91,10 @@ machine is a different install; a Wolf Terminal does not hand over to it.
   way with the v0.2.38 sync.
 - **It recommends from those four.** Inkling-2-Mini first, then NemoChonk, Cascade-3 and Muse-Glimmer, by what fits
   the computer.
+- **It does not know the third-party packs.** Upstream 0.2.41 added "Kujirachan CHiPS-Abliterated" packs for NemoChonk and Muse-Glimmer, made
+  by a party the owner has not vetted. A Wolf Terminal neither lists nor offers one: every size menu, `--model` name, launch plan and scan row
+  holds only the sizes the policy lists, and a third-party name answers with the Terminal's ordinary "there is no model called" line. The same
+  holds for what setup says: the family's menu words are the train's, and an unsupported GGUF answer keeps upstream's plain words.
 - **It refuses the others by name.** `--family qwen`, a Qwen size such as `--model q2_0`, and `--images qwen-image`
   stop with exit code 2 and a sentence that names the train. Setup reads the option as upstream's parser does, so a
   shortened `--fam` and a family given twice are refused too. A setup that names no model stops with upstream's own

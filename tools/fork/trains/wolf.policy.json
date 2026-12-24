@@ -61,8 +61,8 @@
  "recommend": ["inkling-2-mini", "nemochonk", "cascade-3", "glimmer"],
  "excluded": ["qwen", "swift", "coder", "unsloth", "gyro", "nvfp4", "qwen36", "ornith", "qwen4-35b-a3b", "hy4-flash", "ling-3.2-air", "deepseek41", "qwen-image"],
  "excluded_note": "ornith is in this list because Ornith is derived from Qwen (the owner's ruling of 2026-12-19).",
- "not_named": ["Qwen", "Hy4", "HY-4", "Hunyuan", "Ling-3", "DeepSeek", "Ornith", "Swift 1.5", "Swift-1.5", "the Coder"],
- "not_named_note": "The models the train leaves out, as people write their names. For wording only: the words the MCP server gives an assistant (its instructions and its tools' descriptions) hold none of them, and the self-test checks that. Nothing is allowed or refused by this list.",
+ "not_named": ["Qwen", "Hy4", "HY-4", "Hunyuan", "Ling-3", "DeepSeek", "Ornith", "Swift 1.5", "Swift-1.5", "the Coder", "Kujirachan"],
+ "not_named_note": "The models the train leaves out, as people write their names, and the maker of the third-party packs the train leaves out (Kujirachan). For wording only: the words the MCP server gives an assistant (its instructions and its tools' descriptions) hold none of them, and the self-test checks that. Nothing is allowed or refused by this list.",
  "start_excluded": "refuse",
  "network": {
   "mode": "enforce",
