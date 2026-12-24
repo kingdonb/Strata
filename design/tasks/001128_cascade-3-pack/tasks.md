@@ -6,25 +6,21 @@ edits outside the five files listed here; `c3_q4g32.hpp` and `c3_quantize.cpp` u
 
 ## Setup
 
-- [ ] Create branch `feature/001128-c3-pack-stats-part-a` from fork `main` (record the base commit SHA).
-- [ ] Confirm base: `git --no-pager log --oneline -n 1` shows `89d7f2462` or later; note `docs/CASCADE3.md`
-      line numbers may have shifted — functions are looked up by name.
+- [x] Branch `feature/001128-add-c3packstats-a-cpu` exists (Helix-created) at base `89d7f2462` (= fork `main`, mergeable).
+- [x] Confirm base: HEAD = `89d7f2462`; doc line numbers verified by name lookup during planning.
 
 ## Step 1 — the header (`c3_pack_stats.hpp`)
 
-- [ ] Add `engine/src/cascade3/quant/c3_pack_stats.hpp`: header-only, std-only, includes only `c3_q4g32.hpp`.
+- [~] Add `engine/src/cascade3/quant/c3_pack_stats.hpp`: header-only, std-only, includes only `c3_q4g32.hpp`.
 - [ ] `C3PackStatsRecord` struct with all counters from design.md, including the five Part-B unit fields
       (always 0 in Part A).
-- [ ] `c3_pack_stats_count_q4g32()`: the decode (`s = c3_fp16_unpack`, `q = (nibble ^ 8) - 8`, `w = q * s`)
-      and every counter of the design table; scale numbers in double; all 0 when no live groups.
-- [ ] `c3_pack_stats_count_bf16()`: `zero_rows` / `zero_cols` only (value `== 0.0f`).
-- [ ] `c3_pack_stats_merge()`: sums, `h_code` from summed code counts, min/max, live-weighted means.
-- [ ] `c3_pack_stats_tsv()`: exact 44-column header + level rows in `tensor, kind, total` order (Part A),
-      whole numbers exact, floats `%.6f`, `rows`/`cols` 0 on merged rows, unit columns 0.
-- [ ] `c3_pack_stats_read_pack()`: `std::ifstream`, header + table parse (`c3_q4g32_pack_header_parse`,
-      `c3_q4g32_pack_entry_parse_expert`), bounds check every entry
-      (`data_offset <= size && data_bytes <= size - data_offset`, no addition), `--only` substring filter,
-      whole-row reads of at most 4 MiB, positions only from `data_offset`; one-line `err` on failure.
+- [ ] Reviewer change 1: the counters are an **accumulator** — `begin(rows, cols)`, `add_packed(whole groups
+      or whole rows)`, `finish(record)` — so no read ever needs the whole tensor (a shared BF16 tensor is
+      19,955,712 B; reads are at most 4 MiB). Column state (`zero_cols`, per-position sums), row sums, the
+      scale-pattern table and min/max live across batches. Split-count test: one ~64×96 tensor counted in one
+      piece and in pieces of 1, 7 and the rest gives the same record in every field, Q4G32 and BF16.
+- [ ] Reviewer change 8: `log2(|s|)` and `s*s` come from a one-time 65,536-entry scale-pattern table; row and
+      column means come from sums of those doubles.
 
 ## Step 2 — the tool shell (`c3_pack_stats.cpp`)
 
