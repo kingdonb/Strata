@@ -5,8 +5,8 @@ branch off `main`. Commit subjects: `test(remote): ...` for the red tests, `fix(
 fix; the commit hook refuses anything else — check the exit code, `| tail` hides its refusal. Push
 after every commit. Keep each edit under 60 lines. Write results under `.scratch/`.
 
-- [ ] Create the feature branch off the newest `main` (record the commit it was cut from; rebase onto `main` again right before the PR).
-- [ ] Reproduce: add `DelegatedCallItems(ScriptedBase)` to `terminal/serve/test_remote.py` with the driver that scripts the **real Assembler's** events (design.md), and the three red tests (custom call, tool search, namespaced call).
+- [~] Create the feature branch off the newest `main` (record the commit it was cut from; rebase onto `main` again right before the PR).
+- [~] Reproduce: add `DelegatedCallItems(ScriptedBase)` to `terminal/serve/test_remote.py` with the driver that scripts the **real Assembler's** events (design.md), and the three red tests (custom call, tool search, namespaced call).
 - [ ] Verify red: the three new tests fail on `main`, and `../.venv/bin/python -m pytest serve/test_remote.py serve/test_responses.py -q` still shows the baseline counts for the old tests (129 passed, 1 skipped, 40 subtests @ `1ec53015e`).
 - [ ] Add the two not-quite-red companions in the same commit: `test_an_incomplete_custom_call_is_not_passed_on` (expected green: the gate already exists for the unpassed call) and `test_a_custom_call_streams_as_a_direct_client_sees_it` (expected red); note which were red in the commit message.
 - [ ] Commit `test(remote): reproduce the lost custom calls, tool searches and namespaces of a delegated /v1/responses round` and push. The suite is intentionally red here; state that in the commit body.
