@@ -7217,18 +7217,18 @@ class Service:
         if not images:
             return ids
         if self.hy4 or self.inkling or self.ling32 or self.nemochonk or \
-                (self.muse and not isinstance(self.vision, MuseVision)):        # prepare() L7324: the engine reads pictures directly
+                (self.muse and not isinstance(self.vision, MuseVision)):        # _prepare's in-process road: the engine reads pictures directly
             info = getattr(self.engine, "info", None) or {}
             kind_mod = inkling_kind if self.inkling else ling32_kind if self.ling32 else \
                 nemochonk_kind if self.nemochonk else muse_kind if self.muse else hy4_kind
             if not self.loaded() and "images" not in info:
                 return ids                 # no engine has started: whether the model reads pictures is not known yet
             if info.get("images") != 1:
-                raise ValueError(kind_mod.NO_IMAGES_REPLY)                 # the chat's own refusal (prepare() L7326-7327)
+                raise ValueError(kind_mod.NO_IMAGES_REPLY)                 # the chat's own refusal (_prepare's gate)
             if self.offline and any(src.startswith(("http://", "https://")) for src in images):
                 raise ValueError("offline mode cannot download an image URL; send a data: image instead")
             if self.nemochonk and nemochonk_images.expands_in_serve(info):
-                paths = nemochonk_kind.write_images(                       # the same files prepare() writes the engine
+                paths = nemochonk_kind.write_images(                       # the same files _prepare writes the engine
                     images, lambda s: fetched[s] if fetched is not None and s in fetched else Vision.load(s),
                     Vision.normalize, cancel)
                 try:
@@ -11216,10 +11216,10 @@ def make_handler(svc: Service):
                 if validator is not None and req.get("strata_mcp"):
                     raise ValueError("structured response_format with MCP is not supported")   # as the chat route says it
                 kw["add_generation_prompt"] = bool(req.get("add_generation_prompt", True))
+                fetched = svc.count_tool_image_notes(messages)     # before the prompt is rendered: a noted picture's marker must not be in the ids
                 ids = svc.encode_prompt(messages, tools, kw, store=False)
                 if force and kw.get("enable_thinking", True) is False:
                     ids = ids + svc.tok.encode(force, parse_special=True)
-                fetched = svc.count_tool_image_notes(messages)
                 ids = svc.count_prompt_images(messages, ids, fetched=fetched)
             self._json(200, {"count": len(ids), "tokens": ids,
                              "max_model_len": svc.reported_ctx(), "token_strs": None})
