@@ -139,6 +139,25 @@ class Refusals(unittest.TestCase):
                 self.assertEqual(list(engine.generate([1, 2, 3], 8, dict(req), threading.Event())), [7])
                 self.assertEqual(engine.proc.stdin.getvalue(), "GEN 8 1,2,3\n")
 
+    def test_a_value_that_is_no_number_is_left_to_the_type_check(self):
+        for key in ("min_p", "repetition_penalty", "frequency_penalty", "presence_penalty"):
+            for value in (True, "abc", []):
+                with self.subTest(key=key, value=value):
+                    self.server.refuse_for_split(self.engine(), {key: value})
+                    with self.assertRaisesRegex(ValueError, f"^{key}: a number"):
+                        self.server.check_request_sampling({key: value})
+
+    def test_a_default_of_the_run_config_is_refused_too(self):
+        # Service._run's merge: the card, then the config's sampling block, then the request
+        for name, block in (("min_p", {"min_p": 0.05}), ("repetition_penalty", {"repeat_penalty": 1.1})):
+            with self.subTest(block=block):
+                defaults = {**self.server.model_card_sampling(c3k.ARCH, True),
+                            **self.server.sampling_defaults_from_config({"sampling": block})}
+                engine = self.engine()
+                with self.assertRaisesRegex(ValueError, f"^{name}: "):
+                    list(engine.generate([1, 2, 3], 8, defaults, threading.Event()))
+                self.assertEqual(engine.proc.stdin.getvalue(), "")
+
     def test_logit_bias_is_the_generic_check_s(self):
         # logit_bias.validate_request refuses it for every engine whose INFO line has no logit_bias=1, in one sentence
         self.assertNotIn("logit_bias", c3k.REFUSED)
