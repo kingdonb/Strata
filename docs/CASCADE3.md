@@ -1149,6 +1149,8 @@ would have to change before trying again is the code assignment, not the machine
 codes fit these weight distributions better (the Lloyd-Max table format, part 2's experiment) and
 - if that lands close - a mixed-by-role split judged on part 2's own numbers. No promise.
 
+What we measure first, and the plan for our own quantization: [CASCADE3_QUANT_ROADMAP.md](CASCADE3_QUANT_ROADMAP.md).
+
 ## Status
 
 | Step | State |
