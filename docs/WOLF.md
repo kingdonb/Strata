@@ -24,6 +24,16 @@ The test is where the weights came from, not who repackaged them and not what a 
 - A model from a third country is not out by default. The owner decides.
 - A model whose origin nobody states stays out until the owner decides.
 
+### The rule is about weights, not ideas
+
+Wolf restricts which weights a Terminal offers. It does not restrict where an engine technique was invented. Papers,
+algorithms and open-source code from Chinese labs may inform or be used in this fork, subject to their licences, and so
+may engine work first done for a Chinese model. The vetting described below applies to weights, not to research. Code
+still goes through this repository's usual review and its
+[rules on where code may come from](../.github/CONTRIBUTING.md).
+
+The weights themselves, and anything made from them, stay out, as the list above says.
+
 ### Weights only from sources the owner has vetted
 
 The owner's rule, 2026-12-20: **no strange candy from strange sources.** Where weights come from matters for more
@@ -38,7 +48,7 @@ third parties.
   for their own work. Today that is ISTA-DASLab, Unsloth and Inco AI, as the table below says.
 - A vetted party's own research and its builds of a Western model are in. Its copies of Chinese-derived weights are
   out: the fork does not download, reproduce or supply them. Its methods, such as ISTA-DASLab's work on how to
-  quantize, stay usable even where they were developed on such weights.
+  quantize, stay usable even where they were developed on such weights, as anyone's methods do.
 - A LoRA, fine-tune, merge or quant from a source the owner has not vetted is out until the owner vets it.
 - The fork does not wait for upstream to bring up a model. Nemotron-Labs-Cascade-3 is the first Wolf model brought
   up this way, as Qwen3.6 was on the other train ([CASCADE3.md](CASCADE3.md)).
