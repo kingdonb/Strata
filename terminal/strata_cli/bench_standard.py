@@ -74,6 +74,7 @@ _NON_QWEN_FAMILIES = (
     ("hy4", "Hy4-Flash"),
     ("muse", "Muse"),
     ("glimmer", "Muse"),
+    ("cascade3", "Cascade-3"),
 )
 
 

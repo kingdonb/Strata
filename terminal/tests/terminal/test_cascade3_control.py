@@ -325,5 +325,28 @@ class TestCascade3FamilyAlone(unittest.TestCase):
                 self.assertFalse([n.text for n in notes if "Strata picked" in n.text])
 
 
+class TestCascade3StandardBench(unittest.TestCase):
+    """The standard benchmark's frozen prompts are sized in Qwen tokens: a Cascade-3 run is judged by its own token counts (#10520, as NemoChonk's is)."""
+
+    def test_consistent_token_counts_clear_the_qwen_length_mismatch(self):
+        from strata_cli import bench_standard as bs
+        fam = bs._non_qwen_family(F.TAG + F.DEFAULT_BUILD.lower(), {}, {})      # the name setup writes and the server gives
+        self.assertEqual(fam, "Cascade-3")
+        self.assertEqual(bs._non_qwen_family(None, {"model_path": f"/models/cascade-3/{F.PACK_FILE}"}, None), "Cascade-3")
+        records = [{"id": f"performance-prompt-4k-r{i}", "case_id": "prompt-4k", "tokens": {"input_tokens": n}} for i, n in enumerate((2999, 2999, 3001), 1)]      # made-up counts
+        extras = {r["id"]: {"length_outside_tolerance": True} for r in records}
+        self.assertIn("Cascade-3", bs._apply_family_length_tolerance(records, extras, fam))
+        self.assertFalse(any(extras[r["id"]]["length_outside_tolerance"] for r in records))
+
+    def test_no_other_family_is_taken_for_cascade3(self):
+        import setup as st
+        from strata_cli import bench_standard as bs
+        for table in ("FAMILIES", "OWN_PATH_FAMILIES", "HY4_FAMILIES", "INKLING_FAMILIES", "LING32_FAMILIES", "NEMOCHONK_FAMILIES", "QWEN4_FAMILIES",
+                      "GLIMMER_FAMILIES", "DSV41_FAMILIES"):
+            for key, fam in getattr(st, table).items():
+                words = " ".join(str(x) for x in (key, fam["title"], fam.get("name"), fam.get("tag"), fam.get("arch"), *fam.get("models", ())))
+                self.assertNotEqual(bs._non_qwen_family(words, {}, {}), "Cascade-3", key)
+
+
 if __name__ == "__main__":
     unittest.main()
