@@ -66,17 +66,19 @@ turns are short — tick items as they land.
       the request is answered; every other error keeps its road (fatal → F1 first)
 
 ## On-card tests (gpu/ standalone CMake, the OOM-test shape)
-- [ ] New `.cu` test: small synthetic engine (real dims, `M*E`, BF16, attached synthetic
+- [x] New `.cu` test: small synthetic engine (real dims, `M*E`, BF16, attached synthetic
       weights) covering F2 (planted failure between `start_async` and `wait`, 10x
       back-to-back stress), F4 (planted KV-copy failure → pools re-zeroed), F5 (poisoned
       weights → `non_finite_logits` on greedy and sampled; finite rows unchanged);
       register in `engine/src/cascade3/gpu/CMakeLists.txt`
+      — F4/F5 cases belong to PR 2; PR 1 ships the F2 cases
+      (`c3_gpu_join_guard_cuda_test`: 79 checks, 0 failures on the card)
 
 ## Checks (in this order)
-- [ ] `python3 tools/check_no_ggml.py --sources` — 0 problems
-- [ ] CPU CMake + CTest: `.venv/bin/cmake -S engine/src/cascade3 -B .scratch/build-c3 -G Ninja && .venv/bin/cmake --build .scratch/build-c3 -j && .venv/bin/ctest --test-dir .scratch/build-c3 --output-on-failure` (skip `tools/check --only py-tests` per project rule 3)
-- [ ] Docker CUDA compile inside `nvidia/cuda:13.0.2-devel-ubuntu24.04`, `-Wall -Wextra`: sm_89 and sm_120
-- [ ] On-card runs of the new `.cu` test + the OOM test + the sampling tests on the sandbox RTX 4000 SFF Ada (`nvidia-smi` first; if another process holds memory, wait 5 min and re-look, up to 6 times; never kill a process you did not start; keep the model loaded only while measuring)
+- [x] `python3 tools/check_no_ggml.py --sources` — 0 problems
+- [x] CPU CMake + CTest: `.venv/bin/cmake -S engine/src/cascade3 -B .scratch/build-c3 -G Ninja && .venv/bin/cmake --build .scratch/build-c3 -j && .venv/bin/ctest --test-dir .scratch/build-c3 --output-on-failure` (skip `tools/check --only py-tests` per project rule 3) — 21/21 passed
+- [~] Docker CUDA compile inside `nvidia/cuda:13.0.2-devel-ubuntu24.04`, `-Wall -Wextra`: sm_89 and sm_120 — sm_89 clean; sm_120 next
+- [x] On-card runs of the new `.cu` test + the OOM test + the sampling tests on the sandbox RTX 4000 SFF Ada (`nvidia-smi` first: 1.88/20 GiB used; nothing killed; model loaded only while measuring) — join-guard 79/79, fatal road 41/41, the 6 existing on-card tests all green
 - [ ] Delete the build folders and the CUDA libraries under `.scratch/`; say so in the PR
 
 ## Pull request
