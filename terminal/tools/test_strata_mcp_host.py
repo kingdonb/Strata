@@ -14,6 +14,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -26,6 +27,7 @@ KEY = "sk-host-test"
 
 class Fake(BaseHTTPRequestHandler):
     busy = False
+    loaded = True
     unloads = 0
 
     def log_message(self, *a):
@@ -48,7 +50,7 @@ class Fake(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/health":
             return self._send(200, {"service": "strata", "model": "qwen-test", "max_context": 131072, "images": False,
-                                    "loaded": True, "api_key": True})
+                                    "loaded": type(self).loaded, "api_key": True})
         if not self._keyed():
             return
         if self.path == "/v1/status":
@@ -69,7 +71,7 @@ class Fake(BaseHTTPRequestHandler):
 
 class HostedTools(unittest.TestCase):
     def setUp(self):
-        Fake.busy, Fake.unloads = False, 0
+        Fake.busy, Fake.loaded, Fake.unloads = False, True, 0
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
         self.port = self.httpd.server_address[1]
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
@@ -240,6 +242,7 @@ class HostedTools(unittest.TestCase):
         words = M.McpServer(s).host_words()
         self.assertIn(f"port {self.port}", words)
         self.assertIn("this_chat", words)
+        self.assertIn("strata_remove and strata_reset_model only show their plan", words)
         self.assertNotIn(KEY, words)
 
     def test_the_log_of_the_chats_own_server_is_the_default(self):
@@ -255,6 +258,97 @@ class HostedTools(unittest.TestCase):
                 t.strata_stop(force=force)
             self.assertIn("this chat runs on", str(e.exception))
         self.assertEqual(Fake.unloads, 0)
+
+    def test_stop_refuses_the_chats_own_server_when_strata_start_started_it(self):
+        self.code = self.data                            # serve/mcp.py starts the hosted tools with --root = the config's folder, where strata_start left its record
+        t, s = self.tools()
+        s.save_state("server", {"pid": 4242, "ident": "x", "port": self.port, "model": "q2_0"})
+        with mock.patch.object(M, "proc_alive", return_value=True), mock.patch.object(M, "proc_terminate") as end, \
+                mock.patch.object(M, "wait_gone", return_value=True), mock.patch.object(M, "end_group_leftovers"):
+            for force in (False, True):
+                with self.assertRaises(M.ToolError) as e:
+                    t.strata_stop(force=force)
+                self.assertIn("this chat runs on", str(e.exception))
+        end.assert_not_called()
+        self.assertEqual(Fake.unloads, 0)
+
+    # ---- deleting and resetting a model (release review, NS-3)
+    def other_config(self, folder, model_name="other-model"):
+        cfg = folder / "strata-iq3_s.json"
+        cfg.write_text(json.dumps({"exe": "component:strata-engine", "args": [], "port": self.port, "model_name": model_name}), encoding="utf-8")
+        return cfg
+
+    def ask(self, s, name, **arguments):
+        """One tools/call as the hub sends it -> (it was refused, the summary or the refusal). setup.py is not imported: a stand-in has what a reset reads."""
+        setup = SimpleNamespace(SETUP_KEYS=("exe", "args", "port", "model_name", "log"), SETUP_ENV=(), hardware_key=lambda cfg: None,
+                                load_settings=dict, save_settings=lambda st: None)
+        tables = (M.FALLBACK_MODELS, M.FALLBACK_FAMILIES, M.FALLBACK_CONTEXTS, "test")
+        with mock.patch.object(s, "setup_module", return_value=setup), mock.patch.object(s, "tables", return_value=tables):
+            r = M.McpServer(s).handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}})["result"]
+        body = json.loads(r["content"][0]["text"])
+        return r["isError"], body["error"] if r["isError"] else body["summary"]
+
+    def test_every_tool_marked_destructive_has_a_rule_for_the_chat(self):
+        marked = [d["name"] for d in M.tool_defs({}, {}, []) if d["annotations"].get("destructiveHint")]
+        self.assertEqual(marked, ["strata_remove", "strata_reset_model", "strata_stop"], "a new one needs a decision: what may a chat with no approval step do with it?")
+
+    def test_the_chat_cannot_delete_or_reset_the_model_it_runs_on(self):
+        t, s = self.tools()
+        for name in ("strata_remove", "strata_reset_model"):
+            for model in ("q2_0", "qwen-test"):          # its id, and the name the server gives it
+                for yes in (True, "true"):               # some models write a boolean as a string
+                    refused, words = self.ask(s, name, model=model, confirm=yes)
+                    self.assertTrue(refused, f"{name} {model} {yes!r}: {words}")
+                    self.assertIn(f"port {self.port} is the Strata server this chat runs on", words)
+                    self.assertIn("`strata launch --stop`", words)
+        self.assertTrue(self.config.is_file())
+        self.assertTrue(self.log.is_file())
+
+    def test_the_chat_cannot_delete_or_reset_another_model_and_says_how_the_person_does_it(self):
+        self.code = self.data                            # as serve/mcp.py starts the tools: --root is the config's folder
+        other = self.other_config(self.data)
+        t, s = self.tools()
+        for name, how in (("strata_remove", "`strata launch`"), ("strata_reset_model", "`strata models reset iq3_s --yes`")):
+            refused, words = self.ask(s, name, model="iq3_s", confirm=True)
+            self.assertTrue(refused, words)
+            self.assertIn("cannot tell whether a person agreed", words)
+            self.assertIn(how, words)
+            refused, words = self.ask(s, name, model="iq3_s")
+            self.assertFalse(refused, "the plan still works")
+            self.assertIn(how, words)
+            self.assertNotIn("confirm=true", words, "the plan does not send the model to a call that is refused")
+        self.assertTrue(other.is_file())
+        launch = self.data / "q2_0-128k.json"            # `strata models` does not know a config `strata launch` wrote by its file name
+        launch.write_text(other.read_text(encoding="utf-8"), encoding="utf-8")
+        self.assertIn("`strata models reset ID --yes`", self.ask(s, "strata_reset_model", model="q2_0-128k", confirm=True)[1])
+
+    def test_an_outside_client_cannot_delete_a_running_model_and_deletes_the_others(self):
+        running = self.other_config(self.code, model_name="qwen-test")       # served by a server these tools did not start
+        idle = running.with_name("strata-iq2_xs.json")
+        idle.write_text(running.read_text(encoding="utf-8").replace("qwen-test", "other-model"), encoding="utf-8")
+        t, s = self.tools(hosted=False)
+        for name in ("strata_remove", "strata_reset_model"):
+            refused, words = self.ask(s, name, model="iq3_s", confirm=True)
+            self.assertTrue(refused, words)
+            self.assertIn(f"port {self.port}", words)
+            self.assertIn("stop it first", words)
+        self.assertTrue(running.is_file())
+        self.assertIn("confirm=true", self.ask(s, "strata_reset_model", model="iq2_xs")[1], "the plan's words are as before")
+        self.assertFalse(self.ask(s, "strata_remove", model="iq2_xs", confirm=True)[0])
+        self.assertFalse(idle.exists())
+        Fake.loaded = False                              # unloaded by strata_stop: the engine holds no file any more
+        self.assertFalse(self.ask(s, "strata_remove", model="iq3_s", confirm=True)[0])
+        self.assertFalse(running.exists())
+
+    def test_a_reset_sees_a_launch_config_that_is_still_loading(self):
+        cfg = self.code / "q2_0-128k.json"
+        cfg.write_text(json.dumps({"exe": "component:strata-engine", "args": [], "port": self.port, "model_name": "still-loading"}), encoding="utf-8")
+        t, s = self.tools(hosted=False)
+        with mock.patch.object(s, "tracked_server", return_value={"model": "q2_0-128k", "port": self.port}):
+            refused, words = self.ask(s, "strata_reset_model", model="q2_0-128k", confirm=True)
+        self.assertTrue(refused, words)
+        self.assertIn("stop it first", words)
+        self.assertTrue(cfg.is_file())
 
     def test_a_speed_test_from_inside_the_chats_own_turn_reports_the_last_request(self):
         Fake.busy = True                                 # the running request is the chat's own turn
