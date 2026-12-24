@@ -45,7 +45,7 @@
 // data back to back.  Every integer is little-endian.
 //
 //   header (24 bytes): magic 'C','3','Q','4' | version uint32 = 1 | n_tensors uint32 |
-//                      group_size uint32 = 32 | expert_align uint32 | 4 reserved zero bytes
+//                      group_size uint32 = 32 | 8 reserved zero bytes
 //   entry  (160 bytes): name char[128] (NUL-terminated, 127 usable) | rows uint32 |
 //                       cols uint32 | data_offset uint64 | data_bytes uint64 | dtype uint8 |
 //                       7 zero pad bytes
@@ -57,13 +57,6 @@
 // the reader never sees: data_bytes is exact), so any future vectorized reader can assume
 // 16-byte-aligned tensor starts.  Multi-D exact tensors are stored flattened in the
 // checkpoint's own row-major order; only 2-D entries carry a rows x cols meaning.
-//
-// expert_align (c3_quantize --align-experts N) is 0 in every pack written without the flag: the
-// layout above, byte for byte.  A non-zero value is a power of two from 16: the writer started
-// each routed expert (its two matrices, back to back) on a file offset that is a multiple of
-// it, the extra pad is zero bytes, and nothing follows the last tensor.  The field took the
-// first 4 of the 8 reserved bytes, so a reader from before it refuses an aligned pack at its
-// reserved-bytes check; offsets still come from the table, so nothing else in a reader changes.
 // The parser is strict on purpose: magic, version 1, group_size 32, zero reserved and pad
 // bytes, a NUL inside the name field, a known dtype, and - because every dtype has an exact
 // size - data_bytes must equal the dtype's rows x cols footprint (Q4G32: rows * row_bytes).
@@ -322,11 +315,11 @@ struct C3Q4PackHeader {
     uint32_t version = 0;
     uint32_t n_tensors = 0;
     uint32_t group_size = 0;
-    uint32_t expert_align = 0;  // 0: no routed-expert alignment (every pack before the field)
 };
 
-// The routed-expert alignment a pack may record: 0 (none), or a power of two from the format's
-// own 16-byte tensor alignment up to 1 GiB.  The writer's flag and the header parser share it.
+// The routed-expert alignment the writer's --align-experts flag takes: 0 (off, the layout every
+// reader knows), or a power of two from the format's own 16-byte tensor alignment up to 1 GiB.
+// The pack records nothing about it: a reader derives it per expert from the table's offsets.
 inline constexpr uint64_t kC3Q4ExpertAlignMax = 1ull << 30;
 inline bool c3_q4g32_expert_align_ok(uint64_t n) {
     return n == 0 || (n >= 16 && n <= kC3Q4ExpertAlignMax && (n & (n - 1)) == 0);
@@ -404,11 +397,8 @@ inline uint64_t load_u64_le(const uint8_t* p) {
 
 }  // namespace detail
 
-// Appends the 24-byte file header.  n_tensors is the entry-table count that follows;
-// expert_align is the routed-expert alignment the writer laid the data out with (0: none, the
-// same 24 bytes as before the field).
-inline void c3_q4g32_pack_header_append(std::vector<uint8_t>& out, uint32_t n_tensors,
-                                        uint32_t expert_align = 0) {
+// Appends the 24-byte file header.  n_tensors is the entry-table count that follows.
+inline void c3_q4g32_pack_header_append(std::vector<uint8_t>& out, uint32_t n_tensors) {
     const size_t base = out.size();
     out.resize(base + kC3Q4HeaderBytes, 0);
     uint8_t* p = out.data() + base;
@@ -416,8 +406,7 @@ inline void c3_q4g32_pack_header_append(std::vector<uint8_t>& out, uint32_t n_te
     detail::store_u32_le(p + 4, kC3Q4PackVersion);
     detail::store_u32_le(p + 8, n_tensors);
     detail::store_u32_le(p + 12, static_cast<uint32_t>(kC3Q4GroupSize));
-    detail::store_u32_le(p + 16, expert_align);
-    // p + 20..23 stay 0 (reserved)
+    // p + 16..23 stay 0 (reserved)
 }
 
 // Appends one 160-byte table entry.  Fails (err set, nothing appended) on a name the 128
@@ -455,9 +444,8 @@ inline bool c3_q4g32_pack_entry_append(std::vector<uint8_t>& out, const C3Q4Pack
     return true;
 }
 
-// Parses the 24-byte file header.  Strict: the magic, version 1, group_size 32, an expert_align
-// that is 0 or a valid alignment and zero reserved bytes are all required (a future version
-// changes them and fails here loudly).
+// Parses the 24-byte file header.  Strict: the magic, version 1, group_size 32 and zero
+// reserved bytes are all required (a future version changes them and fails here loudly).
 inline bool c3_q4g32_pack_header_parse(const uint8_t* data, size_t size, C3Q4PackHeader& h,
                                        std::string& err) {
     err.clear();
@@ -472,8 +460,7 @@ inline bool c3_q4g32_pack_header_parse(const uint8_t* data, size_t size, C3Q4Pac
     h.version = detail::load_u32_le(data + 4);
     h.n_tensors = detail::load_u32_le(data + 8);
     h.group_size = detail::load_u32_le(data + 12);
-    h.expert_align = detail::load_u32_le(data + 16);
-    const uint32_t reserved = detail::load_u32_le(data + 20);
+    const uint64_t reserved = detail::load_u64_le(data + 16);
     if (h.version != kC3Q4PackVersion) {
         err = "version " + std::to_string(h.version) + ", this reader knows version 1";
         return false;
@@ -482,13 +469,8 @@ inline bool c3_q4g32_pack_header_parse(const uint8_t* data, size_t size, C3Q4Pac
         err = "group_size " + std::to_string(h.group_size) + ", version 1 pins 32";
         return false;
     }
-    if (!c3_q4g32_expert_align_ok(h.expert_align)) {
-        err = "expert_align " + std::to_string(h.expert_align) +
-              " is not 0 or a power of two from 16 to 1073741824";
-        return false;
-    }
     if (reserved != 0) {
-        err = "the 4 reserved header bytes are not zero (a file from a newer writer?)";
+        err = "the 8 reserved header bytes are not zero (a file from a newer writer?)";
         return false;
     }
     return true;

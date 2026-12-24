@@ -26,7 +26,9 @@
 // pack's exact entries carry rows = the element count and cols = 1. Only 2-D entries carry a
 // rows x cols meaning. Every tensor's data starts 16-byte aligned (pad the reader never
 // sees: data_bytes stays exact).  --align-experts N also starts each routed expert on a
-// multiple of N bytes and records N in the header; without it the layout is unchanged.
+// multiple of N bytes; without it the layout is unchanged.  The header keeps its 8 zero
+// reserved bytes: a build from before the flag loads an aligned pack, because every offset
+// comes from the table.
 //
 // One tensor is in memory at a time. The largest (embeddings / lm_head, 131072 x 2688) peaks
 // around 2.1 GB with its FP32 staging buffer on the Q4G32 path; everything else is far
@@ -170,7 +172,8 @@ int usage(int rc) {
         "                        file offset that is a multiple of N bytes: 0 (the default, the\n"
         "                        16-byte layout) or a power of two from 16 to 1073741824; 16384 is\n"
         "                        one Apple Silicon page.  Only zero padding is added; the header\n"
-        "                        records N, and a build from before the field refuses the pack\n"
+        "                        keeps its 8 zero reserved bytes, so a build from before the flag\n"
+        "                        loads the pack (it reads every offset from the table)\n"
         "  --dry-run             classify and size everything, write nothing\n"
         "  -h, --help            this text\n"
         "\n"
@@ -685,8 +688,7 @@ int main(int argc, char** argv) {
     std::vector<uint8_t> head;
     head.reserve(static_cast<size_t>(kC3Q4HeaderBytes) +
                  jobs.size() * static_cast<size_t>(kC3Q4EntryBytes));
-    c3_q4g32_pack_header_append(head, static_cast<uint32_t>(jobs.size()),
-                                static_cast<uint32_t>(opt.align_experts));
+    c3_q4g32_pack_header_append(head, static_cast<uint32_t>(jobs.size()));
     for (const Job& j : jobs) {
         C3Q4PackEntry e;
         e.name = j.name;

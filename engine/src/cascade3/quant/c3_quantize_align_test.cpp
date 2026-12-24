@@ -269,8 +269,8 @@ void check_flavour(const std::string& tag, const std::string& flags, const char*
         check(false, tag + ": the 16384 run succeeds, loads, and both hold every tensor: " + err);
         return;
     }
-    check(plain.h.expert_align == 0 && aligned.h.expert_align == kAlign,
-          tag + ": the header records the alignment, and 0 without the flag");
+    check(std::memcmp(plain.at(0), aligned.at(0), kC3Q4HeaderBytes) == 0,
+          tag + ": the aligned pack's 24 header bytes equal the plain pack's (nothing recorded)");
 
     // the two tables side by side, in file order
     uint64_t end = aligned.table_end, plain_end = plain.table_end, pad = 0;
@@ -332,25 +332,15 @@ void check_helpers() {
               c3_q4g32_align_up((1ull << 44) + 17, 1ull << 30) == (1ull << 44) + (1ull << 30),
           "the round-up keeps the bits above 4 GiB");
 
-    std::vector<uint8_t> plain, aligned;
-    c3_q4g32_pack_header_append(plain, 7);
-    c3_q4g32_pack_header_append(aligned, 7, static_cast<uint32_t>(kAlign));
+    // The flag never touches the header: the 24 bytes the writer appends keep the 8 reserved
+    // zero bytes (c3_q4g32_test owns the parser's side; this is the writer's side of it).
+    std::vector<uint8_t> head;
+    c3_q4g32_pack_header_append(head, 7);
     C3Q4PackHeader h;
     std::string err;
-    const auto parse = [&](const std::vector<uint8_t>& b) {
-        return c3_q4g32_pack_header_parse(b.data(), b.size(), h, err);
-    };
-    check(detail::load_u64_le(plain.data() + 16) == 0 && parse(plain) && h.expert_align == 0,
-          "a header without the alignment keeps its 8 zero bytes and parses as 0");
-    // the parser from before the field refuses these 8 non-zero bytes; this one reads four back
-    check(detail::load_u64_le(aligned.data() + 16) == kAlign && parse(aligned) &&
-              h.expert_align == kAlign && h.n_tensors == 7,
-          "a header with the alignment round-trips it");
-    aligned[16] = 1;  // 16385: not a power of two
-    check(!parse(aligned) && has(err, "expert_align"), "a bad expert_align is refused");
-    aligned[16] = 0;
-    aligned[20] = 1;
-    check(!parse(aligned) && has(err, "reserved"), "the 4 bytes still reserved must be zero");
+    check(head.size() == kC3Q4HeaderBytes && detail::load_u64_le(head.data() + 16) == 0 &&
+              c3_q4g32_pack_header_parse(head.data(), head.size(), h, err) && h.n_tensors == 7,
+          "the writer's header keeps its 8 zero reserved bytes and parses strictly");
 }
 
 void check_refusals() {

@@ -1155,13 +1155,17 @@ codes fit these weight distributions better (the Lloyd-Max table format, part 2'
 offset that is a multiple of 16,384 bytes. 16 KiB is one memory page on Apple Silicon, so the Metal engine,
 which maps the pack and wraps its matrices without copying them, can wrap one buffer per expert that
 starts at the expert's first byte; it is also a multiple of Linux's 4 KiB page. The flag is off by default,
-and the default pack is the same file as before, byte for byte. With it only zero bytes are added, and the
-header records the alignment, so an engine built before the flag refuses such a pack with a clear line.
+and the default pack is the same file as before, byte for byte. With it only zero bytes are added. The pack
+header keeps its 8 zero reserved bytes - nothing about the flag is recorded - because a reader needs none
+of it: every tensor's offset comes from the table. An engine built before the flag therefore loads an
+aligned pack unchanged; the layout test (`c3_quantize_align_test`) hands both packs to a `strata-cascade3`
+built from commit `5edcdb0b6` (v0.2.38-mbp.rtx.1, the strict 8-reserved-bytes reader) and its reader takes
+them both.
 
 Cost, by arithmetic, not measured: under 16 KiB of padding per expert and 2,944 routed experts, so under
 46 MiB on the 19.51 GiB pack. Likely about 20 MiB: one Q4G32 expert is 5,612,544 B (342 pages and 9,216 B),
 so an expert that follows another one pads 7,168 B. `--dry-run` prints the exact figure. Not run: the
-real pack with the flag, any GPU run, any CUDA compile. The Metal reader does not use the alignment yet.
+real pack with the flag and any GPU run. The Metal reader does not use the alignment yet.
 
 ## Status
 
