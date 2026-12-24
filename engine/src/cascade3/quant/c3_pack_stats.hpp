@@ -4,7 +4,10 @@
 // changes no pack. Header-only, std-only, includes only c3_q4g32.hpp (the format and the
 // container). Part A reports the `tensor`, `kind` and `total` TSV levels; the five unit
 // columns (units, zero_units, dead_units, weak_units, unpaired) already exist in the record
-// and the TSV header and hold 0 until Part B fills them.
+// and the TSV header and hold 0 on a tensor record. Part B counts the routed and shared
+// experts' units: the accumulators can also sum the squares of the decoded weights (up
+// matrices per row, down matrices per column), and the pair's unit counters are filled at the
+// levels that own them (ticket 001134 Part B).
 //
 // Reading rules (ticket step 5): every dtype-2 (Q4G32) entry gets the full counters; a dtype-1
 // (BF16) entry with ".shared_experts." in the name gets zero_weights, zero_rows and zero_cols;
@@ -53,8 +56,15 @@ struct C3PackStatsRecord {
     uint64_t zero_rows = 0, zero_cols = 0;
     double h_code = 0, log2s_min = 0, log2s_max = 0, log2s_std = 0;
     double var_row = 0, var_col = 0, var_resid = 0, h_scale = 0, alloc_gain = 0;
-    // Part B fills these; Part A keeps them 0 (the TSV columns already exist).
+    // Part B fills these at the levels that own a pair; a tensor record keeps them 0 (the TSV
+    // columns already exist). unpaired is a tensor-level flag and rolls up through the merges.
     uint64_t units = 0, zero_units = 0, dead_units = 0, weak_units = 0, unpaired = 0;
+    // The walk's square sums, moved out of the record as soon as the tensor's partner arrives
+    // (a unit belongs to a pair, so they never stay on a record). An up matrix keeps one sum
+    // per row, a down matrix one per column; sq_bad marks the rows, columns respectively, that
+    // a group whose scale is not finite (Q4G32) or a weight that is not finite (BF16) touched.
+    std::vector<double> sq;
+    std::vector<uint8_t> sq_bad;
     // What this record's stdout line may print as a number ("-" otherwise): counted_rows
     // covers zero_weights / zero_rows / zero_cols, counted_codes the code- and scale-derived
     // numbers. The TSV keeps its zeros either way.
@@ -116,9 +126,12 @@ inline const C3PackStatsScaleTable& c3_pack_stats_scale_table() {
 
 class C3PackStatsQ4G32 {
 public:
-    void begin(uint64_t rows, uint64_t cols) {
+    // pair_role: 0 nothing extra, 1 = an up matrix (one square sum per row), 2 = a down matrix
+    // (one per column). With 0 rows no vector is allocated.
+    void begin(uint64_t rows, uint64_t cols, uint8_t pair_role = 0) {
         *this = C3PackStatsQ4G32{};
         rows_ = rows;
+        role_ = pair_role;
         gcols_ = c3_q4g32_cols_ok(static_cast<int>(cols)) ? cols / kC3Q4GroupSize : 0;
         // No rows, nothing to count. Such an entry holds 0 bytes, so a broken table can claim any
         // number of columns for it: it must not cost memory (2^32 columns would take 34 GB).
@@ -127,6 +140,13 @@ public:
         col_live_.assign(static_cast<size_t>(gcols_), 0);
         col_lsum_.assign(static_cast<size_t>(gcols_), 0.0);
         scale_pat_.assign(65536, 0);
+        if (role_ == 1) {
+            sq_rows_.reserve(static_cast<size_t>(rows_));
+            sq_rows_bad_.reserve(static_cast<size_t>(rows_));
+        } else if (role_ == 2) {
+            sq_cols_.assign(static_cast<size_t>(cols), 0.0);
+            sq_cols_bad_.assign(static_cast<size_t>(cols), 0);
+        }
         if (gcols_ > 0) next_row();
     }
 
@@ -185,7 +205,14 @@ public:
             r.h_scale = entropy_bits(scale_pat_.data(), scale_pat_.size(), live_groups_);
             r.alloc_gain = 0.5 * std::log2(ss_sum_ / live) - grand;
         }
-        // units..unpaired stay 0 (Part B)
+        // units..unpaired stay 0 on a tensor record (a unit belongs to the pair)
+        if (role_ == 1) {
+            r.sq = std::move(sq_rows_);
+            r.sq_bad = std::move(sq_rows_bad_);
+        } else if (role_ == 2) {
+            r.sq = std::move(sq_cols_);
+            r.sq_bad = std::move(sq_cols_bad_);
+        }
     }
 
 private:
@@ -204,10 +231,16 @@ private:
         row_nonzero_ = 0;  // counts the row's non-zero weights; 0 at the row end = a zero row
         row_live_ = 0;
         row_lsum_ = 0.0;
+        row_sq_ = 0.0;
+        row_sq_bad_ = 0;
         row_pos_ = 0;
     }
 
     void end_row() {
+        if (role_ == 1) {
+            sq_rows_.push_back(row_sq_);
+            sq_rows_bad_.push_back(row_sq_bad_);
+        }
         if (row_nonzero_ == 0) ++zero_rows_;
         if (row_live_ > 0) s1_row_ += row_lsum_ * row_lsum_ / static_cast<double>(row_live_);
         ++rows_seen_;
@@ -252,6 +285,12 @@ private:
             const size_t at = static_cast<size_t>(row_pos_) * kC3Q4GroupSize;
             for (int i = 0; i < kC3Q4GroupSize; ++i) ++col_nonzero_[at + static_cast<size_t>(i)];
             row_nonzero_ += kC3Q4GroupSize;
+            // Choice B: the weights add nothing to the square sums, but the unit they sit in is
+            // flagged - on its row for an up matrix, on its 32 columns for a down matrix.
+            if (role_ == 1) row_sq_bad_ = 1;
+            else if (role_ == 2)
+                for (int i = 0; i < kC3Q4GroupSize; ++i)
+                    sq_cols_bad_[at + static_cast<size_t>(i)] = 1;
             return;
         }
         zero_weights_ += zeros;
@@ -260,6 +299,20 @@ private:
             if (qv[i] == 0) continue;  // decodes to zero: not a non-zero weight
             ++col_nonzero_[cbase + static_cast<size_t>(i)];
             ++row_nonzero_;
+        }
+        // Choice A: the square sums decode through the table's s*s - a group adds s*s * sum(q*q)
+        // to its row and s*s * q*q to each of its 32 columns.
+        if (role_ == 1) {
+            uint64_t q2 = 0;
+            for (int i = 0; i < kC3Q4GroupSize; ++i)
+                q2 += static_cast<uint64_t>(qv[i] * qv[i]);
+            row_sq_ += tab.ss[p] * static_cast<double>(q2);
+        } else if (role_ == 2) {
+            const double ss = tab.ss[p];
+            for (int i = 0; i < kC3Q4GroupSize; ++i)
+                if (qv[i] != 0)
+                    sq_cols_[cbase + static_cast<size_t>(i)] +=
+                        ss * static_cast<double>(qv[i] * qv[i]);
         }
         if (zeros == kC3Q4GroupSize) {
             ++zero_groups_;
@@ -297,18 +350,33 @@ private:
     uint64_t row_nonzero_ = 0, row_live_ = 0, row_pos_ = 0;
     double row_lsum_ = 0.0, s1_row_ = 0.0;
     double l_sum_ = 0.0, l_sqsum_ = 0.0, ss_sum_ = 0.0, log2s_min_ = 0.0, log2s_max_ = 0.0;
+    uint8_t role_ = 0;
+    double row_sq_ = 0.0;
+    uint8_t row_sq_bad_ = 0;
+    std::vector<double> sq_rows_, sq_cols_;
+    std::vector<uint8_t> sq_rows_bad_, sq_cols_bad_;
 };
 
 // ---- the BF16 accumulator (zero weights, rows and columns only) ----
 
 class C3PackStatsBF16 {
 public:
-    void begin(uint64_t rows, uint64_t cols) {
+    // pair_role: 0 nothing extra, 1 = an up matrix (one square sum per row), 2 = a down matrix
+    // (one per column). With 0 rows no vector is allocated.
+    void begin(uint64_t rows, uint64_t cols, uint8_t pair_role = 0) {
         *this = C3PackStatsBF16{};
         rows_ = rows;
+        role_ = pair_role;
         cols_ = cols;
         if (rows_ == 0) return;  // no rows: nothing to count, and no memory for the claimed columns
         col_nonzero_.assign(static_cast<size_t>(cols), 0);  // non-zero weights per column
+        if (role_ == 1) {
+            sq_rows_.reserve(static_cast<size_t>(rows_));
+            sq_rows_bad_.reserve(static_cast<size_t>(rows_));
+        } else if (role_ == 2) {
+            sq_cols_.assign(static_cast<size_t>(cols), 0.0);
+            sq_cols_bad_.assign(static_cast<size_t>(cols), 0);
+        }
         if (cols_ > 0) next_row();
     }
 
@@ -326,6 +394,16 @@ public:
             } else {
                 ++col_nonzero_[static_cast<size_t>(row_pos_)];
                 ++row_nonzero_;
+                if (role_ != 0) {
+                    // Choice B: a weight that is not finite adds nothing to the square sums and
+                    // flags its unit; a finite one adds its square.
+                    if (std::isfinite(v)) {
+                        const double wd = static_cast<double>(v);
+                        if (role_ == 1) row_sq_ += wd * wd;
+                        else sq_cols_[static_cast<size_t>(row_pos_)] += wd * wd;
+                    } else if (role_ == 1) row_sq_bad_ = 1;
+                    else sq_cols_bad_[static_cast<size_t>(row_pos_)] = 1;
+                }
             }
             if (++row_pos_ == cols_) end_row();
         }
@@ -343,15 +421,28 @@ public:
         r.zero_rows = zero_rows_;
         for (const uint64_t v : col_nonzero_) r.zero_cols += (v == 0);
         // no groups, no code or scale numbers (the TSV keeps 0 there)
+        if (role_ == 1) {
+            r.sq = std::move(sq_rows_);
+            r.sq_bad = std::move(sq_rows_bad_);
+        } else if (role_ == 2) {
+            r.sq = std::move(sq_cols_);
+            r.sq_bad = std::move(sq_cols_bad_);
+        }
     }
 
 private:
     void next_row() {
         row_nonzero_ = 0;  // counts the row's non-zero weights; 0 at the row end = a zero row
+        row_sq_ = 0.0;
+        row_sq_bad_ = 0;
         row_pos_ = 0;
     }
 
     void end_row() {
+        if (role_ == 1) {
+            sq_rows_.push_back(row_sq_);
+            sq_rows_bad_.push_back(row_sq_bad_);
+        }
         if (row_nonzero_ == 0) ++zero_rows_;
         ++rows_seen_;
         if (rows_seen_ < rows_) next_row();
@@ -361,7 +452,59 @@ private:
     uint64_t zero_weights_ = 0, zero_rows_ = 0, rows_seen_ = 0;
     std::vector<uint64_t> col_nonzero_;
     uint64_t row_nonzero_ = 0, row_pos_ = 0;
+    uint8_t role_ = 0;
+    double row_sq_ = 0.0;
+    uint8_t row_sq_bad_ = 0;
+    std::vector<double> sq_rows_, sq_cols_;
+    std::vector<uint8_t> sq_rows_bad_, sq_cols_bad_;
 };
+
+// ---- the unit counters of one pair (ticket step 11; the Part A review's broken-scale rule) ----
+// strength[j] = up_sq[j] * sqrt(down_sq[j]), both sums of squares of the decoded weights in
+// double. A unit flagged on either side (a group whose scale is not finite, or a BF16 weight
+// that is not finite) has no honest strength: it counts in `units` only, never in zero, dead
+// or weak, and it is left out of the median. The median is element (n - 1) / 2 of the clean
+// strengths sorted from small to large; with no clean unit left, med = 0. zero / dead / weak
+// count a strength of 0, below med / 4096, below med / 64; zero is part of dead and dead of
+// weak.
+
+struct C3PackStatsUnits {
+    uint64_t units = 0, zero_units = 0, dead_units = 0, weak_units = 0;
+};
+
+inline C3PackStatsUnits c3_pack_stats_unit_counts(const std::vector<double>& up_sq,
+                                                  const std::vector<uint8_t>& up_bad,
+                                                  const std::vector<double>& down_sq,
+                                                  const std::vector<uint8_t>& down_bad) {
+    C3PackStatsUnits out;
+    const size_t u = up_sq.size();
+    if (u == 0 || down_sq.size() != u || up_bad.size() != u || down_bad.size() != u) return out;
+    out.units = u;
+    std::vector<double> st(u);
+    for (size_t j = 0; j < u; ++j) st[j] = up_sq[j] * std::sqrt(down_sq[j]);
+    std::vector<double> clean;
+    clean.reserve(u);
+    for (size_t j = 0; j < u; ++j)
+        if (!(up_bad[j] != 0 || down_bad[j] != 0)) clean.push_back(st[j]);
+    double med = 0.0;
+    if (!clean.empty()) {
+        std::sort(clean.begin(), clean.end());
+        med = clean[(clean.size() - 1) / 2];
+    }
+    const double dead_thr = med / 4096.0, weak_thr = med / 64.0;
+    for (size_t j = 0; j < u; ++j) {
+        if (up_bad[j] != 0 || down_bad[j] != 0) continue;  // flagged: counts in units only
+        if (st[j] == 0.0) {
+            ++out.zero_units;
+            ++out.dead_units;
+            ++out.weak_units;
+        } else {
+            if (st[j] < dead_thr) ++out.dead_units;
+            if (st[j] < weak_thr) ++out.weak_units;
+        }
+    }
+    return out;
+}
 
 // ---- merging (ticket step 9) ----
 // Whole-number counters add; h_code comes from the summed code counts; log2s_min/max are the

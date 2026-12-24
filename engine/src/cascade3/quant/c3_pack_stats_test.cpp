@@ -308,6 +308,189 @@ void test_gaussian_bands() {
                  zero_share, r.h_code, mean_levels, r.log2s_std);
 }
 
+// ---- test 10 (Part B): the unit counters of one hand-worked pair ----
+
+// The pair of the ticket: 32 units x 32 inputs. Up: every row [7, 3 x 31], row 5 times 1/64,
+// row 11 times 1/8, row 9 all zero. Down: every row [7, 3 x 31] with columns 5 and 11 set to
+// 1 (column 5 may be zeroed for the second walk).
+void fill_unit_pair(std::vector<float>& up, std::vector<float>& down, bool zero_col5) {
+    up.assign(32 * 32, 3.0f);
+    down.assign(32 * 32, 3.0f);
+    for (int r = 0; r < 32; ++r) {
+        up[static_cast<size_t>(r) * 32] = 7.0f;
+        down[static_cast<size_t>(r) * 32] = 7.0f;
+        down[static_cast<size_t>(r) * 32 + 5] = 1.0f;
+        down[static_cast<size_t>(r) * 32 + 11] = 1.0f;
+    }
+    for (int c = 0; c < 32; ++c) {
+        up[static_cast<size_t>(5) * 32 + c] /= 64.0f;
+        up[static_cast<size_t>(11) * 32 + c] /= 8.0f;
+    }
+    for (int c = 0; c < 32; ++c) up[static_cast<size_t>(9) * 32 + c] = 0.0f;
+    if (zero_col5)
+        for (int r = 0; r < 32; ++r) down[static_cast<size_t>(r) * 32 + 5] = 0.0f;
+}
+
+// Hand values: up_sq is 328 (most rows), 328/4096 (row 5), 5.125 (row 11) and 0 (row 9);
+// down_sq is 1568 (col 0), 32 (cols 5 and 11) and 288 (the rest). The strengths are 0 (row 9),
+// 0.452990 (row 5), 28.991378 (row 11), 12988 (col 0) and 5566.34 x 28, so the median is
+// 5566.34: zero_units 1, dead_units 2, weak_units 3. Row 9 is up's one zero row. With down's
+// column 5 zeroed, strength 5 falls to 0: zero_units 2 and one zero column of down.
+void test_unit_counters() {
+    auto pack_rows = [](const std::vector<float>& m, int cols) {
+        std::vector<uint8_t> packed;
+        for (size_t base = 0; base < m.size(); base += static_cast<size_t>(cols))
+            pack_row_of(std::vector<float>(m.begin() + static_cast<ptrdiff_t>(base),
+                                           m.begin() + static_cast<ptrdiff_t>(base + cols)),
+                        packed);
+        return packed;
+    };
+    auto bf16_bytes = [](const std::vector<float>& m) {
+        std::vector<uint8_t> data;
+        for (float v : m) {
+            uint32_t bits;
+            std::memcpy(&bits, &v, 4);
+            const uint16_t b = static_cast<uint16_t>(bits >> 16);  // the top half, zeros below
+            data.push_back(static_cast<uint8_t>(b & 0xFFu));
+            data.push_back(static_cast<uint8_t>(b >> 8));
+        }
+        return data;
+    };
+    auto count = [](const std::vector<uint8_t>& data, uint64_t rows, uint64_t cols, uint8_t role,
+                    bool bf16) {
+        C3PackStatsRecord r;
+        if (bf16) {
+            C3PackStatsBF16 a;
+            a.begin(rows, cols, role);
+            a.add_rows(data.data(), rows);
+            a.finish(r);
+        } else {
+            C3PackStatsQ4G32 a;
+            a.begin(rows, cols, role);
+            a.add_rows(data.data(), rows);
+            a.finish(r);
+        }
+        return r;
+    };
+    for (const bool zero5 : {false, true}) {
+        std::vector<float> up, down;
+        fill_unit_pair(up, down, zero5);
+        const C3PackStatsRecord upr = count(pack_rows(up, 32), 32, 32, 1, false);
+        const C3PackStatsRecord dnr = count(pack_rows(down, 32), 32, 32, 2, false);
+        const C3PackStatsUnits u =
+            c3_pack_stats_unit_counts(upr.sq, upr.sq_bad, dnr.sq, dnr.sq_bad);
+        check_eq(static_cast<long long>(u.units), 32, "t10 units");
+        check_eq(static_cast<long long>(u.zero_units), zero5 ? 2 : 1, "t10 zero_units");
+        check_eq(static_cast<long long>(u.dead_units), 2, "t10 dead_units");
+        check_eq(static_cast<long long>(u.weak_units), 3, "t10 weak_units");
+        check_eq(static_cast<long long>(upr.zero_rows), 1, "t10 up zero_rows");
+        check_eq(static_cast<long long>(upr.zero_cols), 0, "t10 up zero_cols");
+        check_eq(static_cast<long long>(dnr.zero_rows), 0, "t10 down zero_rows");
+        check_eq(static_cast<long long>(dnr.zero_cols), zero5 ? 1 : 0, "t10 down zero_cols");
+    }
+    {  // the same values stored as BF16 under .shared_experts. give the same counts
+        std::vector<float> up, down;
+        fill_unit_pair(up, down, false);
+        const C3PackStatsRecord upr = count(bf16_bytes(up), 32, 32, 1, true);
+        const C3PackStatsRecord dnr = count(bf16_bytes(down), 32, 32, 2, true);
+        const C3PackStatsUnits u =
+            c3_pack_stats_unit_counts(upr.sq, upr.sq_bad, dnr.sq, dnr.sq_bad);
+        check_eq(static_cast<long long>(u.units), 32, "t10 bf16 units");
+        check_eq(static_cast<long long>(u.zero_units), 1, "t10 bf16 zero_units");
+        check_eq(static_cast<long long>(u.dead_units), 2, "t10 bf16 dead_units");
+        check_eq(static_cast<long long>(u.weak_units), 3, "t10 bf16 weak_units");
+    }
+}
+
+// The Part A review, held for Part B: a group whose scale is not finite is not zero. Its
+// weights add nothing to the square sums, its unit is flagged (it counts in units only), and
+// the median stays finite over the clean units. 64 units x 64 inputs: up row 9 holds a zero
+// group and a broken-scale group; down row 3 (32 unit columns wide) holds a broken-scale
+// group, so units 0..31 are flagged from the down side. Clean units 32..63: strengths 15744
+// x 31 and 36736, med 15744, so zero, dead and weak all stay 0.
+void test_units_badscale() {
+    auto bad_group = [](std::vector<uint8_t>& out) {
+        out.push_back(0x00);
+        out.push_back(0x7C);  // scale +inf, low byte first
+        for (int i = 0; i < kC3Q4NibbleBytes; ++i) out.push_back(0x11);  // 32 x q = +1
+    };
+    auto zero_group = [](std::vector<uint8_t>& out) {
+        for (int i = 0; i < kC3Q4GroupBytes; ++i) out.push_back(0);
+    };
+    auto normal_group = [](std::vector<uint8_t>& out) {
+        std::vector<float> w(32, 3.0f);
+        w[0] = 7.0f;
+        pack_row_of(w, out);
+    };
+    std::vector<uint8_t> up, down;
+    for (int r = 0; r < 64; ++r) {
+        if (r == 9) {
+            zero_group(up);
+            bad_group(up);
+        } else {
+            normal_group(up);
+            normal_group(up);
+        }
+        if (r == 3) {
+            bad_group(down);
+            normal_group(down);
+        } else {
+            normal_group(down);
+            normal_group(down);
+        }
+    }
+    C3PackStatsQ4G32 au;
+    au.begin(64, 64, 1);
+    au.add_rows(up.data(), 64);
+    C3PackStatsRecord upr;
+    au.finish(upr);
+    C3PackStatsQ4G32 ad;
+    ad.begin(64, 64, 2);
+    ad.add_rows(down.data(), 64);
+    C3PackStatsRecord dnr;
+    ad.finish(dnr);
+    check_eq(static_cast<long long>(upr.zero_rows), 0, "badscale: up row 9 is not a zero row");
+    check_eq(static_cast<long long>(dnr.zero_rows), 0, "badscale: down row 3 is not a zero row");
+    check_eq(static_cast<long long>(upr.zero_cols), 0, "badscale: up zero_cols");
+    check_eq(static_cast<long long>(dnr.zero_cols), 0, "badscale: down zero_cols");
+    const C3PackStatsUnits u =
+        c3_pack_stats_unit_counts(upr.sq, upr.sq_bad, dnr.sq, dnr.sq_bad);
+    check_eq(static_cast<long long>(u.units), 64, "badscale units");
+    check_eq(static_cast<long long>(u.zero_units), 0,
+             "badscale zero_units (the flagged unit is not zero)");
+    check_eq(static_cast<long long>(u.dead_units), 0, "badscale dead_units");
+    check_eq(static_cast<long long>(u.weak_units), 0, "badscale weak_units");
+    {  // the same rule for a BF16 weight that is not finite: one +inf weight in up
+        std::vector<uint8_t> bup, bdown;
+        for (int r = 0; r < 64; ++r)
+            for (int c = 0; c < 64; ++c) {
+                const uint16_t b = (r == 0 && c == 0) ? 0x7F80u : 0x3F80u;  // +inf, 1.0
+                bup.push_back(static_cast<uint8_t>(b & 0xFFu));
+                bup.push_back(static_cast<uint8_t>(b >> 8));
+            }
+        for (int i = 0; i < 64 * 64; ++i) {
+            bdown.push_back(0x80);
+            bdown.push_back(0x3F);  // 1.0
+        }
+        C3PackStatsBF16 a;
+        a.begin(64, 64, 1);
+        a.add_rows(bup.data(), 64);
+        C3PackStatsRecord bu;
+        a.finish(bu);
+        C3PackStatsBF16 b;
+        b.begin(64, 64, 2);
+        b.add_rows(bdown.data(), 64);
+        C3PackStatsRecord bd;
+        b.finish(bd);
+        const C3PackStatsUnits u2 =
+            c3_pack_stats_unit_counts(bu.sq, bu.sq_bad, bd.sq, bd.sq_bad);
+        check_eq(static_cast<long long>(u2.units), 64, "bf16 inf units");
+        check_eq(static_cast<long long>(u2.zero_units), 0, "bf16 inf zero_units");
+        check_eq(static_cast<long long>(u2.dead_units), 0, "bf16 inf dead_units");
+        check_eq(static_cast<long long>(u2.weak_units), 0, "bf16 inf weak_units");
+    }
+}
+
 // ---- reviewer 1: the accumulator agrees with itself across batch boundaries ----
 
 void test_accumulator_split() {
@@ -841,6 +1024,8 @@ int main(int argc, char** argv) {
     test_hand_bytes_pins();
     test_scale_variance();
     test_gaussian_bands();
+    test_unit_counters();
+    test_units_badscale();
     test_accumulator_split();
     test_tsv_shape();
     test_pack_walk();
