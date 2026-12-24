@@ -1008,7 +1008,7 @@ class HookLines(PolicyCase):
         self.assertEqual({s["hook"] for s in sites if s.get("path")}, {s["hook"] for s in sites if "/tools/" in s["file"]})
         for site in sites:                              # the shape tools/fork/fork_release.py reads
             self.assertLessEqual(set(site), {"file", "where", "hook", "path"}, site)
-        self.assertEqual(len(sites), 17)
+        self.assertEqual(len(sites), 18)
 
     def test_every_hook_says_what_it_needs_and_the_tree_has_it(self):
         """HOOK_NEEDS is what each hook changes in its module. The bake helpers look for those names in the file's TEXT, so a function upstream
@@ -1652,7 +1652,7 @@ def bake(dst: Path, tp) -> Path:
 
 MARK = "@@train-policy-test@@"
 #: the hooks applied in the child that loads the catalog (BAKED): the modules that child loads, by itself or through the catalog
-APPLIED_IN_BAKED = ["custom", "glimmer_family", "hy4_gguf", "mcp", "model_scan", "nemochonk_family", "netpolicy", "retired", "setup"]
+APPLIED_IN_BAKED = ["catalog", "custom", "glimmer_family", "hy4_gguf", "mcp", "model_scan", "nemochonk_family", "netpolicy", "retired", "setup"]
 #: the start of every child script: argv[1] is the folder that holds strata_control (the baked copy, or the tree), argv[2] a temp folder of its own
 CHILD_HEAD = r'''
 import argparse, contextlib, email, importlib.util, io, json, sys, tempfile, types, urllib.request, urllib.response
@@ -1682,7 +1682,7 @@ with quietly():
     sys.path.append(str(root / "tools"))                 # the two tools are programs of tools/: loaded here as modules, by the names they import each other by
     import quantscope, strata_inspect
 mcp = sys.modules[type(strata).__module__]
-HOOKED = (retired, models, model_scan, netpolicy, hy4_gguf, glimmer_family, nemochonk_family, handover, drafting_cmd, tier_update_cmd, route_move_cmd, custom, setup, server, mcp, quantscope, strata_inspect)
+HOOKED = (retired, models, model_scan, netpolicy, hy4_gguf, glimmer_family, nemochonk_family, C, handover, drafting_cmd, tier_update_cmd, route_move_cmd, custom, setup, server, mcp, quantscope, strata_inspect)
 def function(v):
     v = getattr(v, "__func__", v)
     return ["function", v.__qualname__, v.__code__.co_firstlineno, hashlib.sha256(v.__code__.co_code).hexdigest()[:16], bool(getattr(v, "__train_policy__", None))]
@@ -1741,9 +1741,11 @@ with quietly():
         out["recommend"][label] = {"family": rec.get("family"), "model": rec.get("model"), "why": rec.get("why"), "launch": [launch.get("family"), launch.get("model")],
                                    "listed": sorted({str(f.get("family")) for f in strata.model_table(hw)}), "rows": sorted({str(r.family) for r in cat.rows(hw)})}
     for model, family in (("sq-15", None), ("ud-q4_k_xl", None), ("ultra", None), ("compact", "nemochonk"), ("q2_0", None), ("q2_0", "qwen"), ("ultra", "qwen4-35b-a3b"),
-                          # upstream 0.2.41's third-party packs, by every spelling a person types: the catalog knows none of them (A2)
+                          # upstream 0.2.41's third-party packs, by every spelling a person types: the catalog knows none of them (A2, and the second
+                          # verifier's path 1 - the Muse-Glimmer alias table's own spellings, which resolve_build answers)
                           ("CHiPS-Ultra", "nemochonk"), ("CHiPS-NVFP4", "glimmer"), ("kujirachan-ultra", "nemochonk"), ("kujirachan-compact", "nemochonk"),
-                          ("chips-ultra", "nemochonk"), ("nemochonk-chips-ultra", "nemochonk"), ("gsq-rco-chips-iq3_s", "glimmer"), ("CHiPS-UD-Q4_K_XL", "glimmer")):
+                          ("chips-ultra", "nemochonk"), ("nemochonk-chips-ultra", "nemochonk"), ("gsq-rco-chips-iq3_s", "glimmer"), ("CHiPS-UD-Q4_K_XL", "glimmer"),
+                          ("CHIPS-ABLITERATED-NVFP4", "glimmer"), ("GSQ-RCO-CHIPS-ABLITERATED-IQ3_S", "glimmer"), ("CHIPS-ABLITERATED-BF16", "glimmer")):
         try:
             out["resolve"][f"{model} {family}"] = [str(x) for x in cat.resolve(model, family)][:2]
         except Exception as exc:
@@ -1961,6 +1963,9 @@ ns["ask"] = noted_ask
 GLIMMER_ARGS = lambda model, yes: a(family="glimmer", model=model, yes=yes, gguf_dir=None, backend=None)   # noqa: E731
 out["menu"] = run(lambda: ns["install_glimmer"](GLIMMER_ARGS(None, False), "glimmer", {"vram_gb": 16.0, "arch": "89"}, False, False, "", None, None, "32", False))
 out["choose_hint"] = run(lambda: ns["install_glimmer"](GLIMMER_ARGS("SQ-15", True), "glimmer", {"vram_gb": 16.0, "arch": "89"}, False, False, "", None, None, "32", False))
+# the NemoChonk "choose:" hint for a name that is one of another family's sizes: the filtered list holds only the train's sizes (the second verifier's
+# path 6, traced end to end: --family nemochonk --model SQ-15 passes size_allowed and reaches upstream's fail with the list)
+out["nemochonk_hint"] = run(lambda: ns["install_nemochonk"](a(family="nemochonk", model="SQ-15", yes=True, gguf_dir=None, backend=None), "nemochonk", {"vram_gb": 16.0, "arch": "89"}, False, False, "", None, None, "32", False))
 ns["ask"] = upstream_ask
 out["asked"] = list(asked)
 out["options"] = sorted(n for n in tp._code_names(upstream_main) if n.startswith("--"))
@@ -2232,8 +2237,10 @@ class BakedCopy(unittest.TestCase):
     def test_2_show_names_the_train_and_its_makers(self):
         done = self.child("-m", "strata_control.train_policy", "--show")
         self.assertEqual(done.returncode, 0, done.stderr)
-        for words in ("Release train: Wolf (wolf)", "Inkling-2-Mini, by Thinking Machines", "NemoChonk-Nano-95B-A7B, by Mistral AI", "is not started", "modelscope"):
+        for words in ("Release train: Wolf (wolf)", "Inkling-2-Mini, by Thinking Machines", "NemoChonk-Nano-95B-A7B, by Mistral AI", "is not started", "modelscope",
+                      "Sizes of the train's own families that the policy leaves out:", "glimmer: ", "nemochonk: CHiPS-Ultra, CHiPS-Compact"):
             self.assertIn(words, done.stdout)
+        self.assertNotIn("Kujirachan", done.stdout)                       # the sizes are named; the third party is not offered by name here
 
     # ---- 3. what the Terminal offers
     def test_3_the_catalog_lists_exactly_the_four_families(self):
@@ -2373,12 +2380,17 @@ class BakedCopy(unittest.TestCase):
         self.assertIn(default, choices)
         said = menu["said"]
         self.assertNotIn("chips", said.lower()) and self.assertNotIn("kujirachan", said.lower())
+        self.assertIn("Quants (ISTA-DASLab GSQ-RCO recommended, plus Unsloth & Meta official GGUFs):", said)      # the heading above the (now true) list
         self.assertIn("(GSQ-RCO, Unsloth, Meta official)", said)               # the family's by-line, the train's words
         self.assertNotIn("119 GB UMA", said)                                   # the range belonged to the third party's packs
         hint = self.program["choose_hint"]
         self.assertIn("has no SQ-15 model file", hint["said"], hint["said"][-400:])
         self.assertIn("choose: " + ", ".join(glimmer_family.GSQ_BUILDS + glimmer_family.UNSLOTH_PRIMARY_BUILDS + glimmer_family.META_BUILDS), hint["said"])
         self.assertNotIn("CHiPS", hint["said"])
+        nhint = self.program["nemochonk_hint"]
+        self.assertIn("has no SQ-15 model file", nhint["said"], nhint["said"][-400:])
+        self.assertIn("choose: Ultra, Compact", nhint["said"])            # the offered NemoChonk builds only
+        self.assertNotIn("CHiPS", nhint["said"])
 
     def test_4_a_size_named_alone_goes_to_the_trains_family_and_a_short_option_is_written_out(self):
         runs = self.program["runs"][len(self.REFUSED):]

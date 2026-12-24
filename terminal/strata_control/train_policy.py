@@ -96,6 +96,7 @@ HOOK_SITES = (
     {"file": "terminal/strata_control/hy4_gguf.py", "where": "eof", "hook": "hy4_gguf"},
     {"file": "terminal/strata_control/glimmer_family.py", "where": "eof", "hook": "glimmer_family"},
     {"file": "terminal/strata_control/nemochonk_family.py", "where": "eof", "hook": "nemochonk_family"},
+    {"file": "terminal/strata_cli/launch/catalog.py", "where": "eof", "hook": "catalog"},
     {"file": "terminal/strata_cli/handover.py", "where": "eof", "hook": "handover"},
     {"file": "terminal/strata_cli/drafting_cmd.py", "where": "eof", "hook": "drafting"},
     {"file": "terminal/strata_cli/tier_update_cmd.py", "where": "eof", "hook": "tier_update"},
@@ -119,6 +120,7 @@ HOOK_NEEDS = {
     "hy4_gguf": ("canonical", "FAMILY"),
     "glimmer_family": ("FAMILY", "BUILDS", "ALL_BUILDS", "EXTENDED_BUILDS", "BY", "resolve_build", "build_repo"),
     "nemochonk_family": ("FAMILY", "BUILDS", "ALL_BUILDS", "resolve_build", "is_chips_build", "gguf_unsupported_words", "CHIPS_GGUF_UNSUPPORTED_WORDS", "GGUF_UNSUPPORTED_WORDS"),
+    "catalog": ("Catalog", "Catalog.resolve"),
     "handover": ("find_target", "maybe_hand_over"),
     "drafting": ("run", "_is_inkling_drafting", "_inkling_missing_drafter"),
     "tier_update": ("run", "check", "run_update"),
@@ -165,6 +167,7 @@ _state: dict = {"read": False, "policy": None, "error": None}
 _scripted: list = []            # the (arch, exe) of the run configs this process serves on the scripted engine (hook "server"): they load no weights
 _applied: dict = {}             # hook name -> the module names it was applied to, in order (the self-test and --show read it)
 _pruned: dict = {}              # module name -> {table name: [family ids taken out]}
+_left_out_sizes: dict = {}      # family id -> [size names the family hooks took out of the public size lists]
 _net_log: list = []             # network mode "log": the last fetches the rule would have refused (url, reason)
 _NET_LOG_KEEP = 200
 _said: list = []                # network mode "enforce": the addresses whose refusal this process has already said on stderr (each is said once)
@@ -724,6 +727,11 @@ def pruned() -> dict:
     return {k: {t: list(ids) for t, ids in v.items()} for k, v in _pruned.items()}
 
 
+def left_out_sizes() -> dict:
+    """{family id: [size names]}: the sizes the family hooks took out of the public size lists in this process, in the order the lists held them."""
+    return {k: list(names) for k, names in _left_out_sizes.items()}
+
+
 def _need(namespace: dict, hook_name: str) -> None:
     """HookError unless the module has everything HOOK_NEEDS lists for this hook (`Class.method`: a method of that class)."""
     missing = []
@@ -1030,9 +1038,14 @@ def _sizes_offered(family_id: str, names: tuple) -> tuple:
     """The names of a family module's public size list that the train offers (size_allowed).  The list keeps its order, and the name of nothing it
     held before comes back another way: every reader of the list - setup's size menu and "choose:" hints, setup's argparse choices and --help (the
     family tables are built from these lists after the import), Catalog.resolve, the scan's sets, the launcher - sees the train's sizes, in module
-    mode and in program mode.  resolve_build, is_chips_build and build_repo stay upstream's: size_repository() judges a named third-party size
-    with them."""
-    return tuple(b for b in names if size_allowed(family_id, b))
+    mode and in program mode.  What was taken out is recorded for `strata` train-policy --show and the self-test.  resolve_build, is_chips_build and
+    build_repo stay upstream's: size_repository() judges a named third-party size with them."""
+    kept = tuple(b for b in names if size_allowed(family_id, b))
+    gone = [str(b) for b in names if b not in kept]
+    if gone:
+        taken = _left_out_sizes.setdefault(family_id, [])
+        taken.extend(n for n in gone if n not in taken)
+    return kept
 
 
 def _hook_glimmer_family(ns: dict) -> None:
@@ -1101,6 +1114,24 @@ def _hook_tier_update(ns: dict) -> None:
 
 def _hook_route_move(ns: dict) -> None:
     _one_family_command(ns, "route_move", "run_move", "moved")
+
+
+def _hook_catalog(ns: dict) -> None:
+    """`strata launch`'s catalog judges the pair it resolved (the reviewer's fallback for a surface the source filter leaves red): the Muse-Glimmer
+    family's BUILD_ALIASES answers a third-party alias spelling (CHIPS-ABLITERATED-..., GSQ-RCO-CHIPS-ABLITERATED-...) with its build even after the
+    public lists are filtered, and resolve() returns any truthy result.  The alias table stays whole so that size_repository() keeps judging a named
+    third-party size with it; here the resolved pair is judged instead, and one the train does not offer leaves as the Terminal's ordinary "there is
+    no model called" error, with nothing planned or fetched."""
+    _need(ns, "catalog")
+
+    def resolve(upstream):
+        def resolve(self, model, family=None):
+            pair = upstream(self, model, family)
+            if pair and not size_allowed(pair[0], pair[1]):
+                raise ValueError(f"There is no model called '{model}'.")
+            return pair
+        return resolve
+    _wrap_method(ns["Catalog"], "resolve", resolve)
 
 
 # ---- strata_cli/launch/custom.py
@@ -1863,7 +1894,7 @@ def _hook_inspect(ns: dict) -> None:
 
 
 _HOOKS = {"retired": _hook_retired, "models": _hook_models, "model_scan": _hook_model_scan, "netpolicy": _hook_netpolicy, "hy4_gguf": _hook_hy4_gguf,
-          "glimmer_family": _hook_glimmer_family, "nemochonk_family": _hook_nemochonk_family,
+          "glimmer_family": _hook_glimmer_family, "nemochonk_family": _hook_nemochonk_family, "catalog": _hook_catalog,
           "handover": _hook_handover, "drafting": _hook_drafting, "tier_update": _hook_tier_update, "route_move": _hook_route_move, "custom": _hook_custom,
           "setup": _hook_setup, "server": _hook_server, "mcp": _hook_mcp, "quantscope": _hook_quantscope, "inspect": _hook_inspect}
 
@@ -2071,6 +2102,15 @@ def show(out: Callable = print) -> int:
         out("  never used: " + ", ".join(net["denied_hosts"]))
     if policy["excluded"]:
         out("Refused by name: " + ", ".join(policy["excluded"]))
+    try:                                                  # the family hooks run at this import and record what the public size lists lose
+        import strata_control.glimmer_family              # noqa: F401
+        import strata_control.nemochonk_family            # noqa: F401
+    except Exception:                                 # noqa: BLE001 - a report, not a check: without the modules there is no sizes line
+        pass
+    left_out = left_out_sizes()
+    if left_out:
+        out("Sizes of the train's own families that the policy leaves out: "
+            + "; ".join(f"{fid}: {', '.join(names)}" for fid, names in sorted(left_out.items())))
     out(f"Policy file: {POLICY_FILE}")
     return 0
 
@@ -2653,6 +2693,14 @@ def _selftest_checks(allow_log: bool) -> list:
                 left = [b for b in getattr(mod, name) if not size_allowed(mod.FAMILY, b)]
                 if left:
                     return f"{mod.__name__}.{name} still holds {', '.join(map(str, left))}"
+        # a third-party name and every alias spelling of one: resolve_build may answer it (the alias table stays upstream's for the judgement),
+        # and what it answers has to be a size the train refuses
+        third = {nemochonk_family.FAMILY: (*nemochonk_family.CHIPS_BUILDS, "kujirachan-ultra", "kujirachan-compact", "chips-abliterated-ultra", "chips-abliterated-compact"),
+                 glimmer_family.FAMILY: tuple(sorted({n for a, b in glimmer_family.BUILD_ALIASES.items() if not size_allowed(glimmer_family.FAMILY, b) for n in (a, b)}))}
+        for mod, names in ((glimmer_family, third[glimmer_family.FAMILY]), (nemochonk_family, third[nemochonk_family.FAMILY])):
+            for name in names:
+                if size_allowed(mod.FAMILY, mod.resolve_build(name) or name):
+                    return f"{mod.__name__}.resolve_build({name!r}) resolves to a size the train offers"
         if names_left_out(glimmer_family.BY):
             return "glimmer_family.BY still names " + names_left_out(glimmer_family.BY)[0]
         entry = state["setup"].GLIMMER_FAMILIES.get(glimmer_family.FAMILY) if isinstance(getattr(state["setup"], "GLIMMER_FAMILIES", None), dict) else None
