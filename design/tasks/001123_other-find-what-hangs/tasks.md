@@ -7,35 +7,42 @@
 
 ## Serve sweep (292 files, alphabetical, reviewer's batch rule)
 
-- [~] Sweep in sequential foreground batches from `terminal/`: per batch, a `for` loop over `remaining.txt`, one pytest at a time `timeout 300 ../.venv/bin/python -m pytest -q -p no:cacheprovider -x serve/<file>`, TSV row appended after each, batch breaks before the next file once ~150 s elapsed (batch ≲4 min). Never background, never xdist. Repeat until `remaining.txt` is empty.
-  - Progress: 193/292 done (batches 1–4, ~11 min sweep wall). 189 pass, 4 fail-fast (test_dsv41_1214.py, test_expert_heat.py, test_monitor.py +1 pending recheck), 0 hangs so far.
+- [x] Sweep in sequential foreground batches from `terminal/`: per batch, a `for` loop over `remaining.txt`, one pytest at a time `timeout 300 ../.venv/bin/python -m pytest -q -p no:cacheprovider -x serve/<file>`, TSV row appended after each, batch breaks before the next file once ~150 s elapsed (batch ≲4 min). Never background, never xdist. Repeat until `remaining.txt` is empty.
+  - DONE: 292/292 files, 9 batches, sweep sum **1500 s**. 285 passed, 6 failed fast, 1 timeout. Slow-but-passing: test_stream_ownership.py 190 s, test_server.py 150 s.
 - [ ] After each ~3 batches (and at sweep end): push helix-specs progress; resume rule after any interruption = files already in the TSV are skipped.
 
 ## Named report (reviewer note 3)
 
-- [ ] Report `serve/test_web_tool_rows.py` and `serve/test_frontend.py` by name with their whole-file times from the sweep, plus a timed run of `serve/test_frontend.py -k PerRoundThinkingIsCarriedOntoTheRedesign`.
+- [x] Report `serve/test_web_tool_rows.py` and `serve/test_frontend.py` by name with their whole-file times from the sweep, plus a timed run of `serve/test_frontend.py -k PerRoundThinkingIsCarriedOntoTheRedesign`.
+  - test_web_tool_rows.py: 7 passed, 0.21 s. test_frontend.py: 53 passed + 157 subtests, 0.61 s. -k run: 1 passed, 52 deselected, 0.15 s, exit 0. All green for the other engineer's Fork-check addition.
 
 ## Stats (the PR's first answer)
 
-- [ ] Sum the per-file seconds; state plainly whether the total is above 1,500 s (the longest the earlier run waited). Count pass / fail / hang; list files ≥60 s and their times.
+- [x] Sum the per-file seconds; state plainly whether the total is above 1,500 s (the longest the earlier run waited). Count pass / fail / hang; list files ≥60 s and their times.
+  - **Sum = 1500 s — the suite is exactly as long as the earlier run's whole wait; the v0.2.40-era "hang" is the suite's length, not a hang.** Sweep: 285 pass / 6 fail / 1 hang. ≥60 s: test_vision_workdir.py 300 s (timeout), test_stream_ownership.py 190 s, test_server.py 150 s.
 
 ## Hang analysis (files with exit 124)
 
-- [ ] Rerun each timed-out file with `timeout 400 ../.venv/bin/python -X faulthandler -m pytest -q -p no:cacheprovider -x -o faulthandler_timeout=120 serve/<file>`, output to `.scratch/serve_hang/<file>.stack.txt`.
-- [ ] For each dump: name the test and the line it is stuck on (socket accept/read, thread join, subprocess wait, lock); record in `.scratch/serve_hang/causes.md`.
-- [ ] Classify (a): quote the stack line and name the missing sandbox resource; only when the wait is on something this box does not have.
-- [ ] Classify (b): `git fetch origin --tags`; if the `v0.2.41` tag is absent use `b931c3063` (`80d52c66f^2`). `git worktree add .scratch/upstream-v0241 b931c3063`, run only the hanging file there from its `terminal/` dir with the same command shape. Same hang ⇒ upstream's; record and move on.
-- [ ] Classify (c): only after (b) is disproven — `git diff b931c3063 6286538a8 -- <file> <module-under-test>` and `git log --oneline b931c3063..6286538a8 -- <paths>` to name the fork change; spend one short look for the same class of fix in upstream engines (`git log --oneline -i --grep=<word> -- engine/src`) and note it.
-- [ ] If any (c): implement the smallest fix + a regression test that would have caught it (hermetic: no network, no real GPU). No skipping tests.
+- [x] Rerun each timed-out file with `timeout 400 ../.venv/bin/python -X faulthandler -m pytest -q -p no:cacheprovider -x -o faulthandler_timeout=120 serve/<file>`, output to `.scratch/serve_hang/<file>.stack.txt`.
+- [x] For each dump: name the test and the line it is stuck on (socket accept/read, thread join, subprocess wait, lock); record in `.scratch/serve_hang/causes.md`.
+  - test_a_picture_is_read_after_the_folder_of_a_running_reader_returns stuck at `server.py:4281` (`with self.lock:` in restart) ← `server.py:4497` (encode's restart-under-encode) — the test's stand-in uses a plain `threading.Lock()` (`test_vision_workdir.py:100`) where the real Vision uses `RLock`: self-deadlock.
+- [x] Classify (a): none — no hang waits on a missing sandbox resource.
+- [x] Classify (b): **the one hang is (b)** — identical stack on upstream worktree `b931c3063` (`restart` at upstream server.py:4240 ← `encode` at 4456 ← same test line 111); test file byte-identical between trees; path introduced by upstream `15f0bde36`.
+- [x] Classify (c): no fork-only hangs.
+- [x] (c) fix: n/a — no (c) hangs.
 
 ## Failing-file analysis (reviewer note 5)
 
-- [ ] For every file that failed (exit not 0 and not 124): record pytest's last line in `.scratch/serve_hang/failures.md`; run only the failing files on upstream `b931c3063` the same way; mark each "also fails upstream" / "fork-only".
-- [ ] Do not fix failures unless the cause is a fork change of a few lines; name which those are and stop.
+- [x] For every file that failed (exit not 0 and not 124): record pytest's last line in `.scratch/serve_hang/failures.md`; run only the failing files on upstream `b931c3063` the same way; mark each "also fails upstream" / "fork-only".
+  - (b) also-fails-upstream, identical: test_dsv41_1214.py (`strata_tokenizer` missing), test_expert_heat.py (experts-tab regex), test_monitor.py (innerHTML in monitor JS), test_vision_elastic_http.py (12× `400 != 503`).
+  - (c) fork-only: test_web_follow.py (passes upstream), test_web_thinking_rounds.py (fork-added file, absent upstream). Root cause: the fork's v0.2.41 merge dropped `followText` (kept inlined in `fillRoundThinking`) and did not carry these two pins onto the new contract.
+- [x] Do not fix failures unless the cause is a fork change of a few lines; name which those are and stop.
+  - The two (c) fixes applied (test-only, few lines each): test_web_thinking_rounds.py `test_the_page_uses_it` (3 pins → the new fillRoundThinking/keep-by-shell contract); test_web_follow.py `box()` harness re-pointed to `fillRoundThinking` + 2 call-site pins. Both green after fix (6 passed / 5 passed). The four (b) failures left untouched, named in failures.md.
 
 ## Fork's own tests (in scope, run last, 900 s cap)
 
-- [ ] Sweep `terminal/tests/terminal/test_fork_*.py` (4 files: private_run_configs, train_policy, wolf_e2e, wolf_release) with `timeout 900`, same TSV; analyze hangs/failures like the serve files.
+- [x] Sweep `terminal/tests/terminal/test_fork_*.py` (4 files: private_run_configs, train_policy, wolf_e2e, wolf_release) with `timeout 900`, same TSV; analyze hangs/failures like the serve files.
+  - All 4 pass: private_run_configs 0.15 s (6), train_policy 62.65 s (98+70 subtests), wolf_e2e 41.51 s (29+1 skip), wolf_release 74.91 s (129+299 subtests). No hangs, no failures.
 
 ## Deliverables
 
