@@ -380,6 +380,9 @@ option, with one log line. While the conversation's memory grows, the engine nee
 and the new room for a moment, so the free memory can dip below the reserve until the copy
 is done.
 
+The number is a target and not exact. On an RTX 5060 Ti 16 GB, after a prompt of 3,000 tokens,
+`nvidia-smi` showed 1,941 MiB free with `--vram-reserve-mib 2048` and 405 MiB without the option.
+
 ## Picking it from the Terminal (launch, TUI, setup)
 
 The Terminal picks these knobs up, so you never hand-edit a run config to use them:
