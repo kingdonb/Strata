@@ -256,6 +256,21 @@ usual case, a permanent runner is the next step; it is not set up today.
 miss: `test_fork_wolf_e2e.py` had failed since the v0.2.38 sync, and the Wolf workflow runs that file with
 `continue-on-error`, so nothing had shown it. **Not measured:** what it would have caught on earlier pull requests.
 
+**Measured: how long the serve suite takes, and what blocked it** (2026-12-23, commit `6286538a8`, the Helix sandbox:
+12 cores, Python 3.13.7, no GPU used). `python tools/check --only py-serve` had given no result after 1,500 seconds.
+Two things were behind it:
+
+- The 292 files of `terminal/serve/` are about 1,200 seconds of work, one file at a time.
+- `test_vision_workdir.py`, file 263, never ended. Its stand-in reader took a plain `Lock` where the real one takes an
+  `RLock`, so it waited for itself. This is upstream's test and it hangs on upstream's v0.2.41 too. The fork carries
+  the one line of upstream's open pull request #11035, word for word, so that a later sync merges cleanly.
+
+With that line one full run ends after 1,183 seconds, inside the step's 1,800: 3,676 passed, 44 skipped, 17 failed in
+six files. Two of the six are the fork's page tests, which #194 repairs. The other four fail on upstream's v0.2.41 as
+well, each because the test no longer fits upstream's own code: `test_dsv41_1214.py`, `test_expert_heat.py`,
+`test_monitor.py` and `test_vision_elastic_http.py`. They are not changed here. 283 of the 292 files pass in under 60
+seconds each; `test_server.py` needs 150 and `test_stream_ownership.py` 190.
+
 Steps 2 and 3 were run on an Apple M2 with the steps' own text, not yet on GitHub. Step 2 compiled 2,197 files in 3.3
 to 4.5 seconds (Python 3.12.13, five runs). On the files of `80d52c66f` it failed and named
 `terminal/strata_cli/launch/catalog.py`, line 715, `'(' was never closed`. Step 3 checked 186 files in 5.3 seconds
