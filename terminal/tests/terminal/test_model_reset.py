@@ -178,9 +178,11 @@ class Apply(unittest.TestCase):
     def test_nothing_is_removed_when_the_copy_cannot_be_made(self):
         with tempfile.TemporaryDirectory() as d:
             path, _cfg = make_install(Path(d))
-            with mock.patch.object(Path, "write_bytes", side_effect=OSError(13, "denied")):
+            # kingdonb fork: the copy keeps the config's file mode, so it is made by private_config and not by Path.write_bytes
+            with mock.patch.object(model_reset.private_config, "copy_keeping_mode", side_effect=OSError(13, "denied")) as copy:
                 with self.assertRaises(OSError):
                     model_reset.apply(path, setup_module=FakeSetup())
+            copy.assert_called_once()
             self.assertTrue(path.exists())
 
 
