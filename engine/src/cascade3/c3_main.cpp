@@ -3084,6 +3084,14 @@ public:
             if (note[0] != '\0') err += std::string(" (") + note + ")";
             return false;
         }
+        if (gpu::bridge::c3_gpu_bridge_last_logits_nonfinite(eng_)) {
+            // F5: the row had a non-finite logit - refuse like the CPU road (both the
+            // on-card pick and the staged-row fallback road carry the flag), and the slot
+            // is dirty (the step moved the state forward).
+            err = "non_finite_logits";
+            slot_dirty_[static_cast<size_t>(slot)] = 1;
+            return false;
+        }
         if (tok >= 0) {
             out = tok;
             return true;
@@ -4465,8 +4473,11 @@ private:
     // A free device buffer pair for the slot's next save: off the free list when one waits,
     // else a fresh cudaMalloc'd pair - or, at pool capacity with nothing free, the ring's LRU
     // entry's pair (the ring is evicted here so the pool never exceeds the ring capacity).
-    bool take_ckpt_pair_(size_t& pair_out, std::string& err) {
+    // *was_oom (nullable) says the fresh alloc ran out of memory - the final save's road
+    // branches on it (F6); the interior save ignores it.
+    bool take_ckpt_pair_(size_t& pair_out, std::string& err, bool* was_oom = nullptr) {
         const size_t slot = static_cast<size_t>(cur_slot_);
+        if (was_oom != nullptr) *was_oom = false;
         CkptPool& pool = ckpt_pools_[slot];
         if (!pool.free_pairs.empty()) {
             pair_out = pool.free_pairs.back();
@@ -4490,6 +4501,7 @@ private:
                 cudaGetLastError();  // the failed malloc's sticky last-error: the caller
                                      // handles the skip (it only logs), so the next
                                      // healthy launch must not report it
+                if (was_oom != nullptr) *was_oom = true;
                 err = std::string("gpu prefix-cache checkpoint alloc: ") +
                       cudaGetErrorString(rc);
                 return false;
@@ -4512,9 +4524,32 @@ private:
     bool save_slot_checkpoint_(const std::vector<int>& tokens, std::string& err) {
         const size_t slot = static_cast<size_t>(cur_slot_);
         size_t pair = 0;
-        if (!take_ckpt_pair_(pair, err)) {
+        bool was_oom = false;
+        bool have_pair = take_ckpt_pair_(pair, err, &was_oom);
+        if (!have_pair) {
             if (c3_gpu_fatal_text(err)) c3_die_gpu_fatal(err);
-            return false;
+            // F6: the prompt was read to its end - the client's tokens are already good - so
+            // an out-of-memory pair allocation must not fail the request.  The shared
+            // decision (c3_prefix_cache.hpp): reuse the oldest saved state of the same slot,
+            // or skip the save with one log line; every other error keeps its road.
+            const auto decision = c3_ckpt_pair_failure_decision(
+                true, was_oom, !slot_rings_[slot].entries.empty());
+            if (decision == C3CkptPairDecision::ReuseOldest) {
+                size_t dropped = kC3PrefixRingNoTag;
+                if (c3_ring_evict_lru(slot_rings_[slot], &dropped)) {
+                    ckpt_pools_[slot].free_pairs.push_back(dropped);
+                    std::fprintf(stderr, "[c3] prefix_cache: turn checkpoint reuses the oldest "
+                                         "saved state of the slot (the pair alloc ran out of "
+                                         "memory)\n");
+                    have_pair = take_ckpt_pair_(pair, err);  // the freed pair is on the free list
+                }
+            }
+            if (!have_pair) {
+                if (decision == C3CkptPairDecision::Fail) return false;
+                std::fprintf(stderr, "[c3] prefix_cache: turn checkpoint skipped: %s\n",
+                             err.c_str());
+                return true;  // the request is answered; the next turn re-reads more, but correctly
+            }
         }
         float* conv = ckpt_pools_[slot].conv[pair];
         float* ssm = ckpt_pools_[slot].ssm[pair];
@@ -4561,6 +4596,8 @@ private:
             std::string alloc_err;
             if (!take_ckpt_pair_(pair, alloc_err)) {
                 if (c3_gpu_fatal_text(alloc_err)) c3_die_gpu_fatal(alloc_err);
+                // The interior save never evicts a turn checkpoint: the shared decision's
+                // final_save=false road (c3_prefix_cache.hpp) is Skip - the log line and on.
                 std::fprintf(stderr, "[c3] prefix_cache: interior checkpoint skipped: %s\n",
                              alloc_err.c_str());
                 return;
@@ -4797,6 +4834,13 @@ private:
             if (note[0] != '\0') err += std::string(" (") + note + ")";
             return false;
         }
+        if (gpu::bridge::c3_gpu_bridge_last_logits_nonfinite(eng_)) {
+            // F5: the row had a non-finite logit - refuse like the CPU road (the token is
+            // not trustworthy), and the slot is dirty (the step moved the state forward).
+            err = "non_finite_logits";
+            slot_dirty_[static_cast<size_t>(slot)] = 1;
+            return false;
+        }
         return true;
     }
 
@@ -4833,6 +4877,13 @@ private:
                        "routed expert)";
             const char* note = gpu::bridge::c3_gpu_bridge_last_note(eng_);
             if (note[0] != '\0') err += std::string(" (") + note + ")";
+            return false;
+        }
+        if (gpu::bridge::c3_gpu_bridge_last_logits_nonfinite(eng_)) {
+            // F5: the chunk's tail row had a non-finite logit - refuse like the CPU road,
+            // and the slot is dirty (the chunk moved the state forward).
+            err = "non_finite_logits";
+            slot_dirty_[static_cast<size_t>(slot)] = 1;
             return false;
         }
         return true;

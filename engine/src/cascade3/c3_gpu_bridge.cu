@@ -165,6 +165,12 @@ void c3_gpu_bridge_set_kv_pos(C3GpuBridge engine, int slot, int pos) {
     impl(engine).set_kv_pos(slot, pos);
 }
 
+// The F5 flag: the last tail readback's row carried a non-finite logit (fresh per step).
+int c3_gpu_bridge_last_logits_nonfinite(C3GpuBridge engine) {
+    if (engine == nullptr) return 0;
+    return impl(engine).last_logits_nonfinite() ? 1 : 0;
+}
+
 // The host-RAM conversation snapshot's copy halves (c3_host_snap_cache.hpp's callers).
 
 int c3_gpu_bridge_save_slot_states_host(C3GpuBridge engine, int slot, void* dst_conv_host,

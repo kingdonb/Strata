@@ -515,6 +515,7 @@ struct C3GpuTrunkDeviceWeights {
 struct C3GpuArgmaxPartial {
     float v;
     int i;
+    int non_finite;  // the block's OR of !isfinite over its logits share (the F5 flag)
 };
 
 // The argmax reduction stops at this many blocks (the final kernel scans them in one
@@ -611,12 +612,14 @@ __global__ void c3_gpu_kv_append_bf16_dev_kernel(__nv_bfloat16* __restrict__ cac
 __global__ void c3_gpu_moe_combine_kernel(const float* obuf, const float* shared_out, const float* w,
                                           float* out, int d_model, int top_k);
 __global__ void c3_gpu_argmax_partial_kernel(const float* logits, C3GpuArgmaxPartial* partials, int n);
-__global__ void c3_gpu_argmax_final_kernel(const C3GpuArgmaxPartial* partials, int* out, int n_partials);
+__global__ void c3_gpu_argmax_final_kernel(const C3GpuArgmaxPartial* partials, int* out,
+                                           int* nf_out, int n_partials);
 
 // ---- the sampled decode's kernels (definitions in c3_gpu_engine.cu) ----
 
 __global__ void c3_gpu_sample_max_final_kernel(const C3GpuArgmaxPartial* partials,
-                                               C3GpuSampleState* state, int n_partials);
+                                               C3GpuSampleState* state, int* nf_out,
+                                               int n_partials);
 __global__ void c3_gpu_sample_sum_kernel(const float* __restrict__ logits,
                                          C3GpuSampleState* __restrict__ state,
                                          C3GpuSampleCand* __restrict__ cand, float inv_t,
@@ -634,7 +637,7 @@ __global__ void c3_gpu_sample_pick_kernel(C3GpuSampleState* __restrict__ state,
 cudaError_t c3_gpu_run_sample_kernels(const float* logits, int n, const C3SampleParams& p, float u,
                                       C3GpuArgmaxPartial* partials, int n_blocks,
                                       C3GpuSampleState* state, C3GpuSampleCand* cand, int* out,
-                                      cudaStream_t stream);
+                                      int* nf_out, cudaStream_t stream);
 
 // ---- the chunked prefill's kernels (definitions in c3_gpu_engine.cu) ----
 
@@ -1022,6 +1025,14 @@ public:
     bool cpu_miss_active() const { return cpu_miss_active_; }
     int cpu_miss_threads() const { return cpu_miss_threads_; }
 
+    // The F5 flag, read by the caller right after the step's sync: the tail's row carried a
+    // non-finite logit (the CPU road's non_finite_logits shape).  Fresh per step: every tail
+    // road leaves exactly one value here (the device flag's copy beside the token, the host
+    // scan on the staged-row road, or an explicit clear when no logits ran).
+    bool last_logits_nonfinite() const {
+        return h_stage_ != nullptr && h_stage_[C3MoeDims::kTopK + 1] != 0;
+    }
+
     // The prefill-side hybrid's threshold (0 = the prefill path dormant); the startup log
     // reads it beside the decode cpu-miss state.
     int cpu_prefill_max_tokens() const { return cpu_prefill_max_tokens_; }
@@ -1173,6 +1184,8 @@ private:
     float* d_logits_ = nullptr;              // [kC3GpuVocab]
     C3GpuArgmaxPartial* d_argmax_partials_ = nullptr;  // [argmax_blocks_]
     int* d_argmax_out_ = nullptr;            // [1]
+    int* d_logits_nonfinite_ = nullptr;      // [1]: the tail's row non-finite flag (F5),
+                                             // overwritten by the final kernels every step
 
     // The sampled decode's scratch (the on-card sampler, decode_step_sample_gpu): the
     // step's scalars (one 16-byte struct: sum / count / zmax - the reset is one memset)

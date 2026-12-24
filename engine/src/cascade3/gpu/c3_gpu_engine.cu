@@ -287,13 +287,14 @@ cudaError_t c3_gpu_launch_moe_combine(const float* obuf, const float* shared_out
 }
 
 cudaError_t c3_gpu_launch_argmax(const float* logits, int n, C3GpuArgmaxPartial* partials,
-                                 int n_blocks, int* out, cudaStream_t stream) {
+                                 int n_blocks, int* out, int* nf_out, cudaStream_t stream) {
     if (logits == nullptr || partials == nullptr || out == nullptr || n <= 0 || n_blocks <= 0 ||
         n_blocks > kC3GpuMaxArgmaxBlocks)
         return cudaErrorInvalidValue;
     c3_gpu_argmax_partial_kernel<<<dim3((unsigned)n_blocks), dim3(256), 0, stream>>>(logits, partials, n);
     C3_GPU_CUDA_CHECK(cudaGetLastError());
-    c3_gpu_argmax_final_kernel<<<dim3(1), dim3((unsigned)n_blocks), 0, stream>>>(partials, out, n_blocks);
+    c3_gpu_argmax_final_kernel<<<dim3(1), dim3((unsigned)n_blocks), 0, stream>>>(
+        partials, out, nf_out, n_blocks);
     return cudaGetLastError();
 }
 
@@ -683,11 +684,14 @@ __global__ void c3_gpu_argmax_partial_kernel(const float* __restrict__ logits,
                                              C3GpuArgmaxPartial* __restrict__ partials, int n) {
     __shared__ float s_v[32];
     __shared__ int s_i[32];
+    __shared__ int s_nf[32];
     float best_v = __int_as_float(0xff800000);  // -inf
     int best_i = -1;
+    int nf = 0;  // this thread's share of the row's non-finite logits (the F5 flag)
     const int stride = gridDim.x * blockDim.x;
     for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += stride) {
         const float v = logits[i];
+        if (!isfinite(v)) nf = 1;  // the flag rides the same read every logit already gets
         if (c3_gpu_argmax_better(v, i, best_v, best_i)) {
             best_v = v;
             best_i = i;
@@ -697,6 +701,7 @@ __global__ void c3_gpu_argmax_partial_kernel(const float* __restrict__ logits,
     for (int off = 16; off > 0; off >>= 1) {
         const float ov = __shfl_down_sync(0xffffffffu, best_v, off);
         const int oi = __shfl_down_sync(0xffffffffu, best_i, off);
+        nf |= __shfl_down_sync(0xffffffffu, nf, off);
         if (c3_gpu_argmax_better(ov, oi, best_v, best_i)) {
             best_v = ov;
             best_i = oi;
@@ -707,22 +712,28 @@ __global__ void c3_gpu_argmax_partial_kernel(const float* __restrict__ logits,
     if (lane == 0) {
         s_v[warp] = best_v;
         s_i[warp] = best_i;
+        s_nf[warp] = nf;
     }
     __syncthreads();
     if (threadIdx.x == 0) {
         const int warps = ((int)blockDim.x + 31) >> 5;
-        for (int wi = 1; wi < warps; ++wi)
+        int block_nf = s_nf[0];
+        for (int wi = 1; wi < warps; ++wi) {
+            block_nf |= s_nf[wi];
             if (c3_gpu_argmax_better(s_v[wi], s_i[wi], best_v, best_i)) {
                 best_v = s_v[wi];
                 best_i = s_i[wi];
             }
+        }
         partials[blockIdx.x].v = best_v;
         partials[blockIdx.x].i = best_i;
+        partials[blockIdx.x].non_finite = block_nf;
     }
 }
 
 __global__ void c3_gpu_argmax_final_kernel(const C3GpuArgmaxPartial* __restrict__ partials,
-                                           int* __restrict__ out, int n_partials) {
+                                           int* __restrict__ out, int* __restrict__ nf_out,
+                                           int n_partials) {
     __shared__ float s_v[kC3GpuMaxArgmaxBlocks];
     __shared__ int s_i[kC3GpuMaxArgmaxBlocks];
     const int tid = threadIdx.x;
@@ -736,14 +747,19 @@ __global__ void c3_gpu_argmax_final_kernel(const C3GpuArgmaxPartial* __restrict_
     s_i[tid] = best_i;
     __syncthreads();
     if (tid == 0) {
-        for (int p = 1; p < n_partials; ++p)
-            if (c3_gpu_argmax_better(s_v[p], s_i[p], best_v, best_i)) {
+        int nf = 0;  // the row's non-finite OR, from the partials (every logit was read)
+        for (int p = 0; p < n_partials; ++p) {
+            nf |= partials[p].non_finite;
+            if (p > 0 && c3_gpu_argmax_better(s_v[p], s_i[p], best_v, best_i)) {
                 best_v = s_v[p];
                 best_i = s_i[p];
             }
+        }
         // A NaN logit never wins a comparison (as in the CPU scan); the degenerate
-        // nothing-won case answers token 0, the CPU's answer for an empty best.
+        // nothing-won case answers token 0, the CPU's answer for an empty best.  The flag
+        // is what lets the host refuse the whole row (the CPU road's non_finite_logits).
         out[0] = best_i < 0 ? 0 : best_i;
+        if (nf_out != nullptr) *nf_out = nf;
     }
 }
 
@@ -763,7 +779,7 @@ __global__ void c3_gpu_argmax_final_kernel(const C3GpuArgmaxPartial* __restrict_
 // same shape the greedy final kernel runs, keeping the float).
 __global__ void c3_gpu_sample_max_final_kernel(const C3GpuArgmaxPartial* __restrict__ partials,
                                                C3GpuSampleState* __restrict__ state,
-                                               int n_partials) {
+                                               int* __restrict__ nf_out, int n_partials) {
     __shared__ float s_v[kC3GpuMaxArgmaxBlocks];
     const int tid = threadIdx.x;
     float best = __int_as_float(0xff800000);  // -inf
@@ -771,9 +787,13 @@ __global__ void c3_gpu_sample_max_final_kernel(const C3GpuArgmaxPartial* __restr
     s_v[tid] = best;
     __syncthreads();
     if (tid == 0) {
-        for (int p = 1; p < n_partials; ++p)
-            if (s_v[p] > best) best = s_v[p];
+        int nf = 0;  // the row's non-finite OR, from the partials (every logit was read)
+        for (int p = 0; p < n_partials; ++p) {
+            nf |= partials[p].non_finite;
+            if (p > 0 && s_v[p] > best) best = s_v[p];
+        }
         state->zmax = best;
+        if (nf_out != nullptr) *nf_out = nf;
     }
 }
 
@@ -970,7 +990,7 @@ __global__ void c3_gpu_sample_pick_kernel(C3GpuSampleState* __restrict__ state,
 cudaError_t c3_gpu_run_sample_kernels(const float* logits, int n, const C3SampleParams& p, float u,
                                       C3GpuArgmaxPartial* partials, int n_blocks,
                                       C3GpuSampleState* state, C3GpuSampleCand* cand, int* out,
-                                      cudaStream_t stream) {
+                                      int* nf_out, cudaStream_t stream) {
     if (logits == nullptr || partials == nullptr || state == nullptr || cand == nullptr ||
         out == nullptr || stream == nullptr || n <= 0 || n_blocks <= 0 ||
         n_blocks > kC3GpuMaxArgmaxBlocks)
@@ -980,6 +1000,7 @@ cudaError_t c3_gpu_run_sample_kernels(const float* logits, int n, const C3Sample
     c3_gpu_argmax_partial_kernel<<<dim3((unsigned)n_blocks), dim3(256), 0, stream>>>(logits, partials, n);
     C3_GPU_CUDA_CHECK(cudaGetLastError());
     c3_gpu_sample_max_final_kernel<<<dim3(1), dim3((unsigned)n_blocks), 0, stream>>>(partials, state,
+                                                                                     nf_out,
                                                                                      n_blocks);
     C3_GPU_CUDA_CHECK(cudaGetLastError());
     c3_gpu_sample_sum_kernel<<<dim3(kC3SampleBlocks), dim3(256), 0, stream>>>(
@@ -2193,6 +2214,9 @@ cudaError_t C3GpuEngine::init(const C3GpuConfig& cfg, int resident_expert_slots,
         C3_GPU_CUDA_CHECK(alloc_dev_((void**)&d_argmax_partials_,
                                      (size_t)argmax_blocks_ * sizeof(C3GpuArgmaxPartial)));
         C3_GPU_CUDA_CHECK(alloc_dev_((void**)&d_argmax_out_, sizeof(int)));
+        // The F5 flag's device slot: the final kernels overwrite it every step (no memset
+        // needed), the tail readback copies it beside the token.
+        C3_GPU_CUDA_CHECK(alloc_dev_((void**)&d_logits_nonfinite_, sizeof(int)));
         // The sampled decode's scratch: one 16-byte state struct (sum / count / zmax - a
         // step resets it with one memset) and the candidate pairs past the cutoff.
         C3_GPU_CUDA_CHECK(alloc_dev_((void**)&d_sample_state_, sizeof(C3GpuSampleState)));
@@ -2284,8 +2308,10 @@ cudaError_t C3GpuEngine::init(const C3GpuConfig& cfg, int resident_expert_slots,
 
     // The pinned side: the readback stage and the expert backing store (the plan's
     // "pinned host RAM"; the engine pins every expert, so an eviction never writes back).
+    // The stage holds the routing ids [0, kTopK), the token at kTopK and the F5 flag at
+    // kTopK + 1.
     const cudaError_t stage_rc = cudaHostAlloc((void**)&h_stage_,
-                                               sizeof(int) * (size_t)(E::kTopK + 1),
+                                               sizeof(int) * (size_t)(E::kTopK + 2),
                                                cudaHostAllocDefault);
     if (stage_rc != cudaSuccess) {
         err = std::string("c3 gpu engine: pinning the readback stage failed: ") +
@@ -2293,7 +2319,7 @@ cudaError_t C3GpuEngine::init(const C3GpuConfig& cfg, int resident_expert_slots,
         destroy();
         return stage_rc;
     }
-    pinned_bytes_ += sizeof(int) * (size_t)(E::kTopK + 1);
+    pinned_bytes_ += sizeof(int) * (size_t)(E::kTopK + 2);
     // The chunk's pinned stage: the H2D token ids, then (per MoE block) the D2H'd routing
     // ids, the two H2D'd permutation halves, and the prefill hybrid's light-perm tail.
     const size_t stage_chunk_ints = (size_t)max_chunk_ * (size_t)(1 + 4 * E::kTopK);
@@ -2574,7 +2600,8 @@ void C3GpuEngine::destroy() {
                         d_vec_bf16_,   d_ip_,      d_attn_q_,      d_attn_heads_, d_attn_k_,
                         d_attn_v_,     d_gate_logits_, d_gate_scores_, d_expert_ids_,
                         d_expert_weights_, d_moe_obuf_,    d_moe_h_,      d_moe_h_bf16_,
-                        d_logits_,     (void*)d_argmax_partials_, d_argmax_out_, d_mamba_conv_,
+                        d_logits_,     (void*)d_argmax_partials_, d_argmax_out_,
+                        (void*)d_logits_nonfinite_, d_mamba_conv_,
                         (void*)d_sample_state_, (void*)d_sample_cand_,
                         d_mamba_ssm_,  (void*)d_kv_, (void*)d_kvq_data_, (void*)d_kvq_scale_,
                         (void*)d_expert_pool_,
@@ -2614,6 +2641,7 @@ void C3GpuEngine::destroy() {
     d_logits_ = nullptr;
     d_argmax_partials_ = nullptr;
     d_argmax_out_ = nullptr;
+    d_logits_nonfinite_ = nullptr;
     d_sample_state_ = nullptr;
     d_sample_cand_ = nullptr;
     d_mamba_conv_ = nullptr;
@@ -3765,7 +3793,8 @@ cudaError_t C3GpuEngine::enqueue_tail_(int tail_idx, cudaStream_t stream) {
         // The sampled path: the whole row comes back (512 KiB into the pinned stage), the
         // argmax kernels are skipped - the caller reads host_logits() and samples on the
         // host (temperature / top_k / top_p / seed, gpu/c3_gpu_sampling.hpp).  *out_token
-        // carries no pick here.
+        // carries no pick here.  (The F5 flag is scanned on the host after the sync -
+        // no argmax kernels ran on this road.)
         C3_GPU_CUDA_CHECK(cudaMemcpyAsync(h_logits_, d_logits_,
                                           sizeof(float) * (size_t)kC3GpuVocab,
                                           cudaMemcpyDeviceToHost, stream));
@@ -3773,9 +3802,13 @@ cudaError_t C3GpuEngine::enqueue_tail_(int tail_idx, cudaStream_t stream) {
     }
     if (tail_idx == 1) {
         C3_GPU_CUDA_CHECK(c3_gpu_launch_argmax(d_logits_, kC3GpuVocab, d_argmax_partials_,
-                                               argmax_blocks_, d_argmax_out_, stream));
+                                               argmax_blocks_, d_argmax_out_,
+                                               d_logits_nonfinite_, stream));
         C3_GPU_CUDA_CHECK(cudaMemcpyAsync(h_stage_ + E::kTopK, d_argmax_out_, sizeof(int),
                                           cudaMemcpyDeviceToHost, stream));
+        // The F5 flag rides the same sync (one more 4-byte copy, no new synchronize).
+        C3_GPU_CUDA_CHECK(cudaMemcpyAsync(h_stage_ + E::kTopK + 1, d_logits_nonfinite_,
+                                          sizeof(int), cudaMemcpyDeviceToHost, stream));
         return cudaSuccess;
     }
     return cudaSuccess;  // 3 = SampleGpu: the sampler kernels stay outside the graph
@@ -3976,8 +4009,10 @@ cudaError_t C3GpuEngine::decode_step_impl_(int slot, int token, int* out_token, 
     }
     if (tail_idx == 0) {
         // No readback on this road: d_x_ leaves the step holding the full pre-final-norm
-        // residual stream (debug_read_hidden's contract).
+        // residual stream (debug_read_hidden's contract).  No logits this step: clear the
+        // F5 flag so no stale flag can survive into the caller's check.
         *out_token = 0;
+        h_stage_[E::kTopK + 1] = 0;
         kv_pos_[(size_t)slot] = pos + 1;
         return cudaSuccess;
     }
@@ -3990,9 +4025,12 @@ cudaError_t C3GpuEngine::decode_step_impl_(int slot, int token, int* out_token, 
         C3_GPU_CUDA_CHECK(c3_gpu_run_sample_kernels(d_logits_, kC3GpuVocab, *params, u,
                                                     d_argmax_partials_, argmax_blocks_,
                                                     d_sample_state_, d_sample_cand_, d_argmax_out_,
-                                                    stream));
+                                                    d_logits_nonfinite_, stream));
         C3_GPU_CUDA_CHECK(cudaMemcpyAsync(h_stage_ + E::kTopK, d_argmax_out_, sizeof(int),
                                           cudaMemcpyDeviceToHost, stream));
+        // The F5 flag rides the same sync (one more 4-byte copy, no new synchronize).
+        C3_GPU_CUDA_CHECK(cudaMemcpyAsync(h_stage_ + E::kTopK + 1, d_logits_nonfinite_,
+                                          sizeof(int), cudaMemcpyDeviceToHost, stream));
         C3_GPU_CUDA_CHECK(cudaStreamSynchronize(stream));
         *out_token = h_stage_[E::kTopK];
         if (*out_token < 0) {
@@ -4008,7 +4046,15 @@ cudaError_t C3GpuEngine::decode_step_impl_(int slot, int token, int* out_token, 
     if (tail_idx == 2) {
         // The sampled path: the caller reads host_logits() and samples on the host
         // (temperature / top_k / top_p / seed, gpu/c3_gpu_sampling.hpp); *out_token
-        // carries no pick here.
+        // carries no pick here.  The F5 flag: no argmax kernels ran on this road, so the
+        // staged row is scanned on the host (it is already here; no new synchronize).
+        int nf = 0;
+        for (int i = 0; i < kC3GpuVocab; ++i)
+            if (!isfinite(h_logits_[i])) {
+                nf = 1;
+                break;
+            }
+        h_stage_[E::kTopK + 1] = nf;
         *out_token = 0;
         kv_pos_[(size_t)slot] = pos + 1;
         return cudaSuccess;
@@ -4594,9 +4640,12 @@ cudaError_t C3GpuEngine::prefill_chunk(int slot, const int* tokens, int n_tokens
         C3_GPU_CUDA_CHECK(c3_gpu_run_sample_kernels(d_logits_, kC3GpuVocab, *sample, u,
                                                     d_argmax_partials_, argmax_blocks_,
                                                     d_sample_state_, d_sample_cand_, d_argmax_out_,
-                                                    stream));
+                                                    d_logits_nonfinite_, stream));
         C3_GPU_CUDA_CHECK(cudaMemcpyAsync(h_stage_ + E::kTopK, d_argmax_out_, sizeof(int),
                                           cudaMemcpyDeviceToHost, stream));
+        // The F5 flag rides the same sync (one more 4-byte copy, no new synchronize).
+        C3_GPU_CUDA_CHECK(cudaMemcpyAsync(h_stage_ + E::kTopK + 1, d_logits_nonfinite_,
+                                          sizeof(int), cudaMemcpyDeviceToHost, stream));
         C3_GPU_CUDA_CHECK(cudaStreamSynchronize(stream));
         *out_last_token = h_stage_[E::kTopK];
         if (*out_last_token < 0) {
@@ -4608,8 +4657,11 @@ cudaError_t C3GpuEngine::prefill_chunk(int slot, const int* tokens, int n_tokens
         return cudaSuccess;
     }
     C3_GPU_CUDA_CHECK(c3_gpu_launch_argmax(d_logits_, kC3GpuVocab, d_argmax_partials_, argmax_blocks_,
-                                           d_argmax_out_, stream));
+                                           d_argmax_out_, d_logits_nonfinite_, stream));
     C3_GPU_CUDA_CHECK(cudaMemcpyAsync(h_stage_ + E::kTopK, d_argmax_out_, sizeof(int),
+                                      cudaMemcpyDeviceToHost, stream));
+    // The F5 flag rides the same sync (one more 4-byte copy, no new synchronize).
+    C3_GPU_CUDA_CHECK(cudaMemcpyAsync(h_stage_ + E::kTopK + 1, d_logits_nonfinite_, sizeof(int),
                                       cudaMemcpyDeviceToHost, stream));
     C3_GPU_CUDA_CHECK(cudaStreamSynchronize(stream));
     *out_last_token = h_stage_[E::kTopK];

@@ -196,6 +196,10 @@ int c3_gpu_bridge_restore_host_snap_slot(C3GpuBridge engine, int slot, const voi
 // the caller only ever sets a position the slot has actually reached).
 void c3_gpu_bridge_set_kv_pos(C3GpuBridge engine, int slot, int pos);
 
+// The F5 flag: the last tail readback's row carried a non-finite logit (fresh per step; the
+// caller reads it right after the step's sync and refuses the row like the CPU road does).
+int c3_gpu_bridge_last_logits_nonfinite(C3GpuBridge engine);
+
 // The one entry point a serving loop calls: one token through the whole trunk for one
 // slot, on `stream`, writing the greedy argmax token id to *out_token.  The slot's Mamba-2
 // states and KV planes advance; reset_slot rewinds a request's slot before its first call.
