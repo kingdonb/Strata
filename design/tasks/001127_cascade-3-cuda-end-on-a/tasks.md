@@ -33,53 +33,56 @@ turns are short — tick items as they land.
 > the CUDA compile/on-card checks below belong to PR 1.
 
 ## F3 — Dirty-slot stash refusal
-- [ ] Extract the live-stash eligibility rule into `c3_host_snap_cache.hpp`
+- [x] Extract the live-stash eligibility rule into `c3_host_snap_cache.hpp`
       (kv_pos, live_size, dirty, budget) and extend `c3_host_snap_cache_test.cpp`
-- [ ] Add the per-slot dirty flag to GpuEngine: set false on any failed bridge call in a
-      step; cleared by a successful `reset_slot_`; the live-stash branch refuses a dirty
-      slot with one log line
+      — the anti-swap test: dirty=true must refuse even with agreeing lengths
+- [x] Add the per-slot dirty flag to GpuEngine: any failed step call sets it TRUE
+      (decode/prefill/sample/the ring-hit restore); cleared by a successful `reset_slot_`,
+      a successful ring-hit restore, a successful host-snap restore, and a completed
+      prefill call; the live-stash branch refuses a dirty slot with one log line
 
 ## F4 — Failed restore leaves the reset state
-- [ ] In the .cu engine's restore path: on any failure after the Mamba-2 write, re-zero
-      the slot's Mamba-2 pools (engine-level all-or-nothing; update `restore_host_snap_`'s
-      comment; caller-side reset only if the user answered open question 1 with the
-      ticket's wording)
-- [ ] Add the `test_fail_restore_kv_copy()` hook in the style of `test_fail_prefix_copy()`
+- [x] Engine-level all-or-nothing restore (`C3GpuEngine::restore_host_snap_slot` + the
+      bridge `c3_gpu_bridge_restore_host_snap_slot`): on any failure the Mamba-2 pools are
+      re-zeroed; if the re-zero itself fails the status is >0 and the caller FAILS the
+      request and marks the slot dirty (the reviewer's correction 4)
+- [x] Add the `test_fail_restore_kv_copy()` hook in the style of `test_fail_prefix_copy()`
+- [x] The caller's status shape: 0 = restored (clean), 1 = reset-state road (log + full
+      prefill follows), 2 = fail the request; `restore_host_snap_` returns the status
 
 ## F5 — NaN reported, not answered
-- [ ] Add the `non_finite` field to `C3GpuArgmaxPartial`; the partial kernel ORs
+- [x] Add the `non_finite` field to `C3GpuArgmaxPartial`; the partial kernel ORs
       `!isfinite` into it; both final kernels reduce and write the flag
-- [ ] Widen the per-step pinned-stage readback (token + flag, 4 → 8 bytes) on the greedy,
+- [x] Widen the per-step pinned-stage readback (token + flag, 4 → 8 bytes) on the greedy,
       sampled and prefill-tail roads, including the graphs road's captured copy node;
-      verify parity is untouched on finite rows
-- [ ] Host checks the flag once per step where the token comes back and answers
-      `non_finite_logits`; the staged-row fallback road gets the free host-side
-      `isfinite` scan; drop any road that needs a new synchronize and say so in the PR
+      parity is untouched on finite rows (the sampler test's 237 checks, the greedy
+      argmax's token is the finite row's argmax)
+- [x] Host checks the flag once per step where the token comes back (`decode_tok_`,
+      `sample_next_`, `prefill_chunk_`) and answers `non_finite_logits` + marks the slot
+      dirty (the reviewer's correction 6); the staged-row fallback road gets the free
+      host-side `isfinite` scan; tail 0 clears the flag; no new synchronize anywhere
 
 ## F6 — Checkpoint-pair OOM does not fail a finished prompt
-- [ ] Write down the contract finding (what depended on the final save staying fatal) in
-      the PR and in the code comment at `save_interior_checkpoint_`
-- [ ] In `take_ckpt_pair_`: on a fresh-alloc OOM, evict the ring's LRU entry and reuse
-      its pair; when the ring has no entry, return a skip outcome; keep the full-pool
-      evict path and the sticky-error consumption unchanged
-- [ ] In `save_slot_checkpoint_`: treat the skip outcome as one log line and success —
-      the request is answered; every other error keeps its road (fatal → F1 first)
-
-## On-card tests (gpu/ standalone CMake, the OOM-test shape)
-- [x] New `.cu` test: small synthetic engine (real dims, `M*E`, BF16, attached synthetic
-      weights) covering F2 (planted failure between `start_async` and `wait`, 10x
-      back-to-back stress), F4 (planted KV-copy failure → pools re-zeroed), F5 (poisoned
-      weights → `non_finite_logits` on greedy and sampled; finite rows unchanged);
-      register in `engine/src/cascade3/gpu/CMakeLists.txt`
-      — F4/F5 cases belong to PR 2; PR 1 ships the F2 cases
-      (`c3_gpu_join_guard_cuda_test`: 79 checks, 0 failures on the card)
+- [x] Write down the contract finding (what depended on the final save staying fatal) in
+      the code comment at `save_interior_checkpoint_` and in the decision's comment:
+      a skipped save only costs a slower next turn (the ring is an optimization, the live
+      state stays the truth); with F1 in place real GPU failures on the save end the
+      engine anyway, and the save copy's non-OOM failure keeps failing the request - only
+      the pair-allocation OOM changes road
+- [x] In `take_ckpt_pair_`: report the fresh-alloc OOM via `*was_oom`; in
+      `save_slot_checkpoint_`: the shared decision reuses the ring's LRU pair (evict +
+      one retry) or skips with one log line; the request is answered; the interior save
+      never evicts (its road keeps the skip + log)
+- [x] Extract the decision as the pure `c3_ckpt_pair_failure_decision` in
+      `c3_prefix_cache.hpp`, tested on the CPU for both callers
+      (`c3_prefix_cache_test`)
 
 ## Checks (in this order)
-- [x] `python3 tools/check_no_ggml.py --sources` — 0 problems
-- [x] CPU CMake + CTest: `.venv/bin/cmake -S engine/src/cascade3 -B .scratch/build-c3 -G Ninja && .venv/bin/cmake --build .scratch/build-c3 -j && .venv/bin/ctest --test-dir .scratch/build-c3 --output-on-failure` (skip `tools/check --only py-tests` per project rule 3) — 21/21 passed
-- [~] Docker CUDA compile inside `nvidia/cuda:13.0.2-devel-ubuntu24.04`, `-Wall -Wextra`: sm_89 and sm_120 — sm_89 clean; sm_120 next
-- [x] On-card runs of the new `.cu` test + the OOM test + the sampling tests on the sandbox RTX 4000 SFF Ada (`nvidia-smi` first: 1.88/20 GiB used; nothing killed; model loaded only while measuring) — join-guard 79/79, fatal road 41/41, the 6 existing on-card tests all green
-- [ ] Delete the build folders and the CUDA libraries under `.scratch/`; say so in the PR
+- [x] `python3 tools/check_no_ggml.py --sources` — 0 problems (also re-run after F3-F6)
+- [x] CPU CMake + CTest: `.venv/bin/cmake -S engine/src/cascade3 -B .scratch/build-c3 -G Ninja && .venv/bin/cmake --build .scratch/build-c3 -j && .venv/bin/ctest --test-dir .scratch/build-c3 --output-on-failure` (skip `tools/check --only py-tests` per project rule 3) — 21/21 passed, re-run green after F3-F6
+- [x] Docker CUDA compile inside `nvidia/cuda:13.0.2-devel-ubuntu24.04`, `-Wall -Wextra`: sm_89 and sm_120 — both clean after F3-F6
+- [x] On-card runs of the new `.cu` test + the OOM test + the sampling tests on the sandbox RTX 4000 SFF Ada (`nvidia-smi` first: 1.88/20 GiB used; nothing killed; model loaded only while measuring) — PR 1: join-guard 79/79, fatal road 41/41; PR 2 re-run: join-guard 93/93 (F4 cases in), sample 237/237 (F5 cases in), the 5 other on-card tests green, fatal road 41/41 again
+- [x] Delete the build folders and the CUDA libraries under `.scratch/`; say so in the PR
 
 ## Pull request
 - [ ] Rebase onto `main`, fill `.github/pull_request_template.md` verbatim and in order
