@@ -119,8 +119,9 @@ def run_main(*argv: str) -> tuple[int, str]:
 
 def todays_bake(tree: Path) -> list[str]:
     """What `bake TREE` did before trains existed, written out again from the 0.2.35 fork release's tool: the owner/repository replace over the
-    same files, then the mbp.rtx key beside upstream's. The bake without --train must still give exactly this."""
-    files = [tree / n for n in ("terminal/strata.py", "tools/packaging/install.sh", "tools/packaging/install.ps1") if (tree / n).is_file()]
+    same files (and, since the fork's 0.2.41, the package's install page), then the mbp.rtx key beside upstream's. The bake without --train must
+    give exactly this."""
+    files = [tree / n for n in ("terminal/strata.py", "tools/packaging/install.sh", "tools/packaging/install.ps1", GUIDE) if (tree / n).is_file()]
     for folder in ("terminal/strata_cli", "terminal/strata_control", "terminal/serve"):
         for p in sorted((tree / folder).rglob("*")):
             if p.is_file() and p.suffix in {".py", ".html", ".js", ".mjs", ".sh", ".ps1", ".md", ".txt"} and "fixtures" not in p.parts \
@@ -1064,7 +1065,10 @@ class BakeWithoutTrain(Scratch):
         self.assertIn(b"else { 'https://github.com/kingdonb/Strata/releases/latest/download' }", after["tools/packaging/install.ps1"])
         self.assertEqual([k["key_id"] for k in json.loads(after[fr.KEYS_FILE])["keys"]], [UPSTREAM_KEY, MBP_RTX_KEY])
         before = snapshot(make_tree(self.folder("pristine"), self.train))
-        for rel in ("terminal/setup.py", "terminal/tools/strata_mcp.py", GUIDE, "terminal/strata_control/updater.py",
+        guide = before[GUIDE].decode("utf-8")
+        self.assertIn("https://github.com/Niko1221/Strata/releases/latest/download/install.sh", guide)
+        self.assertEqual(after[GUIDE].decode("utf-8"), guide.replace("Niko1221/Strata", "kingdonb/Strata"))     # a reinstall stays on the fork
+        for rel in ("terminal/setup.py", "terminal/tools/strata_mcp.py", "terminal/strata_control/updater.py",
                     "terminal/strata_control/retired.py", "terminal/strata_cli/handover.py", *(r for r in before if r.startswith("terminal/data/"))):
             self.assertEqual(after[rel], before[rel], rel)                           # none of a train's rewrites
         self.assertIn(b'channel: str = "stable"', after["terminal/strata_control/updater.py"])
@@ -1714,6 +1718,189 @@ class Audit(Release):
         self.assertEqual(lines[:-1], self.problems(bad))
         self.assertGreaterEqual(len(lines), 5)
         self.assertIn("must not be published", lines[-1])
+
+
+class MbpRelease(Scratch):
+    """The folder of an mbp.rtx release, filled as docs/FORK.md's steps fill it (with throwaway keys and stand-in archives), and the audit without
+    --train that reads it before it is published. The stand-in for upstream's feed says it is this tree's release, as upstream's own does."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.tag = f"v{fr.product_version(REPO)}"
+        cls.cascade3 = re.search(r'kC3EngineVersion\[\] = "([^"]+)"', (REPO / fr.CASCADE3_MAIN).read_text(encoding="utf-8")).group(1)
+        cls.feed, cls.sig = cls.upstream(cls, "up-mbp", cls.tag[1:])
+        cls.terminal = cls.tmp / "terminal"
+        cls.terminal.mkdir()
+        (cls.terminal / "strata.py").write_text("print('a stand-in')\n", encoding="utf-8")
+
+    def upstream(self, name: str, version: str) -> tuple[Path, Path]:
+        app = {"version": version, "platforms": {"linux-x86_64": {"url": "https://example.invalid/app", "signature": "none", "sha256": "0" * 64, "size": 1}}}
+        return write_signed(self.tmp / name, {**upstream_document(), "app": app}, self.upstream_key)
+
+    def own_engine(self, release: Path, version: str) -> Path:
+        """What `feed_tool.py pack-engine` leaves in RELEASE/shapes for the fork's own engine: an archive (here a few bytes) and its entry file."""
+        archive = release / "shapes" / f"strata-cascade3-{version}-linux-x86_64-cuda-cuda13.tar.gz"
+        archive.write_bytes(f"a stand-in for {version}".encode())
+        entry = {**engine_entry("cascade3", "linux-x86_64", "cuda", "cuda13", version, archive.name), "size": archive.stat().st_size, "sha256": fr._sha256(archive)}
+        (archive.parent / (archive.name + ".entry.json")).write_text(json.dumps(entry), encoding="utf-8")
+        return archive
+
+    def sign(self, release: Path, *, key: dict | None = None, sequence: int = 160001) -> Path:
+        with contextlib.redirect_stderr(io.StringIO()):
+            feed_tool.build_feed(release, key=key or self.key, sequence=sequence, engine_dir=release / "engine", drafters_dir=release / "drafters",
+                                 shapes_dir=release / "shapes", control_dir=release / "control")
+        return release
+
+    def release(self, *, tag: str = "", control: str = "0.9.9", cascade3: str = "", platforms: tuple = ("linux-x86_64", "macos-arm64"), **kw) -> Path:
+        release = self.folder("mbp") / "RELEASE"
+        fr.carry(self.feed, self.sig, tag or self.tag, release, trusted=trusted_of(self.upstream_key))
+        (release / "control").mkdir()
+        for platform in platforms:
+            feed_tool.pack_control(self.terminal, release / "control", version=control, platform=platform, url_prefix="")
+        self.own_engine(release, cascade3 or self.cascade3)
+        return self.sign(release, **kw)
+
+    def problems(self, release: Path, n: int | None = 1) -> list[str]:
+        return fr.audit_mbp(release, self.feed, self.pub, n=n)
+
+    def only(self, release: Path, *words: str) -> None:
+        """The audit finds one problem, and its line holds all of `words`."""
+        found = self.problems(release)
+        self.assertEqual(len(found), 1, found)
+        for word in words:
+            self.assertIn(word, found[0])
+
+    def test_a_good_folder_passes_and_is_not_changed(self):
+        release = self.release()
+        before = snapshot(release)
+        self.assertEqual((self.problems(release), self.problems(release, n=None)), ([], []))
+        code, out = run_main("audit", release, "--upstream-feed", self.feed, "--pub", self.pub, "-n", "1")
+        self.assertEqual((code, out), (0, f"ok: {release} holds an mbp.rtx release and nothing else\n"))
+        self.assertEqual(snapshot(release), before)
+
+    def test_a_carry_with_the_wrong_tag_or_another_releases_feed_stops_before_it_writes(self):
+        out = self.folder("carry") / "RELEASE"
+        other = self.upstream("up-other", "0.0.1")
+        for feed, tag, words in ((self.feed, "v0.0.1", "the upstream tag v0.0.1 is not this tree's"), (other[0], self.tag, "upstream's feed is the one of Strata 0.0.1")):
+            with self.subTest(tag=tag), self.assertRaises(SystemExit) as stop:
+                fr.main(["carry", "--upstream-feed", str(feed), "--upstream-sig", str(self.sig), "--upstream-tag", tag, "--out", str(out)])
+            self.assertIn(words, str(stop.exception))
+        self.assertFalse(out.exists())
+        with self.assertRaises(SystemExit) as stop:                                  # the audit reads the same two things again
+            fr.audit_mbp(self.release(), other[0], self.pub)
+        self.assertIn("upstream's feed is the one of Strata 0.0.1", str(stop.exception))
+
+    def test_addresses_of_another_upstream_release_are_refused(self):
+        found = self.problems(self.release(tag="v0.0.1"))                            # signed, and `feed_tool.py verify-feed` says ok
+        self.assertEqual(len(found), 8)                                              # the relative ones: three shapes on two systems, two drafters
+        for line in found:
+            self.assertIn("/releases/download/v0.0.1/", line)
+            self.assertIn("carried with another tag", line)
+
+    def test_a_folder_that_was_used_is_refused_by_the_carry(self):
+        for where in ("engine", "drafters", "shapes"):
+            out = self.folder("used")
+            (out / where).mkdir()
+            (out / where / "old.tar.gz.entry.json").write_text("{}", encoding="utf-8")
+            with self.subTest(folder=where), self.assertRaises(SystemExit) as stop:
+                fr.carry(self.feed, self.sig, self.tag, out, trusted=trusted_of(self.upstream_key))
+            self.assertIn("already holds entry files", str(stop.exception))
+            self.assertEqual([p.name for p in out.rglob("*") if p.is_file()], ["old.tar.gz.entry.json"])
+
+    def test_a_release_without_the_control_of_one_system_is_refused(self):
+        self.only(self.release(platforms=("linux-x86_64",)), "no Control for macos-arm64")     # docs/MAC_RUNNER.md: the Mac's can be built apart
+        self.only(self.release(platforms=("macos-arm64",)), "no Control for linux-x86_64")
+
+    def test_what_an_older_release_left_is_refused(self):
+        self.only(self.release(cascade3="0.0.1.1"), "strata-cascade3-0.0.1.1", f"is at {self.cascade3}")
+        beside = self.release()
+        self.own_engine(beside, "0.0.1.1")
+        self.only(self.sign(beside), "strata-cascade3-0.0.1.1", "from another build")
+        unnamed = self.release()
+        (unnamed / "control" / "strata-control-0.0.1-linux-x86_64.tar.gz").write_bytes(b"old")
+        self.only(unnamed, "strata-control-0.0.1-linux-x86_64.tar.gz", "run build-feed again", "left from another release")
+        carried = self.release()
+        old = engine_entry("hy4", "linux-x86_64", "cuda", "cuda13", "0.0.1", OLD_RELEASE + "strata-hy4-0.0.1-linux-x86_64-cuda-cuda13.tar.gz")
+        (carried / "shapes" / "strata-hy4-0.0.1-linux-x86_64-cuda-cuda13.tar.gz.entry.json").write_text(json.dumps(old), encoding="utf-8")
+        self.only(self.sign(carried), "strata-hy4-0.0.1", "not an entry of upstream's feed")
+        changed = self.release()                                                     # upstream's address with another SHA-256
+        entry = next((changed / "shapes").glob("strata-nemochonk-*.entry.json"))
+        entry.write_text(json.dumps({**json.loads(entry.read_text(encoding="utf-8")), "sha256": "0" * 64}), encoding="utf-8")
+        self.only(self.sign(changed), "strata-nemochonk", "not an entry of upstream's feed")
+        self.only(self.release(control="0.0.1"), "Control is 0.0.1", "has Control 0.9.9")
+
+    def test_a_file_of_the_forks_own_that_is_missing_or_changed_is_refused(self):
+        name = f"strata-cascade3-{self.cascade3}-linux-x86_64-cuda-cuda13.tar.gz"
+        gone, changed, folder = self.release(), self.release(), self.release()
+        (gone / "shapes" / name).unlink()
+        self.only(gone, name, "is not in")
+        data = (changed / "shapes" / name).read_bytes()
+        (changed / "shapes" / name).write_bytes(data[:-1] + b"X")                    # the same size
+        self.only(changed, name, "SHA-256")
+        entry = folder / "shapes" / (name + ".entry.json")
+        entry.write_text(json.dumps({**json.loads(entry.read_text(encoding="utf-8")), "url": "engine/" + name}), encoding="utf-8")
+        self.only(self.sign(folder), f"engine/{name}", "no folders")                 # the v0.2.37-mbp.rtx.2 release: the address answered 404
+
+    def test_another_key_or_sequence_is_refused_and_the_command_fails(self):
+        self.only(self.release(key=signing.generate_key()), "is not a feed signed with the fork's key")
+        wrong = self.release(sequence=161001)
+        self.only(wrong, "sequence is 161001", "160001")
+        self.assertEqual(len(self.problems(wrong, n=None)), 1)
+        code, out = run_main("audit", wrong, "--upstream-feed", self.feed, "--pub", self.pub, "-n", "1")
+        self.assertEqual((code, out.splitlines()[-1]), (1, f"1 problem(s): {wrong} must not be published as an mbp.rtx release"))
+        with self.assertRaises(SystemExit) as stop:                                  # a train's audit still wants its key named
+            run_main("audit", wrong, "--train", "wolf", "--upstream-feed", self.feed)
+        self.assertIn("needs --pub", str(stop.exception))
+
+
+class Cascade3Script(unittest.TestCase):
+    """tools/fork/cascade3_release.sh, read as text. The build itself needs a CUDA container, so no test runs it."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = (REPO / "tools" / "fork" / "cascade3_release.sh").read_text(encoding="utf-8")
+
+    def test_it_builds_in_a_new_folder_and_compares_the_engine_with_the_source(self):
+        self.assertLess(self.text.index("\nrm -rf /w/build\n"), self.text.index("\ncmake -S engine/src/cascade3 -B /w/build "))
+        sed = re.search(r"^ver=\$\(sed -n 's/(\^.+\.\*)/\\1/p' (\S+)\)$", self.text, re.M)
+        source = (REPO / sed.group(2)).read_text(encoding="utf-8")
+        read = re.findall(sed.group(1).replace("\\(", "(").replace("\\)", ")"), source, re.M)       # sed writes a group as \( \)
+        self.assertEqual(read, [fr._CASCADE3_VERSION.search(source).group(1)])       # the line the script looks for is in the source once
+        self.assertLess(self.text.index('[ "$got" = "$ver" ] || {'), self.text.index('cp "$exe" "$stage/"'))      # nothing is staged before the two agree
+
+    def test_the_package_carries_stratas_licence_and_names_only_code_it_holds(self):
+        archive = "git archive --format=tar HEAD LICENSE engine tools/packaging terminal/strata_control tools/fork | "
+        self.assertIn(archive, self.text)                                            # by hand, and in the Wolf workflow: the licence reaches the build
+        self.assertIn(archive, WORKFLOW.read_text(encoding="utf-8"))
+        self.assertLess(self.text.index("[ -f LICENSE ] || {"), self.text.index("\ncmake -S"))       # missing: it stops before the long build
+        package = self.text.index("package_engine.py --src")
+        for line in ('cp LICENSE "$stage/licenses/LICENSE-strata.txt"', '> "$stage/licenses/strata-static-components.txt"'):
+            self.assertLess(self.text.index(line), package)
+        self.assertIn("--include 'licenses/*'", self.text[package:])
+        includes = {name for path in (REPO / "engine" / "src" / "cascade3").rglob("*") if path.suffix in (".cpp", ".hpp", ".cu", ".cuh", ".mm", ".metal")
+                    for name in re.findall(r'^#include "([^"]+)"', path.read_text(encoding="utf-8"), re.M)}
+        self.assertEqual({name.rsplit("/", 1)[-1][:3] for name in includes}, {"c3_"})     # every file it includes by name is the engine's own
+
+
+class ControlLicence(unittest.TestCase):
+    def test_the_control_package_carries_the_repositorys_licence(self):
+        """package_terminal.py's own main, with a stand-in for the interpreter it would download and for the probe it would start."""
+        import package_terminal
+        import tarfile
+        with tempfile.TemporaryDirectory(prefix="strata-control-licence-") as temp:
+            python = Path(temp) / "python.tar.gz"
+            with tarfile.open(python, "w:gz") as tar:
+                info = tarfile.TarInfo("python/bin/python3")
+                info.size = 1
+                tar.addfile(info, io.BytesIO(b"x"))
+            with mock.patch.object(package_terminal, "fetch_python", return_value=python), \
+                    mock.patch.object(package_terminal, "run_probe", return_value=mock.Mock(stdout="", stderr="", returncode=0)), \
+                    mock.patch("sys.argv", ["package_terminal.py", "--out", temp, "--target", "linux-x86_64", "--version", "9.9.9", "--skip-deps",
+                                            "--commit", "ab" * 20, "--cache", temp]), contextlib.redirect_stdout(io.StringIO()):
+                package_terminal.main()
+            with tarfile.open(Path(temp) / "strata-terminal-9.9.9-linux-x86_64.tar.gz") as tar:
+                self.assertEqual(tar.extractfile("strata-terminal-9.9.9-linux-x86_64/LICENSE").read(), (REPO / "LICENSE").read_bytes())
 
 
 class Notes(Release):

@@ -55,7 +55,7 @@ third parties.
 | `ornith` | Ornith AI | out | Derived from Qwen (owner, 2026-12-19) |
 | `hy4-flash` | Tencent | out | |
 | `ling-3.2-air` | inclusionAI (Ant Group) | out | |
-| `deepseek41` | DeepSeek | out | Already retired upstream |
+| `deepseek41` | DeepSeek | out | Upstream brought it back in v0.2.39; a Wolf release lists neither the model nor its engine `strata-dsv41` |
 | `--images qwen-image` | Qwen | out | |
 | The tuned DFlash 2 packs, the MTP layer and the picture reader of Qwen3.8-Flash-Next | made for or from the Qwen base | out | |
 

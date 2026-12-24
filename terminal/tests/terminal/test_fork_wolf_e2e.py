@@ -1108,7 +1108,7 @@ class WolfEndToEnd(unittest.TestCase):
                 self.assertEqual(plain[rel], before[rel].replace(b"Niko1221/Strata", b"kingdonb/Strata"), rel)       # the owner/repository replace, nothing more
                 self.assertTrue(rel in fr.BAKE_FILES or rel.startswith(tuple(d + "/" for d in fr.BAKE_DIRS)), rel)
         for rel in fr.TRAIN_BAKE_FILES:
-            self.assertEqual(plain[rel], before[rel], rel)                           # setup.py, strata_mcp.py and the docs page are a train's to bake
+            self.assertEqual(plain[rel], before[rel], rel)                           # setup.py and strata_mcp.py are a train's to bake
         keys = json.loads(plain[fr.KEYS_FILE])
         self.assertEqual([k["key_id"] for k in keys["keys"]], [UPSTREAM_KEY, MBP_RTX_KEY])
         fork_key = json.loads(before["tools/packaging/fork/feed-key.pub.json"])["keys"][0]

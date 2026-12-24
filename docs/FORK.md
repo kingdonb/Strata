@@ -1,8 +1,8 @@
 # About this fork (kingdonb/Strata)
 
 This fork is upstream Strata plus a small set of additions. It publishes its own releases on kingdonb/Strata: a signed
-update feed, the one-line installers and the Terminal (Control) packages, tagged `-mbp.rtx.N`; every engine is upstream's
-(from v0.2.23; earlier releases carried the fork's own Inkling engine for Linux CUDA 13, see "Releasing from the fork").
+update feed, the one-line installers and the Terminal (Control) packages, tagged `-mbp.rtx.N`. The engines are
+upstream's, except `strata-cascade3`, which the fork builds itself (see "Releasing from the fork").
 A second train, tagged `-wolf.N`, is built and signed by a workflow when its tag is pushed, and its Terminal offers only
 models of Western origin: [WOLF.md](WOLF.md).
 
@@ -46,10 +46,13 @@ models of Western origin: [WOLF.md](WOLF.md).
   then `_Exit(3)`) in place of the fork's `INK_DIE`. 0.2.16 had moved the top level into `app/`, `engine/`, `terminal/`, `docs/` and
   `tools/`; the fork's own scripts are in `tools/fork/`. The fork's five Settings strings are `s9900`-`s9904`, far
   from upstream's numbering, which took the fork's earlier numbers twice.
-- Upstream 0.2.14 removed DeepSeek V4.1-Flash from the tree. The fork follows: it has no DeepSeek either.
+- DeepSeek-V4.1-Flash: upstream removed it in 0.2.14 and brought it back in 0.2.39, so its engine (`engine/src/dsv41`) is
+  in this tree since the v0.2.40 merge. The fork builds and tests none of it. A v0.2.41-mbp.rtx feed lists upstream's
+  `strata-dsv41` packages for Linux and Windows at upstream's address, and its Terminal offers the model. Wolf offers
+  neither.
 - Six files went back to upstream's text on 2026-12-23, because the fork's changes in them were leftovers. One is
   `engine/include/strata/artifact/model_family.hpp`: the Nemotron-H block that the v0.2.38 note above names is gone.
-- Versions: upstream's (app and Terminal 0.2.35, Control 0.1.85, the main `strata` engine 0.1.84 (0.1.85 on the Mac), `strata-nemochonk` 0.1.85, the other engines as upstream's feed lists them). The fork no longer keeps a version
+- Versions: upstream's (app and Terminal 0.2.41, Control 0.1.93, the main `strata` engine 0.1.93 (Linux on Intel 0.1.84), `strata-nemochonk`, `strata-glimmer` and `strata-dsv41` 0.1.93, the other engines as upstream's feed lists them); the fork's own `strata-cascade3` is 0.1.93.1. The fork no longer keeps a version
   line of its own. A fork release will add a suffix to upstream's number (owner decision, 2026-11-14).
 - Updates: a Terminal installed from a fork release reads the fork's signed feed
   (`github.com/kingdonb/Strata/releases/latest/download`, key `e52bcd0bc55781a9`), so `strata update` installs the
@@ -60,7 +63,7 @@ models of Western origin: [WOLF.md](WOLF.md).
 
 ## What the fork adds
 
-Everything else in the tree is upstream's file, byte for byte. `git diff v0.2.35 HEAD --stat` lists the whole
+Everything else in the tree is upstream's file, byte for byte. `git diff v0.2.41 HEAD --stat` lists the whole
 difference.
 
 | Addition | Where |
@@ -80,6 +83,7 @@ difference.
 | A second setup keeps what the person added to a Cascade-3 or a Mac Qwen3.6 run config, as it does for upstream's families. One rule: what this run asks for wins; then what the person added and setup does not own; setup's own values are renewed. Another engine option that the person changed by hand in `args` stays, as in upstream's families. The model file, the context, the KV format and the KV ladder are what this run asks for, also over a hand edit. The earlier file is kept as `.bak` | `terminal/setup.py` (`write_fork_config`, `fork_choice_flags`, one line in `carry_user_args`, one `SETUP_ENV` entry), `engine/metal/setup_mac_q36.py` (`save_config`), tests in `test_cascade3_control.py` and `test_setup_mac_q36.py` |
 | "Delete model files from disk" in `strata launch` (the `d` key) keeps the model files and packs a person brought themselves. Upstream takes any file under a folder called `models` or `packs` for its own, so `--model-path ~/models/nemo` was offered for deletion and deleted. Now a file or a pack goes only with a sign that Strata downloaded or made it. Upstream v0.2.41 has the mistake; the same commit is prepared as an offer to upstream. **At a sync:** once upstream has a fix of its own, take theirs and drop this row | `terminal/strata_control/model_delete.py` (`_came_from_strata`, `_pack_from_strata`), `terminal/tests/terminal/test_tui_delete_model_files.py` (run by the Fork check), `TestCascade3DeleteModelFiles` in `test_cascade3_control.py` |
 | The Wolf release train: a release per tag `vX-wolf.N`, signed in the workflow, whose Terminal lists, downloads and starts only Inkling-2-Mini and NemoChonk. Nothing changes in a source checkout or in an mbp.rtx build: the train's policy is written into the build's checkout by `bake --train wolf` | `tools/fork/trains/` (`wolf.json`, `wolf.policy.json`), `terminal/strata_control/train_policy.py`, `tools/fork/fork_release.py` (`--train`, `tag`, `plan`, `audit`, `notes`), `.github/workflows/fork-wolf-release.yml`, `terminal/tests/terminal/test_fork_train_policy.py`, `test_fork_wolf_release.py`, `test_fork_wolf_e2e.py`; documented in [WOLF.md](WOLF.md) |
+| Strata's own licence in the packages the fork publishes: `LICENSE` at the top of the Control package, `licenses/LICENSE-strata.txt` in the Cascade-3 package | `tools/packaging/package_terminal.py` (upstream's file: two lines, before `VERSION` is written), `tools/fork/cascade3_release.sh` |
 
 ## Syncing with upstream
 
@@ -108,7 +112,7 @@ After a merge:
    ```
 
    Many tests fail on a Mac on pristine upstream too. Compare with the same run of the upstream tag
-   (`tools/fork/check_guarded.sh v0.2.35`) before reading a failure as the fork's.
+   (`tools/fork/check_guarded.sh v0.2.41`) before reading a failure as the fork's.
    After adding a `STRATA_*` setting to the engine, add it to `terminal/data/settings-register.json` (run
    `python tools/settings_register.py`, keep only the new entries, fill in `status`, `owner`, `note`); after adding a
    folder under `docs/bench-results`, run `python tools/bench_results_index.py` in a clean checkout.
@@ -122,7 +126,8 @@ After a merge:
    `terminal/data` (a family is not offered, and a data file stops the Wolf bake, until somebody does). Then push a
    `wolf-release/...` branch for a rehearsal before the next Wolf tag.
 
-Push the upstream tags the fork merged (`v0.2.2`, `v0.2.3.1`, `v0.2.13.1`, `v0.2.14`, `v0.2.14.1`, `v0.2.15`, `v0.2.16`, `v0.2.17`, `v0.2.18`, `v0.2.19`, `v0.2.20`, `v0.2.21`, `v0.2.22`, `v0.2.23`, `v0.2.24`, `v0.2.25`, `v0.2.26`, `v0.2.27`, `v0.2.28`, `v0.2.29`, `v0.2.30`, `v0.2.33`, `v0.2.34`, `v0.2.35`, `v0.2.36`, `v0.2.36.1`, `v0.2.37` so far) to the fork, not every upstream tag.
+Push the upstream tags the fork merged (`v0.2.2`, `v0.2.3.1`, `v0.2.13.1`, `v0.2.14`, `v0.2.14.1`, `v0.2.15`, `v0.2.16`, `v0.2.17`, `v0.2.18`, `v0.2.19`, `v0.2.20`, `v0.2.22`, `v0.2.23`, `v0.2.24`, `v0.2.25`, `v0.2.26`, `v0.2.27`, `v0.2.28`, `v0.2.29`, `v0.2.34`, `v0.2.35`, `v0.2.36`, `v0.2.36.1`, `v0.2.37` so far) to the fork, not every upstream tag.
+Merged and not pushed yet (2026-12-23): `v0.2.21`, `v0.2.30`, `v0.2.33`, `v0.2.38`, `v0.2.40`, `v0.2.41`.
 
 ### Carrying a fix across engines
 
@@ -139,7 +144,9 @@ At each sync:
    Cascade-3 first, then follows upstream's shape, and its pull request says which of upstream's choices were
    copied and which did not fit.
 4. Upstream's code is theirs to reuse here under the same licence, but a fix is rewritten for the Cascade-3
-   engine, not pasted: the engines share no types. The cleanroom rule still holds.
+   engine, not pasted: the engines share no types. The cleanroom rule still holds. Read the file's header first: many
+   files of `dsv41` and some of `glimmer` and `inkling2` are ported from Project Maya, a third party's code (MIT). From
+   such a file take the idea only, in your own words, no code and no tables, and name the source in the ticket.
 5. When our engine hits a bug, look first at whether upstream has already fixed the same class of bug elsewhere.
 6. Record each use in the session log (`docs/chudmax-sessions/`), so the next sync starts from the list.
 
@@ -164,8 +171,8 @@ runs is in `terminal/strata_control/mac_q36.py` and nowhere else.
   the way `setup.py` does for this family on a PC: `"arch": "qwen35moe"`, `--max-context`, `--mtp` as a draft count.
   A run config written before the merge has no `"arch"`, so the rest of Strata reads it as a Flash-Next config: run
   setup again (the model file is found where it is and not downloaded again), or add `"arch": "qwen35moe"` by hand.
-  `strata launch` on a Mac installs upstream's packaged Metal engine, which has no Qwen3.6 path: use `./setup.sh`
-  from this checkout until the fork publishes its own engine package.
+  `strata launch` from this checkout installs upstream's packaged Metal engine, which has no Qwen3.6 path: use
+  `./setup.sh` until the fork publishes its own engine package. An installed fork release has no Mac engine at all.
 - **Qwen3.6 names in the app.** Settled (task 000861, 2026-11-19): the sizes are labelled through their family
   (`QWEN36_LABELS` in `app/host/src/lib/native-catalog.ts`, resolved by `sourceFamily`, a test in
   `app/host/tests/qwen36-labels.test.mjs`); the bare-name map stays Flash-Next's.
@@ -289,7 +296,7 @@ under pytest.
 ## Releasing from the fork
 
 Upstream has no release workflow. It builds on build boxes without a key and signs on one release PC
-([tools/packaging/UPDATES.md](../tools/packaging/UPDATES.md)). The fork follows the same split, with three choices of its own:
+([tools/packaging/UPDATES.md](../tools/packaging/UPDATES.md)). The fork follows the same split, with some choices of its own:
 
 - **The tree keeps upstream's addresses and upstream's key.** The fork's release address and public feed key
   (`tools/packaging/fork/feed-key.pub.json`, key id `e52bcd0bc55781a9`) are written into the sources when a package is
@@ -299,13 +306,19 @@ Upstream has no release workflow. It builds on build boxes without a key and sig
 - **Upstream's engines and drafters are not built or uploaded again.** `tools/fork/fork_release.py carry` checks
   upstream's signed feed against upstream's key and copies its engine and drafter entries, with upstream's
   addresses, sizes and SHA-256, into the fork's feed. A fork Control trusts both keys: the fork's for the feed, and
-  upstream's because each engine package carries upstream's signature. Upstream's Metal engine is left out (it has
-  no Qwen3.6 path); the fork's own Metal engine package is open work. There is no DeepSeek member.
-- **No exception since v0.2.23.** Until v0.2.22-mbp.rtx.1 the Inkling 2 Mini engine for Linux CUDA 13 (`strata-inkling`,
+  upstream's because each engine package carries upstream's signature. The old
+  top-level `dsv41` member is left out (`--no-dsv41-carry`); the `strata-dsv41` packages are carried like the others.
+- **On a Mac a fork release is the Terminal only.** `carry` leaves out upstream's Metal packages (eight in v0.2.41; the main
+  engine has no Qwen3.6 path), and the fork's own is open work. `strata launch` there warns that it found no engine and
+  asks before it downloads a model. With `--yes` it does not ask, and the model it downloads cannot start. Qwen3.6 on a
+  Mac runs from this checkout (`./setup.sh`). Say this in the release notes.
+- **One engine is the fork's own: `strata-cascade3`** (Linux x86_64, NVIDIA, CUDA 13), since v0.2.36-mbp.rtx.8. The runbook
+  below says how it is built and packed. An earlier one is gone: until v0.2.22-mbp.rtx.1 the Inkling 2 Mini engine
+  for Linux CUDA 13 (`strata-inkling`,
   shape `inkling2`) was the fork's own build, for engine changes upstream lacked: `0.1.65.1` in v0.2.19-mbp.rtx.2,
   `0.1.66.1` in v0.2.20-mbp.rtx.3, `0.1.67.1` in v0.2.21-mbp.rtx.1 and `0.1.69.1` in v0.2.22-mbp.rtx.1 (the CUDA picture
   reader). Upstream 0.2.23 has both the exit fix and a picture reader, so the fork carries upstream's `strata-inkling`
-  like every other engine. If the fork needs its own engine again: build it with `tools/fork/inkling_release.sh` in
+  like the others. If the fork needs its own Inkling engine again: build it with `tools/fork/inkling_release.sh` in
   `nvidia/cuda:13.0.2-devel-ubuntu24.04`, give it a fourth version part, sign it with the fork's key, and put its entry
   in place of upstream's in `RELEASE/shapes` before `build-feed`.
 - **The feed sequence is upstream's times 1000, plus N** (`tools/fork/fork_release.py sequence`). A PC refuses a feed
@@ -316,7 +329,7 @@ The steps of a release `vX-mbp.rtx.N`:
 
 1. Push the commit to a branch named `fork-release/...`, or run the "Fork release build" workflow by hand. It bakes,
    builds the Terminal for Linux x86_64 and macOS arm64, smoke-tests it and packs it as the feed's Control package.
-   Download the two `fork-control-*` artifacts into one folder `RELEASE` (`control/`, `install.sh`, `install.ps1`).
+   Download the two `fork-control-*` artifacts into one new, empty folder `RELEASE` (`control/`, `install.sh`, `install.ps1`).
    This is the only job the fork runs on a Mac; when GitHub's Mac runners are busy, run it on the owner's Mac
    ([MAC_RUNNER.md](MAC_RUNNER.md)).
 2. Download upstream's `strata-feed.json` and `strata-feed.json.sig` of the same version, then:
@@ -326,7 +339,10 @@ The steps of a release `vX-mbp.rtx.N`:
        --upstream-tag vX --out RELEASE
    ```
 
-3. On the owner's machine, with the key (the only step that reads it):
+   It stops when `vX` is not this tree's version, when the feed is another release's, and when `RELEASE` already holds
+   entry files. Pack the fork's `strata-cascade3` into `RELEASE/shapes` after this step (the runbook below).
+
+3. On the owner's machine, with the key (only this step and the runbook's `sign-package` read it):
 
    ```
    python tools/packaging/feed_tool.py build-feed --out RELEASE --key KEYDIR/feed-key.json \
@@ -334,13 +350,22 @@ The steps of a release `vX-mbp.rtx.N`:
        --engine RELEASE/engine --drafters RELEASE/drafters --shapes RELEASE/shapes \
        --control RELEASE/control --no-dsv41-carry
    python tools/packaging/feed_tool.py verify-feed RELEASE --pub tools/packaging/fork/feed-key.pub.json
+   python tools/fork/fork_release.py audit RELEASE --upstream-feed strata-feed.json -n N
    ```
+
+   Publish only when `audit` ends with `ok:`, and look yourself at what it does not see. It does not ask the network whether
+   an address answers, and it does not open the Control archives. It does not notice a missing drafter or engine, not even
+   `strata-cascade3`: compare the numbers `build-feed` prints with the names `carry` listed, plus the fork's own. It does
+   not read `install-manifest.txt`, the two installers, or the feed's channel, expiry date and old `dsv41` member.
 
 4. Tag the commit `vX-mbp.rtx.N` and publish a normal (not pre-release) GitHub release on `kingdonb/Strata` with
    `strata-feed.json`, `strata-feed.json.sig`, `install-manifest.txt`, `install.sh`, `install.ps1`, the two
    Control archives, and any fork-built shape engine archive (e.g. `strata-cascade3-<ver>-linux-x86_64-cuda-cuda13.tar.gz`)
    as flat assets. The one-line installers and `strata update` read `releases/latest/download`.
 5. On a PC: `curl -fsSL https://github.com/kingdonb/Strata/releases/latest/download/install.sh -o install.sh && sh install.sh`.
+   On a PC with an older fork release run `strata update` before the next `strata launch`, and say so in the notes. A
+   launch fetches a newer engine for a model like NemoChonk or Cascade-3 by itself as soon as the release is the latest
+   one, and a 0.1.90 Terminal then runs it with its old server. Nobody has tested that mix.
 
 ### Release runbook and lessons learned (2026-12-20/21)
 
@@ -349,10 +374,12 @@ The steps of a release `vX-mbp.rtx.N`:
   releases, Actions runners, and repo variables).
 - **Upstream tag vs `PRODUCT_VERSION`:** upstream point fixes can land inside an existing release tag (for example,
   upstream tag `v0.2.36.1` / NemoChonk `0.1.88` shipped inside GitHub release `v0.2.36`, with `PRODUCT_VERSION = "0.2.36"`).
-  Fork release tags must match `PRODUCT_VERSION` (`v0.2.36-mbp.rtx.N`, `v0.2.36-wolf.N`), or `fork_release.py plan` refuses them.
+  Fork release tags must match `PRODUCT_VERSION` (`v0.2.36-mbp.rtx.N`, `v0.2.36-wolf.N`).
+  `fork_release.py plan` refuses any other Wolf tag. No tool reads the mbp.rtx tag: `carry` checks `--upstream-tag` only.
 - **Shipping a fork-built shape engine (`strata-cascade3`) in `mbp.rtx`:** build inside
   `docker.io/nvidia/cuda:13.0.2-devel-ubuntu24.04` on `chudmax` via `tools/fork/cascade3_release.sh` (multi-arch
-  `sm_75;80;86;89;120`, `$ORIGIN` RPATH, verified by `package_engine.py --verify` and `binary_deps.py`). Pull the
+  `sm_75;80;86;89;120`, `$ORIGIN` RPATH, verified by `package_engine.py --verify` and `binary_deps.py`; it
+  stops when the binary's version is not the source's). Pull the
   output folder into `RELEASE/shapes/cascade3/`, remove any stale `strata-cascade3-*.tar.gz*` from `RELEASE/shapes/`,
   then run before `build-feed`:
   ```sh
