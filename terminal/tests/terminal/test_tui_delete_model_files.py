@@ -15,7 +15,12 @@ TERMINAL_DIR = Path(__file__).resolve().parents[2]
 if str(TERMINAL_DIR) not in sys.path:
     sys.path.insert(0, str(TERMINAL_DIR))
 
-from strata_control import model_delete  # noqa: E402
+from strata_control import model_delete, prepared_files, provenance, qwen4_family  # noqa: E402
+
+
+def finish_mark(path: Path) -> None:
+    """The mark setup leaves beside every file it has downloaded."""
+    path.with_name(path.name + ".done").write_text("ok", encoding="utf-8")
 
 
 class ModelDeleteControlTests(unittest.TestCase):
@@ -27,6 +32,10 @@ class ModelDeleteControlTests(unittest.TestCase):
         (self.data / "packs").mkdir(parents=True)
         self.install = self.root / "install"
         self.install.mkdir(parents=True)
+        state = str(self.root / "state")  # the download record (provenance.py) is read from here, not from the real state folder
+        env = mock.patch.dict(os.environ, {"XDG_STATE_HOME": state, "LOCALAPPDATA": state})
+        env.start()
+        self.addCleanup(env.stop)
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -46,7 +55,8 @@ class ModelDeleteControlTests(unittest.TestCase):
         s2 = mdir / "Qwen4-00002-of-00002.gguf"
         s1.write_bytes(b"a" * 4096)
         s2.write_bytes(b"b" * 2048)
-        (mdir / (s1.name + ".done")).write_text("ok", encoding="utf-8")
+        finish_mark(s1)
+        finish_mark(s2)
         pdir = self.data / "packs" / "qwen4-ud-q4"
         pdir.mkdir(parents=True)
         (pdir / "experts.bin").write_bytes(b"c" * 1024)
@@ -76,6 +86,8 @@ class ModelDeleteControlTests(unittest.TestCase):
         w_a.write_bytes(b"a" * 2048)
         w_b.write_bytes(b"b" * 2048)
         shared_ple.write_bytes(b"p" * 1024)
+        for f in (w_a, w_b, shared_ple):
+            finish_mark(f)
         cfg_a = self._write_cfg("qwen4-compact", ["--native", str(w_a), "--ple-gguf", str(shared_ple)])
         cfg_b = self._write_cfg("qwen4-balanced", ["--native", str(w_b), "--ple-gguf", str(shared_ple)])
 
@@ -107,6 +119,96 @@ class ModelDeleteControlTests(unittest.TestCase):
         self.assertFalse(plan_hf["can_delete_disk"])
         self.assertTrue(hf_file.is_file())
 
+    def test_keeps_a_persons_own_file_in_a_folder_called_models(self):
+        for folder in ("nemo", "nemo/main"):  # strata launch --model-path ~/models/nemo (only qwen4-35b-a3b/main is setup's folder)
+            with self.subTest(folder=folder):
+                own = self.root / "home" / "models" / folder / "Compact.strata"
+                own.parent.mkdir(parents=True, exist_ok=True)
+                own.write_bytes(b"x" * 2048)
+                cfg = self._write_cfg("nemochonk-compact", ["--model", str(own)], extra={"arch": "nemochonk"})
+                plan = model_delete.plan_delete(cfg, all_configs=[cfg])
+                self.assertFalse(plan["can_delete_disk"])
+                self.assertEqual(plan["kept_external"], [own])
+                model_delete.apply_delete(plan, delete_files=True, running_check=lambda _p: False)
+                self.assertTrue(own.is_file())
+                self.assertFalse(cfg.exists())
+
+    def test_deletes_a_file_with_a_sign_that_strata_downloaded_or_made_it(self):
+        w = self.data / "models" / "qwen4" / "trunk40.gguf"
+        w.parent.mkdir(parents=True)
+        w.write_bytes(b"a" * 1024)
+        cfg = self._write_cfg("qwen4", ["--native", str(w)])
+
+        def offered() -> bool:
+            return w in model_delete.plan_delete(cfg, all_configs=[cfg])["disk_files"]
+
+        self.assertFalse(offered())
+        prepared_files.stamp(w, "qwen4_split_gguf")  # setup made it
+        self.assertTrue(offered())
+        prepared_files.stamp_path(w).unlink()
+        provenance.record_download(w)  # the app's download service fetched it
+        self.assertTrue(offered())
+        finish_mark(w)
+        provenance.record_user(w)  # the person said it is theirs: this wins over any mark
+        self.assertFalse(offered())
+
+    def test_deletes_the_files_setup_converted_from_a_qwen4_strata_build(self):
+        for paths_of in (qwen4_family.main_paths, qwen4_family.metal_paths):
+            made = paths_of(self.data / "models" / qwen4_family.FAMILY, "Compact")
+            made["pack"].mkdir(parents=True)
+            made["mmproj"].parent.mkdir(parents=True)
+            for f in (made["gguf"], made["mmproj"]):
+                f.write_bytes(b"c" * 1024)  # not every one has a mark: the picture files and the Metal model file have none
+            cfg = self._write_cfg("qwen4-compact", ["--pack", str(made["pack"]), "--native", str(made["gguf"])],
+                                  extra={"vision": {"mmproj": str(made["mmproj"])}})
+            plan = model_delete.plan_delete(cfg, all_configs=[cfg])
+            self.assertEqual(plan["disk_files"], [made["gguf"], made["mmproj"]])
+            self.assertEqual(plan["disk_dirs"], [made["pack"]])
+
+    def _pack(self, pack: Path) -> Path:
+        pack.mkdir(parents=True)
+        for name in ("index.txt", "conversions.json", "notes.txt"):  # iq_pack.py writes the first two, whoever runs it
+            (pack / name).write_text("x", encoding="utf-8")
+        return pack
+
+    def test_keeps_a_persons_own_pack_folder(self):
+        home = self.root / "home"
+        own = home / "models" / "hy4" / "Hy4-flash-Q4_K_M.gguf"
+        own.parent.mkdir(parents=True)
+        own.write_bytes(b"x" * 2048)
+        # beside the GGUF (the launcher looks there first), and three folders named with --pack-path
+        for pack in (own.parent / "pack", home / "packs" / "mine", home / "models" / "hy4-flash-q4_k_m", self.data / "packs" / "mine"):
+            with self.subTest(pack=pack):
+                self._pack(pack)
+                cfg = self._write_cfg("hy4-flash-q4_k_m", ["--native", str(own), "--pack", str(pack)], extra={"arch": "hy4-flash"})
+                plan = model_delete.plan_delete(cfg, all_configs=[cfg])
+                self.assertFalse(plan["can_delete_disk"])
+                self.assertEqual(plan["kept_external"], [own, pack])
+                model_delete.apply_delete(plan, delete_files=True, running_check=lambda _p: False)
+                self.assertTrue((pack / "notes.txt").is_file())
+                self.assertTrue(own.is_file())
+
+    def test_deletes_each_kind_of_pack_that_setup_makes(self):
+        named = self._pack(self.data / "packs" / "iq3_s")  # packs/<tag> of strata-<tag>.json: not every one has a stamp
+        stamped = self._pack(self.data / "packs" / "earlier-tag")
+        prepared_files.stamp(stamped, "iq_pack")
+        fetched = self._pack(self.data / "models" / "owner--repo" / "pack")  # a ready-made model: each file is a download
+        finish_mark(fetched / "index.txt")
+        by_app = self._pack(self.data / "models" / "owner--other" / "pack")  # the same, fetched by the app's download service
+        provenance.record_download(by_app / "index.txt")
+        local = self._pack(self.data / "models" / "owner--repo" / "prepared" / "pack")  # tools/nvfp4_local_pack.py
+        finish_mark(local)
+        for pack in (named, stamped, fetched, by_app, local):  # (Qwen4's main/ and metal/: the test above)
+            with self.subTest(pack=pack):
+                cfg = self._write_cfg("iq3_s", ["--pack", str(pack)])
+                plan = model_delete.plan_delete(cfg, all_configs=[cfg])
+                self.assertEqual(plan["disk_dirs"], [pack])
+                model_delete.apply_delete(plan, delete_files=True, running_check=lambda _p: False)
+                self.assertFalse(pack.exists())
+        cfg = self._write_cfg("iq3_s", ["--pack", str(self._pack(named))])
+        provenance.record_user(named)  # the person said it is theirs: this wins over the name
+        self.assertEqual(model_delete.plan_delete(cfg, all_configs=[cfg])["disk_dirs"], [])
+
     def test_refuses_disk_delete_while_model_is_running(self):
         mdir = self.data / "models" / "qwen4"
         mdir.mkdir(parents=True)
@@ -132,6 +234,7 @@ class TuiDeleteModelFilesTests(unittest.TestCase):
         (self.data / "models" / "qwen" / "Q2_0").mkdir(parents=True)
         self.weight = self.data / "models" / "qwen" / "Q2_0" / "model.gguf"
         self.weight.write_bytes(b"w" * 8192)
+        finish_mark(self.weight)
         self.cfg = self.root / "install" / "strata-q2_0.json"
         self.cfg.parent.mkdir(parents=True)
         self.cfg.write_text(json.dumps({"model_name": "qwen-Q2_0", "args": ["--native", str(self.weight)]}), encoding="utf-8")
