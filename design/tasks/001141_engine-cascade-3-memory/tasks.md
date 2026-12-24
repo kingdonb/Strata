@@ -1,0 +1,45 @@
+# Implementation Tasks: Cascade-3 honors --vram-reserve-mib and starts without it on older engines
+
+Work in `/home/retro/work/Strata` on a branch from the newest `main`. Commit subjects use
+`feat(cascade3): ...`, `fix(serve): ...` or `test(cascade3): ...`; check the hook's exit code
+(`| tail` hides a refusal). Push after every commit. Keep every scratch artifact under
+`.scratch/`. Budget: under 250 changed lines with tests; if one step grows past ~60 lines,
+split it. Every new test is run red against the unmodified tree first and the run is recorded
+in the PR draft.
+
+- [ ] Record the red runs: check out `main`, run the three test steps below against the
+      unmodified tree (plan-binary comparisons, die-stderr cases, kind tests), paste the
+      outputs into the PR draft's Validation section.
+- [ ] Step 1 — `feat(cascade3): take --vram-reserve-mib`: `Args.vram_reserve_mib` (-1 default),
+      parse branch with the three rejections, `usage()` block, comment-block sentence,
+      `plan_line()` feeds `in.vram_reserve_bytes`, `kC3EngineVersion` → `0.1.93.3`, and the
+      `docs/FORK.md` version line. Extend `c3_die_stderr_test.cpp` with the three parsing
+      cases (pin the new phrases). Build + run `c3_die_stderr_test`; commit; push.
+- [ ] Step 2 — `feat(cascade3): the pool and the plan keep the named reserve`: thread the
+      reserve through `load`/`load_pack` → `compute_resident_slots` (both `slots_for` calls,
+      `largest_holdable_tokens`), the too-big refusal before the `--vram-experts-mb` cap, and
+      add `c3_plan_reserve_test.cpp` + its CMake entry (the 512-identity, 0, 2048,
+      card-sized comparisons through `--plan-only`). CPU CMake + CTest green; commit; push.
+- [ ] Step 3 — `fix(serve): an older strata-cascade3 starts without the saved reserve`:
+      `cascade3_family.ENGINE_FEATURE_MIN` + `installed_engine_version` + `engine_has`, the
+      drop-and-note in `cascade3_kind.engine_args()`, and the kind test class (newer / 0.1.93.1
+      / None; pair positions; inline form; note printed once).
+      `.venv/bin/python -m pytest terminal/serve/test_cascade3_kind.py -q` green; commit; push.
+- [ ] Step 4 — `feat(cascade3): the metal road says the reserve does nothing, docs`: the Metal
+      one-line condition + message, and the `docs/CASCADE3.md` section (option, default,
+      plan/pool agreement, too-big sentence, Metal line, Terminal note, 0.1.93.3 gate note).
+      Commit; push.
+- [ ] `python3 tools/check_no_ggml.py --sources` → 0 problems.
+- [ ] Docker CUDA compile of `strata-cascade3` with `-Wall -Wextra`
+      (`nvidia/cuda:13.0.2-devel-ubuntu24.04`, `CMAKE_CUDA_ARCHITECTURES=89`, then a second
+      configure with `120` to verify the Blackwell release shape).
+- [ ] Full CPU CTest run of the engine tree (`.scratch/build-c3`), and record the counts.
+- [ ] Count the diff (`git diff main...HEAD --stat`): under 250 changed lines; if over, stop,
+      push what is green, and say what moves to the next ticket.
+- [ ] Fill `pr-draft.md` in this folder (`.github/pull_request_template.md` verbatim and in
+      order; "Not run" lists Metal build, the real 16 GB card numbers, the growth-road change)
+      and rebase onto `main` (say which commit) before handing it to the coordinator.
+
+Not in this ticket (say so in the PR): any change to `ensure_kv_capacity_`/`rebuild_pool`
+(the still-short road waits for the owner's answer on the proposed reserve floor),
+`runconfig.py`, any other family, any benchmark sweep.
