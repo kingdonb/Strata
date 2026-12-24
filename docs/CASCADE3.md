@@ -377,6 +377,10 @@ The Terminal picks these knobs up, so you never hand-edit a run config to use th
 - The format is a choice: `strata launch --family cascade-3 --kv q8` (also `fp8`, `bf16`, `q8_0`, `fp16` - the
   words other families use map onto it), or press `m` on the context screen and cycle BF16 / Q8 / FP8. Changing it
   re-runs setup and rewrites the run config, like a context change does. setup.py also takes `--kv-dtype` directly.
+- What you add to the run config yourself stays when setup runs again: MCP servers, API keys, the address and port,
+  sampling, and engine options such as `--vram-experts-mb`. The context, the KV format and the KV ladder are the
+  setup run's choice, also when you changed them in the file. The earlier file is kept as `<name>.json.bak`, and
+  setup says what it kept.
 - The conversation-snapshot budget scales itself on high-RAM hosts: from 32 GB of RAM, setup writes
   `STRATA_C3_HOST_SNAP_MB=4096` into the run config, so a 512K snapshot (about 1,608 MiB on q8, 3,120 MiB on
   bf16) fits cleanly instead of being refused by the 2,048 default. If you have exported your own
