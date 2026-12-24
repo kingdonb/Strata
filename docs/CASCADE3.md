@@ -279,6 +279,11 @@ STOP arrive mid-request at all; `QUIT`/`EXIT` cancel the running request first, 
 `--serve` is put on the command line by the launcher (server.py's spawn), so the kind's `engine_args` returns
 the config's arguments without it - a config that stores the flag does not get it doubled.
 
+The engine samples with `temperature`, `top_p`, `top_k` and `seed` only, so `logprobs`, a `min_p` above 0 and a
+repetition, frequency or presence penalty are refused with an error that names the option, whether the request or
+the run config's `sampling` block asks for it; a value that changes nothing (`min_p` 0, a penalty of 0,
+`repetition_penalty` 1) passes.
+
 When a request resumes from the prefix cache (a ring or host-snapshot hit), the engine also prints the family's
 `RESUME <n>` line on stdout before its first `PP`/`T` line (`n`: the prompt tokens the cache already held; a
 miss prints nothing), and the request's `DONE` line carries the family's appended fields: `DONE ... <finish> 0 0
