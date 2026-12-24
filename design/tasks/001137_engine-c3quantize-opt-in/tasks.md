@@ -62,9 +62,11 @@ after it so the `c3_pack_stats` edits land on top of it. Keep scratch artifacts 
 
 ## `c3_pack_stats`
 
-- [ ] Add the negative-scale + -8 case to `c3_pack_stats_test.cpp` (finite `log2s_*`, correct `c_n8`,
+- [x] Add the negative-scale + -8 cases to `c3_pack_stats_test.cpp` (finite `log2s_*`, correct `c_n8`,
       `badscale_groups == 0`; shipped-style pack output unchanged). Touch `c3_pack_stats.hpp/.cpp` only if the
       test exposes a real defect; keep those lines minimal (Part B ticket is in flight on the same files).
+      Result: ZERO source lines changed - the scale table already takes log2|s|, the code counters are
+      sign-blind; four new hand-pinned cases (+ the TSV c_n8 cell) pass, 176/176 checks.
 
 ## Docs
 
