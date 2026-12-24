@@ -110,6 +110,17 @@ After the change, run (from the repo root):
 (15 files import them; the ones named cover every family branch and the
 precedence rules). Record before/after counts with the commit.
 
+## Implementation notes (what actually landed)
+
+- The reviewer replaced the two-edit shape with **one refusal in `settings_from_args`, before the size is resolved** (cmd.py, after the Hy4-GGUF check, before `if a.model:`): `a.family == "qwen36" and not a.model_path and not a.preset and catalog is not None and catalog.hardware().get("mac")` → `raise ValueError("; ".join(mac_q36.SOURCE_ONLY))`. No carrying branch, no apply_defaults branch. Named sizes on a Mac refuse too (reviewer decision); a preset with a model and own files never refuse.
+- Empirical roads on the branch (scratch run): own files on a Mac → exit 5 with the fingerprint words ("not a GGUF model file"), never the refusal; a saved preset with a model → plan ok, exit 0; `--yes --no-tui` on a Mac → exit 2 with the sentence, `Runner.run` never reached (sentinel).
+- Branch: `feature/001140-refuse-family-qwen36` at ffcbf92c7 (origin/main tip); fix commit `3c6973e71` (3 lines), test commit `8e6253eea` (104 lines, 7 tests + 2 subtests, file `terminal/tests/terminal/test_launch_qwen36_mac.py`).
+- Counts, same machine: launch set 190 passed/65 subtests → **197 passed/67 subtests** (the +7/+2 are the new file); neighbouring sets 259 passed/117 subtests before and after. Cleanroom `check_no_ggml.py --sources` → 0 problems.
+- Two pre-existing failures on the base commit, both investigated, neither fixed (causes are not this PR's, reported in the PR draft):
+  - `test_launch.py:151` Mac row-set: the actual list gained DeepSeek-V4.1 builds (`CHiPS-*`, `NVFP4`, `BF16`, `INT4-Q4_K`, `Q8_0`, `GSQ-RCO-CHiPS-*`) and Muse-Glimmer IQ2 builds (`GSQ-RCO-IQ1_M/IQ1_S/IQ2_XXS/IQ2_XS/IQ2_S`) that the expected set lacks. **Not** the fork's Qwen3.6 row (`UD-Q2_K_XL` is already expected), so no expectation fix was made.
+  - `test_qwen4_launch.py:535`: `cmd._effort` silently accepts "medium"/"med" (returns "medium") while `EFFORT_MODES = ("off", "low", "high", "xhigh")`, so argparse never raises SystemExit for `--effort medium`.
+- `.scratch/repro_qwen36_mac.py` holds the whole reproduction (all four roads, function-level and through `cli.main`); it is gitignored and stays uncommitted.
+
 ## Learnings for the implementer
 
 - The launch tests never patch `platform.system`; they pass a hardware dict
