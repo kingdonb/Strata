@@ -8685,8 +8685,9 @@ def write_setup_config(cfg_path: Path, cfg: dict, source: Path | None = None, ex
 def write_fork_config(a, cfg_path: Path, cfg: dict, source: Path | None = None) -> None:
     """kingdonb fork: write_setup_config for the two run configs the fork's own setup writes, Cascade-3 (install_cascade3) and Qwen3.6 on a Mac
     (engine/metal/setup_mac_q36.py).  One rule: what this run asks for wins; then what the person put in the earlier file and setup does not own;
-    setup's own values are renewed.  The address, the port and the key are SETUP_KEYS, which carry_over never brings back: where this run names
-    none, the earlier file's stay, so a config that is open to the network does not lose its key."""
+    setup's own values are renewed; another engine option that the person changed by hand in args stays, as in upstream's families.  The address,
+    the port and the key are SETUP_KEYS, which carry_over never brings back: where this run names none, the earlier file's stay, so a config that
+    is open to the network does not lose its key."""
     old_path = cfg_path if cfg_path.is_file() else source
     try:
         old = json.loads(old_path.read_text(encoding="utf-8-sig")) if old_path is not None else {}
