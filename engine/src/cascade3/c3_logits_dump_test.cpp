@@ -375,6 +375,33 @@ int main() {
         }
         check(!reader.open(bad_path, err) && err.find("C3LD") != std::string::npos,
               "a file with a bad magic is refused: " + err);
+
+        // A row count that overflows rows * row_bytes is refused too.  Both files below used to
+        // open: the product wrapped in 64 bits and came out as exactly the bytes on disk (the
+        // sanitizer build reported the signed overflow in Reader::open).
+        const auto write_file = [](const std::string& path, const std::vector<uint8_t>& bytes) {
+            std::ofstream out(path, std::ios::out | std::ios::binary);
+            out.write(reinterpret_cast<const char*>(bytes.data()),
+                      static_cast<std::streamsize>(bytes.size()));
+        };
+        const std::string flip_path = dir + "/dump-rowflip.c3logits";
+        {
+            std::vector<uint8_t> flip = raw;  // the whole valid dump, one bit of the row count set
+            flip[16 + 7] |= 0x08u;            // rows 6 -> 6 + 2^59; (6 + 2^59) * 512 wraps to 6 * 512
+            write_file(flip_path, flip);
+        }
+        check(!reader.open(flip_path, err) && err.find("overflow") != std::string::npos,
+              "a row count with one high bit flipped is refused: " + err);
+        const std::string wrap_path = dir + "/dump-rowwrap.c3logits";
+        {
+            std::vector<uint8_t> wrap(raw.begin(), raw.begin() + 256);  // a header and no rows
+            c3dump::store_u32(wrap.data() + 8, 0xffffffffu);            // vocab
+            c3dump::store_u64(wrap.data() + 16, 0x8000000000000000ull);  // rows: 2^63
+            c3dump::store_u64(wrap.data() + 24, 0x1fffffffeull);        // row bytes = vocab x 2
+            write_file(wrap_path, wrap);
+        }
+        check(!reader.open(wrap_path, err) && err.find("overflow") != std::string::npos,
+              "2^63 rows of 8 GiB in a header-only file are refused: " + err);
     }
 
     // The writer's guard: a row that does not fit FP16 is refused, with the element named.

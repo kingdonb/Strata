@@ -292,6 +292,20 @@ void test_mixed_pack_container() {
         check(!c3_q4g32_pack_entry_parse_q8(b.data(), table_end, tensors.size() - 1, e, err),
               "dtype 4 refused by the Q8G32-aware parse");
     }
+    // A footprint that does not fit 64 bits is refused, not wrapped into a match: 2^32-1 rows
+    // of 2^32-32 Q8G32 columns are about 2^64.09 bytes, and the entry claims what is left of
+    // that after the wrap.
+    {
+        std::vector<uint8_t> b = pack;
+        uint8_t* p = b.data() + kC3Q4HeaderBytes + (tensors.size() - 1) * kC3Q4EntryBytes;
+        detail::store_u32_le(p + 128, 0xFFFFFFFFu);            // rows
+        detail::store_u32_le(p + 132, 0xFFFFFFE0u);            // cols
+        detail::store_u64_le(p + 144, 0x0FFFFFDCF0000022ull);  // data_bytes: the wrapped product
+        C3Q4PackEntry e;
+        check(!c3_q4g32_pack_entry_parse_q8(b.data(), table_end, tensors.size() - 1, e, err),
+              "a Q8G32 footprint that wraps past 64 bits is refused");
+        check(err.find("overflow") != std::string::npos, "the wrapped footprint says so");
+    }
     // A v1-only pack (drop the Q8G32 tensor) parses identically through both parses.
     {
         std::vector<MixedTensor> v1t(tensors.begin(), tensors.end() - 1);

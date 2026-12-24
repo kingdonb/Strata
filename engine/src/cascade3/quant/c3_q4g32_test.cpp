@@ -792,6 +792,36 @@ void test_container_rejects() {
         check(!c3_q4g32_pack_entry_parse(b.data(), b.size(), 0, p, err),
               "a data_bytes that disagrees with the footprint fails");
     }
+    // A footprint that does not fit 64 bits is refused, not wrapped into a match: 2^31 rows of
+    // 2^31 FP32 columns are 2^64 bytes, which wraps to the 0 the entry claims; 2^32-1 squared
+    // BF16 elements wrap to a count that is not 0, and the entry can claim that just as well.
+    {
+        std::vector<uint8_t> b = good;
+        uint8_t* p = b.data() + 24;
+        detail::store_u32_le(p + 128, 0x80000000u);  // rows
+        detail::store_u32_le(p + 132, 0x80000000u);  // cols
+        detail::store_u64_le(p + 144, 0);            // data_bytes
+        p[152] = kC3Q4DtypeFP32;
+        C3Q4PackEntry q;
+        check(!c3_q4g32_pack_entry_parse(b.data(), b.size(), 0, q, err),
+              "an FP32 footprint that wraps to 0 bytes fails");
+        check(err.find("overflow") != std::string::npos, "the wrapped footprint says so");
+        detail::store_u32_le(p + 128, 0xFFFFFFFFu);
+        detail::store_u32_le(p + 132, 0xFFFFFFFFu);
+        detail::store_u64_le(p + 144, 0xFFFFFFFC00000002ull);  // (2^32-1)^2 * 2 mod 2^64
+        p[152] = kC3Q4DtypeBF16;
+        check(!c3_q4g32_pack_entry_parse(b.data(), b.size(), 0, q, err),
+              "a BF16 footprint that wraps to a non-zero count fails");
+        check(err.find("overflow") != std::string::npos, "and says so too");
+        // The largest shape the two 32-bit fields can name in Q4G32 still fits: about 2^63.2
+        // bytes.  It parses (a reader's bounds check against its file is what refuses it).
+        detail::store_u32_le(p + 132, 0xFFFFFFE0u);
+        detail::store_u64_le(p + 144, c3_q4g32_entry_data_bytes(kC3Q4DtypeQ4G32, 0xFFFFFFFFu,
+                                                                0xFFFFFFE0u));
+        p[152] = kC3Q4DtypeQ4G32;
+        check(c3_q4g32_pack_entry_parse(b.data(), b.size(), 0, q, err),
+              "the largest Q4G32 shape, which does not wrap, still parses");
+    }
     // writer-side rejects
     {
         C3Q4PackEntry long_name;

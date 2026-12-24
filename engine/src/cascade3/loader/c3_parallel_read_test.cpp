@@ -142,7 +142,9 @@ int main() {
     // ---- 1: the splitter's invariants ----
     std::printf("c3_parallel_read_test: c3_split_segments invariants\n");
     {
-        std::vector<C3ReadSegment> one{C3ReadSegment{0, nullptr, kFileSize}};
+        // A real base, never read here: the splitter only advances dst, and advancing a null
+        // pointer is undefined (UBSan stops the test on it).
+        std::vector<C3ReadSegment> one{C3ReadSegment{0, golden.data(), kFileSize}};
         const std::vector<C3ReadSegment> chunks = c3_split_segments(one, kChunk);
         check(chunks.size() == 4, "one 3x32MiB+7 segment splits into 4 chunks (3 full + tail)");
         bool ok = true;
