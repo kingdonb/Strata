@@ -1819,7 +1819,7 @@ class MbpRelease(Scratch):
         self.only(self.sign(beside), "strata-cascade3-0.0.1.1", "from another build")
         unnamed = self.release()
         (unnamed / "control" / "strata-control-0.0.1-linux-x86_64.tar.gz").write_bytes(b"old")
-        self.only(unnamed, "strata-control-0.0.1-linux-x86_64.tar.gz", "left from another release")
+        self.only(unnamed, "strata-control-0.0.1-linux-x86_64.tar.gz", "run build-feed again", "left from another release")
         carried = self.release()
         old = engine_entry("hy4", "linux-x86_64", "cuda", "cuda13", "0.0.1", OLD_RELEASE + "strata-hy4-0.0.1-linux-x86_64-cuda-cuda13.tar.gz")
         (carried / "shapes" / "strata-hy4-0.0.1-linux-x86_64-cuda-cuda13.tar.gz.entry.json").write_text(json.dumps(old), encoding="utf-8")

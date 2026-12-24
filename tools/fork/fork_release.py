@@ -1283,7 +1283,8 @@ def audit_mbp(release: Path, upstream_feed: Path, pub: Path = FORK_KEY, *, n: in
     for folder in (release, *(release / where for where in folders.values())):
         for path in sorted(folder.glob("*")):
             if path.name.endswith((".entry.json", ".tar.gz", ".tar.xz", ".zip")) and path.name.removesuffix(".entry.json") not in named:
-                say(f"{path} is not named by the feed: remove it, it is left from another release")
+                say(f"{path} is not named by the feed: if it belongs to this release, run build-feed again with its folder; "
+                    f"if it is left from another release, remove it")
     return problems
 
 
