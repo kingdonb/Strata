@@ -826,6 +826,12 @@ public:
     // Arm the KV-growth prefix copy to fail once: the next ensure_kv_capacity_ copy walk
     // fails its first memcpy the same planted way, then disarms itself.
     void test_fail_prefix_copy() { test_fail_prefix_copy_ = true; }
+    // Arm the overlap road's first post-start_async site (the first miss copy) to fail
+    // once with a plain invalid-value error - the early return the CPU-miss join guard
+    // must survive (the recovery tests' red).  Self-disarming; the context stays alive.
+    void test_fail_miss_copy() { test_fail_miss_copy_ = true; }
+    // The CPU-miss pool's join probe (the guard test): true when the workers are joined.
+    bool test_cpu_miss_idle() const { return cpu_pool_.idle(); }
     int test_planted_count() const { return test_fail_planted_count_; }
     cudaError_t test_planted_rc() const { return test_fail_planted_rc_; }
     cudaError_t test_planted_peek() const { return test_fail_planted_peek_; }
@@ -1077,6 +1083,7 @@ private:
     unsigned test_fail_alloc_mask_ = 0;
     unsigned test_fail_alloc_call_ = 0;
     bool test_fail_prefix_copy_ = false;
+    bool test_fail_miss_copy_ = false;
     int test_fail_planted_count_ = 0;
     cudaError_t test_fail_planted_rc_ = cudaSuccess;
     cudaError_t test_fail_planted_peek_ = cudaSuccess;
