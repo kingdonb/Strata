@@ -37,6 +37,7 @@ using strata::cascade3::c3_inject_fatal_now;
 
 int g_checks = 0;
 int g_failures = 0;
+const char* g_engine_bin = nullptr;  // the road part's binary (argv[1] overrides the baked path)
 
 void check(bool ok, const std::string& what) {
     ++g_checks;
@@ -100,6 +101,10 @@ std::string read_all(int fd) {
 
 void test_die_helper() {
     std::printf("c3_fatal_gpu_test: the end (c3_die_gpu_fatal) under fork\n");
+    // Fork+stdio: flush the parent's buffers first (ctest's stdout is a pipe, fully
+    // buffered) - otherwise the child flushes the parent's lines ahead of its own.
+    std::fflush(stdout);
+    std::fflush(stderr);
     int out_pipe[2], err_pipe[2];
     if (::pipe(out_pipe) != 0 || ::pipe(err_pipe) != 0) {
         check(false, "the die helper's pipes opened");
@@ -148,6 +153,8 @@ struct Spawned {
 
 Spawned spawn_serve(const std::string& inject, const std::string& once_file) {
     Spawned s;
+    std::fflush(stdout);  // fork+stdio: keep the parent's buffer out of the child's pipes
+    std::fflush(stderr);
     int in_pipe[2], out_pipe[2], err_pipe[2];
     if (::pipe(in_pipe) != 0 || ::pipe(out_pipe) != 0 || ::pipe(err_pipe) != 0) {
         s.status = -2;
@@ -176,7 +183,7 @@ Spawned spawn_serve(const std::string& inject, const std::string& once_file) {
             ::unsetenv("C3_INJECT_FATAL_ONCE");
         else
             ::setenv("C3_INJECT_FATAL_ONCE", once_file.c_str(), 1);
-        const char* const bin = C3_FATAL_TEST_BINARY;
+        const char* const bin = g_engine_bin;
         execl(bin, bin, "--serve", "--ctx", "1024", "--slots", "1",
               static_cast<char*>(nullptr));
         _exit(127);  // exec failed
@@ -200,7 +207,7 @@ Spawned spawn_serve(const std::string& inject, const std::string& once_file) {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     test_decision();
 #ifndef _WIN32
     test_die_helper();
@@ -209,6 +216,10 @@ int main() {
 #ifndef _WIN32
     // The whole road on the built binary.  The engine needs the card to start; without
     // one the start is refused and this part reports SKIP (the Fork check has no card).
+    // argv[1] overrides the baked binary path (a cross-machine run: the CUDA build's
+    // tree baked in a container path, the card run copies the binaries out).
+    const char* engine_bin = argc > 1 ? argv[1] : C3_FATAL_TEST_BINARY;
+    g_engine_bin = engine_bin;
     std::printf("c3_fatal_gpu_test: the whole road on the engine binary\n");
     const Spawned plain = spawn_serve("", "");
     if (plain.status >= 0 && !WIFEXITED(plain.status)) {
@@ -229,8 +240,7 @@ int main() {
         // serves on the CPU engine, which the fatal road never touches: skip the
         // injected scenarios here; a CUDA-enabled binary runs them (the sandbox run
         // configures -DSTRATA_CASCADE3_CUDA=ON for exactly this part).
-        if (plain.out.find("backend=cpu") != std::string::npos ||
-            plain.out.find("gpu=none") != std::string::npos) {
+        if (plain.out.find("backend=cpu") != std::string::npos) {
             std::printf("c3_fatal_gpu_test: SKIP the injected road part - this binary has "
                         "no GPU engine (backend=cpu); configure STRATA_CASCADE3_CUDA=ON to run it\n");
         } else {

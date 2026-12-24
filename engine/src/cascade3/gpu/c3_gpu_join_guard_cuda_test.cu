@@ -91,8 +91,11 @@ int main() {
     }
     const int top_k = C3MoeDims::kTopK;
     const int d_model = C3AttnDims::kDModel;
-    check(engine.total_experts() >= 10 * top_k,
+    check(engine.expert_cache().total_experts() >= 10 * top_k,
           "the engine has enough experts for ten rounds of fresh routing");
+    std::fprintf(stderr, "(diag: lru capacity=%d total=%d topk=%d cpu_miss_active=%d)\n",
+                 engine.expert_cache().capacity(), engine.expert_cache().total_experts(),
+                 top_k, (int)engine.cpu_miss_active());
 
     // The only weights the overlap road touches: the MoE block's shared expert pair
     // (zeroed device BF16 - the gemv runs, the numbers are irrelevant here).
@@ -115,7 +118,7 @@ int main() {
 
     // The pinned expert store's bytes for every routed expert (a plain memcpy; the
     // numbers are irrelevant, the runs only check error codes and the join).
-    for (int gid = 0; gid < engine.total_experts(); ++gid) {
+    for (int gid = 0; gid < engine.expert_cache().total_experts(); ++gid) {
         uint8_t* p = engine.pinned_expert_bytes(gid);
         if (p == nullptr) continue;
         const size_t n = engine.expert_bytes();
@@ -125,22 +128,75 @@ int main() {
     float* x_norm = engine.test_x_norm();
     for (int i = 0; i < d_model; ++i) x_norm[i] = 0.25f;
 
-    // Case 0: the healthy overlap road (8 fresh misses: 3 CPU-miss jobs below the
-    // promote threshold, the rest through the seat-and-copy path).
-    for (int k = 0; k < top_k; ++k) engine.test_routing_ids()[k] = k;
+    // The id map (disjoint, so no case's leftovers turn another case's promotes into
+    // hits): the planted rounds' warm/plant ids live in 3..92, case 0 takes 93..98, case
+    // 0b warms 0..2 and routes 103..114, the final healthy call takes 115..120.
+
+    // Case 0: the healthy CPU-miss road - 6 fresh routed experts (each at its first
+    // consecutive miss, all below the promote threshold): 6 jobs in the pool, the call
+    // succeeds, the pool is idle afterwards, the stream is clean.
+    for (int k = 0; k < top_k; ++k) engine.test_routing_ids()[k] = 93 + k;
     cudaError_t rc = engine.test_run_expert_section(0, 0, g_stream);
-    check(rc == cudaSuccess, "case 0: the healthy overlap road succeeds");
+    const C3GpuPerfStats p0 = engine.perf_stats();
+    std::fprintf(stderr, "(diag: case0 rc=%d hits=%llu misses=%llu cpu=%llu resident=%d)\n",
+                 (int)rc, (unsigned long long)p0.expert_hits,
+                 (unsigned long long)p0.expert_misses, (unsigned long long)p0.cpu_expert_runs,
+                 engine.expert_cache().resident_count());
+    check(rc == cudaSuccess, "case 0: the healthy CPU-miss road succeeds");
+    check(p0.cpu_expert_runs == top_k, "case 0: all six routed experts ran in the pool");
     check(cudaStreamSynchronize(g_stream) == cudaSuccess, "case 0: the stream is clean");
     check(engine.test_cpu_miss_idle(), "case 0: the pool is idle after the join");
 
-    // Case 1: ten planted rounds back-to-back (the concurrency stress the pool's rules
-    // ask for).  Fresh routing ids each round so the CPU-miss classification never
-    // drains (every round dispatches 3 workers).
-    for (int round = 0; round < 10; ++round) {
-        for (int k = 0; k < top_k; ++k)
-            engine.test_routing_ids()[k] = round * top_k + k;
-        engine.test_fail_miss_copy();
+    // Case 0b: the healthy promote road - the same three ids called four times reach
+    // their fourth consecutive miss on the fourth call and go through the seat-and-copy
+    // path (the copy loop the planted rounds plant into).  The fresh ids (103..114) ride
+    // the pool each call and stay below the threshold.
+    for (int call = 0; call < 4; ++call) {
+        for (int k = 0; k < 3; ++k) engine.test_routing_ids()[k] = k;
+        for (int k = 3; k < top_k; ++k) engine.test_routing_ids()[k] = 100 + call * 3 + k;
         rc = engine.test_run_expert_section(0, 0, g_stream);
+        check(rc == cudaSuccess, "case 0b: the promote road's call succeeds");
+    }
+    check(engine.expert_cache().resident_count() >= 3,
+          "case 0b: the promoted experts are resident");
+    check(engine.test_cpu_miss_idle(), "case 0b: the pool is idle after the join");
+
+    // Case 1: ten planted rounds back-to-back (the concurrency stress the pool's rules
+    // ask for).  Each round warms three ids to their third consecutive miss with three
+    // healthy calls, then plants and routes a mixed set: the warmed three are at their
+    // fourth miss (the promote path, the copy loop) and three fresh ids ride the pool
+    // (the workers) - so the planted early return has workers to join.
+    for (int round = 0; round < 10; ++round) {
+        const int base = 3 + round * 9;
+        const auto route = [&](int a0, int a1, int a2, int b0, int b1, int b2) {
+            engine.test_routing_ids()[0] = a0;
+            engine.test_routing_ids()[1] = a1;
+            engine.test_routing_ids()[2] = a2;
+            engine.test_routing_ids()[3] = b0;
+            engine.test_routing_ids()[4] = b1;
+            engine.test_routing_ids()[5] = b2;
+        };
+        // The warmed three (base+0..2) reach count 3 over three healthy calls; the
+        // count-builders (base+3..5) reach three too but are not routed again.
+        for (int warm = 0; warm < 3; ++warm) {
+            route(base + 0, base + 1, base + 2, base + 3, base + 4, base + 5);
+            rc = engine.test_run_expert_section(0, 0, g_stream);
+            check(rc == cudaSuccess, "the warmup call succeeds");
+        }
+        // The planted call: the warmed three promote (the copy loop runs), the fresh
+        // three (base+6..8) run in the pool (the workers the guard must join).
+        route(base + 0, base + 1, base + 2, base + 6, base + 7, base + 8);
+        engine.test_fail_miss_copy();
+        const C3GpuPerfStats pb = engine.perf_stats();
+        rc = engine.test_run_expert_section(0, 0, g_stream);
+        const C3GpuPerfStats pa = engine.perf_stats();
+        if (rc != cudaErrorInvalidValue)
+            std::fprintf(stderr,
+                         "(round %d rc=%d resident=%d dmiss=%llu dcpu=%llu dh2d=%llu)\n",
+                         round, (int)rc, engine.expert_cache().resident_count(),
+                         (unsigned long long)(pa.expert_misses - pb.expert_misses),
+                         (unsigned long long)(pa.cpu_expert_runs - pb.cpu_expert_runs),
+                         (unsigned long long)(pa.h2d_bytes - pb.h2d_bytes));
         check(rc == cudaErrorInvalidValue, "the planted failure came back");
         check(engine.test_cpu_miss_idle(),
               "the workers are joined the moment the call returns (the guard's wait)");
@@ -149,7 +205,7 @@ int main() {
     }
     // The healthy call after the last planted round (the next dispatch must not race a
     // left-behind worker; red before the guard: this round raced running workers).
-    for (int k = 0; k < top_k; ++k) engine.test_routing_ids()[k] = 10 * top_k + k;
+    for (int k = 0; k < top_k; ++k) engine.test_routing_ids()[k] = 115 + k;
     rc = engine.test_run_expert_section(0, 0, g_stream);
     check(rc == cudaSuccess, "the healthy call after the planted rounds succeeds");
     check(cudaStreamSynchronize(g_stream) == cudaSuccess, "the final stream is clean");
