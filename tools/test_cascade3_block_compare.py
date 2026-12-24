@@ -3,7 +3,7 @@
 
 Synthetic C3PARDMP dumps (the 32-byte header the engine writes; the writer itself is
 memcpy-only C++, so this test is where the compare side's behavior is actually held):
-identical files compare bitwise-clean, a single-element delta lands the right
+identical files compare equal, a single-element delta lands the right
 first-position / first-point report, the threshold picks the right block, and the
 refusals (dims mismatch, truncation) exit 1.
 """
@@ -80,7 +80,7 @@ class TestRows(unittest.TestCase):
         write_dump(b, "rows", (5, 16, 0), self.payload)
         r = run_tool("rows", str(a), str(b))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("identical: yes (bitwise)", r.stdout)
+        self.assertIn("identical: yes (every value equal)", r.stdout)
 
     def test_first_differing_position(self):
         a, b = self.dir / "a.bin", self.dir / "b.bin"
@@ -91,6 +91,21 @@ class TestRows(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("first differing position: 2", r.stdout)
         self.assertIn("identical: no", r.stdout)
+
+    def test_the_mean_is_over_per_position_maxima(self):
+        # Four positions of four logits: one element off by 4 in position 0, two off by 2 in
+        # position 1. The maxima are 4, 2, 0, 0, so their mean is 1.5; the mean over all 16
+        # logits is 0.5, and is not what the line says.
+        zeros = np.zeros((4, 4), dtype="<f4")
+        moved = zeros.copy()
+        moved[0, 1] = 4.0
+        moved[1, 0] = moved[1, 3] = 2.0
+        a, b = self.dir / "a.bin", self.dir / "b.bin"
+        write_dump(a, "rows", (4, 4, 0), zeros.tobytes())
+        write_dump(b, "rows", (4, 4, 0), moved.tobytes())
+        r = run_tool("rows", str(a), str(b))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("overall max abs 4, mean of per-position max abs 1.5", r.stdout)
 
 
 @need_numpy
@@ -113,7 +128,7 @@ class TestBlocks(unittest.TestCase):
         a, b = self.write_pair(self.payload)
         r = run_tool("blocks", str(a), str(b))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("identical: yes (bitwise, all points)", r.stdout)
+        self.assertIn("identical: yes (every value equal, all points)", r.stdout)
         self.assertIn("| 0 |", r.stdout)  # the per-point table printed
 
     def test_first_differing_point_and_block(self):
@@ -136,6 +151,13 @@ class TestBlocks(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("first differing point 2 (block 1)", r.stdout)
         self.assertIn("first point past 0.001: 7 (block 6)", r.stdout)
+
+    def test_a_nan_is_a_difference(self):
+        a, b = self.write_pair(patch_payload(self.payload, "<f4", 6 * 4 * 8, np.nan))
+        r = run_tool("blocks", str(a), str(b))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("first differing point 6 (block 5)", r.stdout)
+        self.assertIn("first point past 0.001: 6 (block 5)", r.stdout)
 
 
 @need_numpy
