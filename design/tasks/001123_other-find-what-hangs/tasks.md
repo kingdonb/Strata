@@ -44,6 +44,18 @@
 - [x] Sweep `terminal/tests/terminal/test_fork_*.py` (4 files: private_run_configs, train_policy, wolf_e2e, wolf_release) with `timeout 900`, same TSV; analyze hangs/failures like the serve files.
   - All 4 pass: private_run_configs 0.15 s (6), train_policy 62.65 s (98+70 subtests), wolf_e2e 41.51 s (29+1 skip), wolf_release 74.91 s (129+299 subtests). No hangs, no failures.
 
+## Reviewer's three changes (2026-12-24)
+
+- [x] Correct the headline: `test_vision_workdir.py` is file 263 of 292; files before it sum to 1,168 s, its cap was 300 s, files after it 32 s — real work ≈1,200 s (about 20 minutes) AND one upstream test blocks the run for good (the 1,500 s wait was most likely stuck in it; the 290 s wait was only a long suite). 283 files pass under 60 s (285 pass at all on the sweep; server 150 s and stream_ownership 190 s are the other two). Fix applied to the PR text and docs/FORK.md.
+- [x] Fix the deadlock in our tree: `terminal/serve/test_vision_workdir.py` `vision()` takes `threading.RLock()` (one line + comment). Ours: 5 passed, 0.19 s. Upstream `b931c3063` with the same one line in the scratch worktree: 5 passed, 0.51 s. Not pushed or posted anywhere upstream — the owner offers it there.
+- [~] One full `pytest serve` run the way tools/check does it (one run, log file, polled, 1,800 s cap) → the real answer to the ticket: running now (pid 61108, started 00:55).
+- [x] Drop the two web-pin edits: `git checkout origin/main -- test_web_follow.py test_web_thinking_rounds.py`; both fail again exactly as the sweep table shows (2 failed / 1 failed) — the page fix being merged carries its own versions. Named in the PR as "two fork tests that the page fix carries".
+- [x] One-line reasons for the four (b) files (reading only, no fix):
+  - `test_dsv41_1214.py` — the test does `import strata_tokenizer` (line 160); the module lives at `terminal/tools/strata_tokenizer.py` and nothing on the serve run's path exposes it, so the import fails on both trees identically.
+  - `test_expert_heat.py` — the v0.2.41 page has no `tab-btn-experts` at all (the experts tab became a Monitor card: `monitor-experts`, `open-experts`); the test still pins the old tab markup — stale on upstream's own tree.
+  - `test_monitor.py` — the redesigned `monitor.js` contains `innerHTML` once (a constant request-row template, monitor.js:89); the test's blunt safety rule `assertNotIn("innerHTML", script)` fails on both trees.
+  - `test_vision_elastic_http.py` — 12× `400 != 503`: the test's 1-byte image (`eA==`) is rejected by the image validation (`Vision.normalize` → "the image could not be read" → 400 invalid_request_error, server.py:10159-10164) BEFORE the encoder is started (probe: 0 reader children spawned), so the start-failure (503) the test pins is unreachable with an unreadable payload — identical on both trees.
+
 ## Deliverables
 
 - [x] Write docs/FORK.md: short section under "CI in the fork" — date, commit `6286538a8`, Python 3.13.7, machine, total time, how many files pass in under 60 s each, names of the ones that do not. Do not edit `.github/workflows/fork-check.yml`.
