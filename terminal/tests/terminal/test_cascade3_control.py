@@ -523,6 +523,20 @@ class TestCascade3OwnPack(unittest.TestCase):
         cfg, _ = self.run_setup(131072)
         self.assertEqual((self.value(cfg, "--pack"), self.downloads()), (str(self.published), [F.PACK_FILE]))
 
+    def test_the_data_folder_is_the_one_with_stratas_part_not_the_one_around_the_file(self):
+        """The next launch gave setup the folder two above the pack as --data-dir: ~ for ~/Downloads/x.c3q, / for /mnt/x.c3q."""
+        from strata_control import discovery
+        cfg, _ = self.run_setup(131072, gguf_dir=str(self.own))
+        found = discovery.footprint(cfg, self.path)
+        self.assertEqual((found.data_dir, found.weights, found.pack, found.missing()), (self.data, [self.own], None, []))
+        r = object.__new__(R.Runner)
+        r._catalog = mock.Mock()
+        r._catalog.installed_config.side_effect = lambda tag: self.path
+        r.s = S.LaunchSettings(family="cascade-3", model="Q4G32", context=262144)
+        self.assertEqual(r.existing_data_dir(), self.data)
+        self.own.unlink()
+        self.assertEqual([m.kind for m in discovery.footprint(cfg, self.path).missing()], ["weights"])
+
     def test_launch_gives_setup_the_file_and_reuses_the_install_it_made(self):
         r = object.__new__(R.Runner)
         r._catalog = mock.Mock()
