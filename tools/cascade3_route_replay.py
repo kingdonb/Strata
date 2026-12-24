@@ -80,9 +80,13 @@ def sha256_file(path):
     return h.hexdigest()
 
 
-def ordered_counts(lst):
-    cnt = Counter(lst)
-    return [(e, cnt[e]) for e in lst]
+def ordered_counts(ids):
+    """[(expert, routed slots), ...] in first-seen order.  Takes every routed id, repeats included: the
+    count is what the engine ranks a block's experts by (group_count)."""
+    cnt = {}
+    for e in ids:
+        cnt[e] = cnt.get(e, 0) + 1
+    return list(cnt.items())
 
 
 class Trace:
@@ -145,27 +149,9 @@ def read_dump_trace(path, chunk, blocks_arg):
     passes, pass_tokens = [], []
     for start in range(0, tokens, chunk):
         end = min(start + chunk, tokens)
-        entries = []
-        for b in range(n_hdr):
-            lst, seen = [], set()
-            for row in arr[b, start:end]:
-                for e in row:
-                    e = int(e)
-                    if e not in seen:
-                        seen.add(e)
-                        lst.append(e)
-            entries.append(ordered_counts(lst))
-        passes.append(entries)
+        passes.append([ordered_counts(arr[b, start:end].ravel().tolist()) for b in range(n_hdr)])
         pass_tokens.append(end - start)
-    first_token = []
-    for b in range(n_hdr):
-        lst, seen = [], set()
-        for e in arr[b, 0]:
-            e = int(e)
-            if e not in seen:
-                seen.add(e)
-                lst.append(e)
-        first_token.append(lst)
+    first_token = [[e for e, _ in ordered_counts(arr[b, 0].tolist())] for b in range(n_hdr)]
     return Trace(path, "dump", sha256_file(path), n_hdr, "header", tokens, topk,
                  chunk, passes, pass_tokens, first_token)
 
@@ -180,7 +166,7 @@ def read_records_trace(path, blocks_arg):
         raise Refusal(f"{path}: {e.strerror or e}") from None
     off, rec_no = 0, 0
     passes, pass_tokens = [], []
-    cur, cur_seen, cur_layer, cur_records = None, None, None, 0
+    cur, cur_layer, cur_records = None, None, 0
     first_token, max_layer, topk = None, -1, 0
     while off < len(blob):
         if len(blob) - off < 8:
@@ -205,33 +191,23 @@ def read_records_trace(path, blocks_arg):
         if cur_layer is not None and layer < cur_layer:  # the layer dropped: new pass
             passes.append(cur)
             pass_tokens.append(cur_records)
-            cur, cur_seen, cur_records = None, None, 0
+            cur, cur_records = None, 0
         if cur is None:
-            cur, cur_seen, cur_layer = {}, {}, layer
+            cur = {}
             if first_token is None:
                 first_token = {}
         cur_layer = layer
         cur_records += 1
-        lst = cur.setdefault(layer, [])
-        seen = cur_seen.setdefault(layer, set())
-        for e in ids:
-            if e not in seen:
-                seen.add(e)
-                lst.append(e)
+        cur.setdefault(layer, []).extend(ids)
         if not passes and layer not in first_token:  # pass 0: capture token 0
-            ft, fs = [], set()
-            for e in ids:
-                if e not in fs:
-                    fs.add(e)
-                    ft.append(e)
-            first_token[layer] = ft
+            first_token[layer] = [e for e, _ in ordered_counts(ids)]
         max_layer = max(max_layer, layer)
         topk = max(topk, k)
     if cur is not None:
         passes.append(cur)
         pass_tokens.append(cur_records)
-    if not passes:
-        raise Refusal(f"{path}: the file holds no records")
+    if not topk:
+        raise Refusal(f"{path}: the file holds no routed experts")
     n_blocks = max_layer + 1
     blocks_source = "highest layer + 1"
     if blocks_arg is not None:
@@ -556,9 +532,13 @@ def main(argv=None):
         return 1
     print_report(rep)
     if a.json:
-        with open(a.json, "w") as f:
-            json.dump(rep, f, indent=1)
-            f.write("\n")
+        try:
+            with open(a.json, "w") as f:
+                json.dump(rep, f, indent=1)
+                f.write("\n")
+        except OSError as e:
+            print(f"{a.json}: {e.strerror or e}", file=sys.stderr)
+            return 1
     return 0
 
 

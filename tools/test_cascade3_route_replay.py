@@ -117,6 +117,24 @@ class Cascade3RouteReplay(unittest.TestCase):
         sim.play(trace)
         self.assertEqual(sim.resident, {(0, 0), (0, 1), (0, 2), (1, 5), (1, 6)})
 
+    def test_engine_seats_the_most_used_not_the_first_seen(self):
+        """One block, 2 slots, two passes of 4 tokens.  Pass 1 routes 0 and 1 once, 2 three times and 3
+        three times: the pool must take 2 and 3.  A tool that lost the counts would seat 0 and 1, and
+        pass 2 (2 and 3 only) would then have 0 hits instead of 2."""
+        ids = [0, 1, 2, 3, 2, 3, 2, 3] + [2, 3] * 4
+        dump, recs = self.dir / "hot.bin", self.dir / "hot.rec"
+        write_dump(dump, (1, 8, 2), ids)
+        trace = CRR.read_dump_trace(str(dump), 4, None)
+        self.assertEqual(trace.passes[0][0], [(0, 1), (1, 1), (2, 3), (3, 3)])
+        sim = CRR.EngineSim(1, 2)
+        sim.play(trace)
+        self.assertEqual(sim.resident, {(0, 2), (0, 3)})
+        self.assertEqual((sim.hits, sim.copies, sim.evictions), (2, 4, 0))
+        # the same counts from records: a second block marks where the first pass ends
+        write_records(recs, [(0, ids[i:i + 2]) for i in range(0, 8, 2)] + [(1, [5, 6])]
+                      + [(0, ids[i:i + 2]) for i in range(8, 16, 2)])
+        self.assertEqual(CRR.read_records_trace(str(recs), None).passes[0][0], trace.passes[0][0])
+
     def test_engine_rule_warm(self):
         rep = self.replay(str(self.eng_dump), "--chunk", "4", "--slots", "5", "--warm-bos")
         by = self.by_policy(rep)
