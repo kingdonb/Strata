@@ -318,6 +318,70 @@ def load_policy(train: dict) -> tuple[bytes, dict]:
     return raw, doc
 
 
+#: the family modules whose build tables a train's policy must rule on, by family id: the module's file name, its about table (the table upstream keeps
+#: its builds in, switched on or off), its public size lists and the keys of its file table.  The lists are read in the tree that is baked, never a copied
+#: list; train_policy.py's self-test holds the same reads for its own comparison.
+FAMILY_TABLES = {
+    "inkling-2-mini": ("inkling_family", ("BUILD_ABOUT",), ()),
+    "nemochonk": ("nemochonk_family", ("ALL_BUILD_ABOUT", "BUILDS", "ALL_BUILDS"), ("ALL_MODEL_FILES",)),
+    "cascade-3": ("cascade3_family", ("BUILD_ABOUT", "BUILDS"), ("MODEL_FILES",)),
+    "glimmer": ("glimmer_family", ("BUILD_ABOUT", "BUILDS", "ALL_BUILDS", "EXTENDED_BUILDS"), ("MODEL_FILES",)),
+}
+
+#: the child that reads them: one interpreter of its own, so that nothing of the bake process's strata_control (the checkout the tool lives in, or one a
+#: test imported first) answers for the tree's, and no __pycache__ in the tree that is packed.  sys.argv[1] is the tree's terminal/ folder, sys.argv[2] the
+#: JSON of the reads; it prints one JSON object {family id: [the names of its build catalog]} or stops with its last line.
+_BAKE_SIZE_READ = """
+import importlib, json, sys
+sys.path.insert(0, sys.argv[1])
+out = {}
+for fid, spec in json.loads(sys.argv[2]).items():
+    module, abouts, files = spec
+    mod = importlib.import_module("strata_control." + module)
+    catalog = set()
+    for name in abouts + files:
+        table = getattr(mod, name, None)
+        if table is None:
+            raise SystemExit(f"{module}.{name} is gone from the checkout; the size ruling has to be looked at again")
+        catalog.update(str(k) for k in table)
+    out[fid] = sorted(catalog)
+print(json.dumps(out))
+"""
+
+
+def _train_sizes(tree: Path, policy: dict, train: dict) -> None:
+    """The train's policy size lists against the family modules' own build tables (docs/WOLF.md, "After an upstream sync"): a size the policy offers that
+    no module has any more, or a build of a module that the policy neither offers nor leaves out, stops the bake -- a person decides on it.  A family's
+    build catalog is the union of its module's about table, public size lists and file-table keys, read here in a child process (-I -B: nothing of this
+    process's strata_control may answer for the tree's, and no __pycache__ in the tree that is packed; the tree is not baked yet, so the lists are whole)."""
+    unknown = [f for f in policy["families"] if not isinstance(f, dict) or not isinstance(f.get("id"), str) or f["id"].strip() not in FAMILY_TABLES]
+    if unknown:
+        raise SystemExit(f"the {train['train']} train's policy has a family and tools/fork/fork_release.py knows no build tables for it: add the family "
+                         "to FAMILY_TABLES (its id, its module, its about table, its public size lists and the keys of its file table)")
+    entries = {f["id"].strip(): f for f in policy["families"]}
+    wanted = {fid: FAMILY_TABLES[fid] for fid in entries}   # tuples of strings: json.dumps sends them as lists
+    done = subprocess.run([sys.executable, "-I", "-B", "-c", _BAKE_SIZE_READ, str(tree / "terminal"), json.dumps(wanted)],
+                          capture_output=True, text=True)
+    if done.returncode != 0:
+        tail = (done.stderr.strip().splitlines() or ["the child gave no error"])[-1]
+        raise SystemExit(f"the {train['train']} train cannot read the checkout's family modules: {tail}")
+    try:
+        catalogs = json.loads(done.stdout.strip().splitlines()[-1])
+    except ValueError:
+        raise SystemExit(f"the {train['train']} train cannot read the checkout's family modules: the child did not answer with its build tables") from None
+    for fid, entry in entries.items():
+        catalog = set(catalogs.get(fid) or [])
+        offered, left = set(entry["sizes"]), set(entry["sizes_left_out"])
+        gone = sorted(offered - catalog)
+        if gone:
+            raise SystemExit(f"the {train['train']} train offers {gone[0]} of {fid}, which upstream's module no longer has: take it out of \"sizes\" in "
+                             f"tools/fork/trains/{train['train']}.policy.json (a size no build of the family is, is the person's own file)")
+        unruled = sorted(catalog - offered - left)
+        if unruled:
+            raise SystemExit(f"the {train['train']} train has no ruling on the size {unruled[0]} of {fid}: read what it is, then add it to \"sizes\" or "
+                             f"\"sizes_left_out\" in tools/fork/trains/{train['train']}.policy.json (a build a third party made is left out with a reason in a few words)")
+
+
 def read_public_key(path: Path) -> dict:
     """The one public key of a file made by `feed_tool.py keygen` (feed-key.pub.json), as {"alg", "key_id", "public"}; refused when it is not exactly one valid key."""
     from strata_control import signing
@@ -575,6 +639,7 @@ def _bake_train(tree: Path, train: dict, pub: Path | None) -> list[str]:
         raise SystemExit(f"{tree} was baked before ({POLICY_FILE} is there): bake a fresh checkout, never the same one twice")
     key = train_public_key(train, pub)
     policy_bytes, policy = load_policy(train)
+    _train_sizes(tree, policy, train)                     # the size lists against the family modules' build tables, before anything else is decided
     hooks = _hook_sites(tree)                             # read before anything is written: the module must not see a half-made policy
     work = _Checkout(tree)
 

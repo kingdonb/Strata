@@ -361,7 +361,7 @@ class PolicyFile(PolicyCase):
         self.assertIn("cannot be used", str(end.exception.code))
 
     def test_defaults_of_a_short_file(self):
-        self.use({"train": "small", "families": [{"id": "one", "arch": ["one_arch"]}]})
+        self.use({"train": "small", "families": [{"id": "one", "arch": ["one_arch"], "sizes": ["One-1"]}]})
         policy = self.tp.load()
         self.assertEqual((policy["title"], policy["recommend"], policy["start_excluded"], policy["network"]["mode"]), ("Small", ("one",), "refuse", "enforce"))
         self.assertEqual(self.tp.offer_words(), "one")
@@ -418,9 +418,17 @@ class Names(PolicyCase):
             self.assertTrue(tp.size_allowed(fam, size), (fam, size))
 
     def test_it_is_the_policys_list_that_decides_those_sizes(self):
-        """The rule reads the policy's data only: a train whose policy lists the repository offers the size, with no change to the code."""
+        """The rule reads the policy's data only: a train whose policy lists the repository and names the size offers it, with no change to the code --
+        and the repository listed alone does not offer a build the family's own module knows any more: the size list decides it too."""
         data = wolf()
-        next(f for f in data["families"] if f["id"] == NEMOCHONK)["repos"].append(nemochonk_family.CHIPS_REPO)
+        nemochonk = next(f for f in data["families"] if f["id"] == NEMOCHONK)
+        nemochonk["repos"].append(nemochonk_family.CHIPS_REPO)
+        self.use(data)
+        for build in nemochonk_family.CHIPS_BUILDS:
+            self.assertFalse(self.tp.size_allowed(NEMOCHONK, build), build)   # the repository listed alone is not enough: the size list is the second rule
+        nemochonk["sizes"] = [*nemochonk["sizes"], *nemochonk_family.CHIPS_BUILDS]
+        for build in nemochonk_family.CHIPS_BUILDS:
+            del nemochonk["sizes_left_out"][build]
         self.use(data)
         for build in nemochonk_family.CHIPS_BUILDS:
             self.assertTrue(self.tp.size_allowed(NEMOCHONK, build), build)
@@ -645,9 +653,14 @@ class RunConfigs(PolicyCase):
                 self.assertTrue(self.tp.folder_refused(family, "/locked/models--Someone--Not-Listed", "any"), family)
 
     def test_a_train_that_lists_the_repository_starts_its_packs(self):
-        """The policy's data decides, not this code: with the third party's repository under the family's "repos" the same configs start."""
+        """The policy's data decides, not this code: with the third party's repository under the family's "repos" and its builds in "sizes" the same
+        configs start (the repository listed alone does not offer a build the family's module knows any more)."""
         data = wolf()
-        next(f for f in data["families"] if f["id"] == NEMOCHONK)["repos"].append(nemochonk_family.CHIPS_REPO)
+        nemochonk = next(f for f in data["families"] if f["id"] == NEMOCHONK)
+        nemochonk["repos"].append(nemochonk_family.CHIPS_REPO)
+        nemochonk["sizes"] = [*nemochonk["sizes"], *nemochonk_family.CHIPS_BUILDS]
+        for build in nemochonk_family.CHIPS_BUILDS:
+            del nemochonk["sizes_left_out"][build]
         self.use(data)
         nemochonk, glimmer, _cascade = (cfg for why, cfg in self.REFUSED if why == "train-size")
         self.assertIsNone(self.tp.config_refusal(nemochonk))
@@ -1500,7 +1513,8 @@ class Hooks(PolicyCase):
         import argparse
         from strata_control import hy4_gguf, qwen4_family
         tp = self.tp
-        with_them = {**wolf(), "families": wolf()["families"] + [{"id": qwen4_family.FAMILY, "arch": ["qwen4"]}, {"id": hy4_gguf.FAMILY, "arch": ["hy4_flash"]}],
+        with_them = {**wolf(), "families": wolf()["families"] + [{"id": qwen4_family.FAMILY, "arch": ["qwen4"], "sizes": ["Ultra"]},
+                                                                 {"id": hy4_gguf.FAMILY, "arch": ["hy4_flash"], "sizes": ["IQ4_XS"]}],
                      "excluded": [e for e in wolf()["excluded"] if e not in (qwen4_family.FAMILY, hy4_gguf.FAMILY)]}
         self.assertIn(qwen4_family.FAMILY, wolf()["excluded"])
         self.assertIn(hy4_gguf.FAMILY, wolf()["excluded"])
@@ -2519,9 +2533,10 @@ class BakedCopy(unittest.TestCase):
                       "one family's own commands and names", "the tools that fetch by themselves:", "the catalog loads", "the catalog offers exactly", "what an assistant is told",
                       "installs:", "a model of another family that is still on the disk:", "setup.py as a program:",
                       "the recommendation for a 16 GB NVIDIA card", "the recommendation for a 24 GB NVIDIA card", "the recommendation for a 32 GB NVIDIA card",
-                      "the recommendation for an Apple Silicon Mac", "the recommendation for a PC with no graphics card", "the family modules'"):
+                      "the recommendation for an Apple Silicon Mac", "the recommendation for a PC with no graphics card", "the family modules'",
+                      "the policy's size lists name exactly"):
             self.assertEqual(len([l for l in lines if l.startswith("ok    " + about)]), 1, about)
-        self.assertEqual(len(lines), 1 + len(self.tp.HOOK_SITES) + 23 + 1, self.gate.stdout)       # the train, a line for each hooked file, the checks above (the family modules' lists are one), the result
+        self.assertEqual(len(lines), 1 + len(self.tp.HOOK_SITES) + 24 + 1, self.gate.stdout)       # the train, a line for each hooked file, the checks above (the family modules' lists and the size ruling are two), the result
         # the gate's own words name no model the train leaves out (the path of a hooked file, strata_control/hy4_gguf.py, is not a name given to a reader)
         self.assertEqual(self.words.names_left_out("\n".join(l for l in lines if not l.startswith("ok    the hook line is in "))), [])
 
@@ -2955,7 +2970,7 @@ class BakedCopy(unittest.TestCase):
         """The RAM lines are reworded because the train offers none of the main engine's sizes. For a train that offers one, the figure is a figure
         of its own models: upstream's lines stay, and only the name of the one model is taken out where it was taken out before."""
         policy = wolf()
-        policy["families"].append({"id": "qwen", "title": "A main engine family", "programs": ["strata"]})
+        policy["families"].append({"id": "qwen", "title": "A main engine family", "programs": ["strata"], "sizes": ["q2_0"]})
         policy["excluded"] = [f for f in policy["excluded"] if f != "qwen"]
         kept = self.policy_file.read_bytes()
         try:

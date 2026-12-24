@@ -62,6 +62,9 @@ COPIED = ("terminal/strata.py", "terminal/setup.py", "terminal/tools/strata_mcp.
           "terminal/strata_cli/__init__.py", "terminal/strata_cli/update_cmd.py", CLI,
           "terminal/strata_control/__init__.py", "terminal/strata_control/update_keys.json", "terminal/strata_control/updater.py", "terminal/strata_control/feed_models.py",
           "terminal/strata_control/drafting_fetch.py", "terminal/strata_control/driver_floor.py", "terminal/strata_control/engine_component.py",
+          # the four family modules and Inkling's fit module: the bake's size comparison reads their build tables in a child of its own
+          "terminal/strata_control/inkling_family.py", "terminal/strata_control/inkling_fit.py", "terminal/strata_control/nemochonk_family.py",
+          "terminal/strata_control/glimmer_family.py", "terminal/strata_control/cascade3_family.py",
           "terminal/serve/web/index.html")
 #: what a desktop leaves in a folder: never part of a checkout made for a build
 JUNK = (".DS_Store", "Thumbs.db", "__pycache__")
@@ -566,7 +569,8 @@ class TrainFile(Scratch):
         self.assertIn("Nothing here reads a private key and nothing uploads.", source)
         for word in ("sign_bytes", "_load_key", "urlopen", "requests", "gh release", "WOLF_FEED_KEY"):
             self.assertNotIn(word, source)
-        # what it imports, at any depth: nothing that opens a connection, and no way to start a program but subprocess (git status, below)
+        # what it imports, at any depth: nothing that opens a connection, and no way to start a program but subprocess
+        # (git status, below, and the child that reads the family modules of the tree being baked, _train_sizes)
         imported = set()
         tree = ast.parse(source)
         for node in ast.walk(tree):
@@ -577,10 +581,14 @@ class TrainFile(Scratch):
         self.assertLessEqual(imported, {"__future__", "argparse", "ast", "hashlib", "json", "re", "shutil", "subprocess", "sys", "urllib.parse", "pathlib",
                                         "warnings", "tarfile", "zipfile", "strata_control"})
         started = [node for node in ast.walk(tree) if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "subprocess"]
-        self.assertEqual([node.attr for node in started], ["run"])                   # one program is ever started ...
-        call = next(node for node in ast.walk(tree) if isinstance(node, ast.Call) and node.func is started[0])
-        self.assertEqual([arg.value for arg in call.args[0].elts if isinstance(arg, ast.Constant)],
-                         ["git", "-C", "status", "--porcelain", "--untracked-files=no"])   # ... and it is `git status`
+        self.assertEqual([node.attr for node in started], ["run", "run"])         # two programs are ever started ...
+        calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call) and node.func in started]
+        git_call = next(c for c in calls if isinstance(c.args[0].elts[0], ast.Constant) and c.args[0].elts[0].value == "git")
+        read_call = next(c for c in calls if isinstance(c.args[0].elts[1], ast.Constant) and c.args[0].elts[1].value == "-I")
+        self.assertEqual([arg.value for arg in git_call.args[0].elts if isinstance(arg, ast.Constant)],
+                         ["git", "-C", "status", "--porcelain", "--untracked-files=no"])   # ... one is `git status` ...
+        self.assertEqual([arg.value for arg in read_call.args[0].elts if isinstance(arg, ast.Constant)],
+                         ["-I", "-B", "-c"])                                   # ... and the other is the isolated child: no site, no env, no __pycache__
         self.assertNotIn('"seed"]', source)                                          # a key's secret half is looked for only to refuse the file
         self.assertEqual(source.count('"seed"'), 1)
 

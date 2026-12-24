@@ -95,6 +95,11 @@ machine is a different install; a Wolf Terminal does not hand over to it.
   by a party the owner has not vetted. A Wolf Terminal neither lists nor offers one: every size menu, `--model` name, launch plan and scan row
   holds only the sizes the policy lists, and a third-party name answers with the Terminal's ordinary "there is no model called" line. The same
   holds for what setup says: the family's menu words are the train's, and an unsupported GGUF answer keeps upstream's plain words.
+- **It offers only the sizes the policy names.** The policy file gives every family two lists: "sizes", the builds of that family a Wolf Terminal
+  offers and keeps working, and "sizes_left_out", the ones it leaves out with a reason in a few words. A build the family's own module knows is
+  offered only while "sizes" names it, and nothing else of a family's build tables goes unruled: the bake and the self-test compare the two lists
+  with the family modules at every release, so a build upstream adds under a new constant is offered nowhere until somebody has ruled on it here.
+  An install that already has a build the policy keeps working (an old Unsloth quant, for example) goes on working as it did.
 - **It leaves a third party's pack on the disk alone.** Such a pack can reach the machine some other way: a download
   by hand, another Strata on the same computer, a shared folder. The rule has two halves:
   - A pack that the Terminal recognises as coming from a repository the policy does not list is not set up, not
@@ -386,7 +391,10 @@ What stops by itself, so no release is published:
 - a guide line the bake rewrites was reworded, or a new `--family` command for another model appeared in a shipped
   guide: the bake stops;
 - the line that names the releases page moved, or a second one appeared: the bake stops;
-- a new reader of the feed that names no channel, in a file the bake touches: the bake stops.
+- a new reader of the feed that names no channel, in a file the bake touches: the bake stops;
+- a size of one of the train's families that the policy offers which upstream's module no longer has, or a build of a
+  family's module that the policy neither offers nor leaves out: the bake stops and the self-test fails, and both name
+  the build and the family.
 
 What needs a person:
 
@@ -395,7 +403,8 @@ What needs a person:
   and the tests catch the usual forms, not every one. Read the sync's diff for new download and start paths.
 - **New words.** A new help text or guide line that names another model is not caught.
 
-After each sync: run the three test files, then a rehearsal, and read the rehearsal's release notes.
+After each sync: run the three test files, rule on the sizes the size stop names (add them to "sizes" or
+"sizes_left_out" in the policy file), then a rehearsal, and read the rehearsal's release notes.
 
 ### Adding or removing a family
 
