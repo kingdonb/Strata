@@ -1479,3 +1479,41 @@ it. What a ticket needs to know that is not in the code:
   the cuBLAS trunk and the on-card expert pool — so decode speed can be measured against NemoChonk Compact's
   26-32 tok/s.
 
+## The `--q4-search` scale search (2026-12-24)
+
+`c3_quantize --q4-search` (off by default, ticket 001137) chooses each Q4G32 group's scale by search instead of the
+largest-weight/7 rule: it evaluates today's scale, 24 grid scales (possibly negative, so code -8 goes to work on both
+signs), and up to two least-squares fits, and keeps the scale with the least rounding error at the scale as FP16
+stores it. Ties go to the earlier candidate; a group where nothing beats today stays byte-identical to it. Same 18
+bytes per group, same dtype 2 / version 1, every reader unchanged. Without the switch the pack is byte for byte what
+the tool has always written. Rows split over `--threads N` (default: the core count); the searched pack is byte for
+byte the same for every N and every host (the tool compiles with `-ffp-contract=off`).
+
+Measured on 40 routed-expert matrices (4 `up` + 4 `down` in layers 1, 13, 27, 40, 51) on the RTX 5060 Ti machine's
+processor (numpy, NVIDIA's own BF16 weights, same 18 bytes per group):
+
+| How the group's scale is chosen | Relative RMS | vs today (RMS) | vs today (squared) |
+| --- | --- | --- | --- |
+| today: largest weight / 7, codes -7 to 7 | 0.0979 | - | - |
+| today's codes, scale fitted by least squares | 0.0961 | -1.8% | -3.7% |
+| search over 24 scales + two fit passes, codes -7 to 7 | 0.0916 | -6.4% | -12.5% |
+| the same search, codes -8 to 7, the scale may be negative | **0.0817** | **-16.6%** | **-30.4%** |
+
+The last row wins in every one of the ten layer/role pairs, by about the same amount. Relative RMS and squared error
+are different measures: -16.6% RMS is -30.4% squared.
+
+Speed, on the Helix sandbox (i5-13500, cgroup-capped at 12 cores, `cpu.max` 1200000/100000; 12000 x 2688 synthetic
+weights per run, the tool's own flags, `g++ -O2 -std=c++20 -ffp-contract=off`): one thread 4.11M weights/s (29.4
+billion weights ~ 119 min), two threads 8.09M/s (~61 min, 2.0x), twelve threads 34.6 to 35.6M/s (three runs, spread
+about 3%), 29.4 billion weights ~ 13.8 to 14.2 min - inside the under-30-minutes aim. Past the box's 12-core cap more
+threads only add cgroup throttle stalls (16 threads ~ 40 min, 20 threads ~ 50-57 min); on an uncapped machine the
+default (the core count) is the right choice.
+
+Quality against today's pack: measured by the coordinator with a searched pack built outside the tool (384 positions,
+six short prompts) - the weights are a sixth closer in every layer, the answers are not better: mean KL 1.15 times the
+shipped pack's, top-1 and loss level. The numbers and the reading live in
+[CASCADE3_QUANT_ROADMAP.md](CASCADE3_QUANT_ROADMAP.md), "What better scales gave"; the shipped pack stays and this
+opt-in switch is proposed so the tool can produce such a pack at all. Not known yet: the real pack's build time with
+the search (the synthetic extrapolation above is the only number here), and quality on a longer test - 384 positions
+cannot see a difference of less than about a fifth. The 40-matrix measurement is not the whole model.
+

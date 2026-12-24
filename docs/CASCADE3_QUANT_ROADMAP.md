@@ -192,6 +192,10 @@ they say about the limits above:
 - **Single blocks fall outside the limits.** Zero codes: 19.8% of `up` in layer 1, 16.7% of `up` and 16.4% of `down` in
   layer 3; the limit was 16%. And `h_code` is 3.538 for `up` in layer 1, just below the 3.55 to 3.70 of row S.
 
+Whole file (statistics Part A, #217): dead units 0.044 GiB (limit 0.15), zero codes 13.8% (limit 16%), 0.66 bits per
+weight to save (limit 0.9), groups stretched by one weight 0.7% (limit 5%), groups with 8 codes or fewer 1.6% (limit
+10%). None of D, Z, H, O fires: rule P sends the work to follow-up B.
+
 **Step 2: the follow-up that the counts point to.**
 
 - **A, dead units.** The tool also reads NVIDIA's BF16 files and measures each unit at full precision. It prints the
@@ -202,6 +206,9 @@ they say about the limits above:
   less for the second. By reading, the CPU, AVX2, CUDA and Metal decoders already accept -8. The ticket must prove it:
   the test that says "-8" fills in zero bytes, which read back as 0.
   **Tried on 2026-12-24, see "What better scales gave" below: less error in the weights, no better answers.**
+  **In flight (ticket 001137):** the switch itself - the writer, the decoders' -8 proof in its tests, the speed. See
+  [CASCADE3.md](CASCADE3.md) "The `--q4-search` scale search". The quality numbers above are the coordinator's own
+  measurement of a searched pack; this branch only makes the tool able to produce one.
 - **C, how often each expert is used.** A small script counts picks from the routing files that `--path-parity` writes
   when it gets `--parity-dump-dir`. That run needs a CUDA card. Our prompts are short and all English, so this is only
   a first look.
