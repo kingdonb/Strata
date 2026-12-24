@@ -380,10 +380,12 @@ def settings_from_args(a: argparse.Namespace, catalog=None) -> tuple[S.LaunchSet
         s.custom_label = custom.clean_label(a.custom_label) or None
         if not s.custom_label:
             raise ValueError("--custom-label needs a name to list your build under.")
-    elif a.family and (s.model or a.family in ("hy4-flash", "nemochonk", "glimmer", "deepseek41", "cascade-3")):         # auto-recommend build when only --family is passed
+    elif a.family and (s.model or a.family in ("hy4-flash", "nemochonk", "glimmer", "deepseek41")):         # auto-recommend build when only --family is passed
         s.family = a.family
         if S.is_hy4_gguf(s) and not s.model:
             s.model = "Q4_K_M"
+    elif a.family == "cascade-3":                            # kingdonb fork: one build, so the family alone names it (apply_defaults fills it in)
+        s.family = a.family
     if a.data_dir:
         from strata_control import folders
         found = folders.problem(a.data_dir)
