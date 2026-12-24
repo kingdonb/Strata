@@ -827,7 +827,6 @@ class DelegatedCallItems(ScriptedBase):
                          ("function_call", "read", "mcp__fs", "completed"))
         self.assertEqual(item["arguments"], '{"path": "a.txt"}')
 
-
     def test_a_turn_of_text_then_a_custom_call_then_a_function_call(self):
         req = {"tools": [{"type": "custom", "name": "apply_patch"},
                          {"type": "function", "name": "own_tool",
