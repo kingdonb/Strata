@@ -17,7 +17,7 @@
 // A weight "decodes to zero" when q == 0 or s == 0 - a scale-0 group's nibbles still count by
 // their decoded value, so they are zero weights and never decrement the non-zero column and
 // row tallies. A group whose s is not finite counts in the code counts and in badscale_groups
-// and nowhere else; its weights count as not zero.
+// and nowhere else; its weights count as not zero, also for zero_rows and zero_cols.
 //
 // The three variances var_row, var_col and var_resid are in OCTAVES SQUARED (the printed
 // heading says so too), not octaves.
@@ -120,11 +120,14 @@ public:
         *this = C3PackStatsQ4G32{};
         rows_ = rows;
         gcols_ = c3_q4g32_cols_ok(static_cast<int>(cols)) ? cols / kC3Q4GroupSize : 0;
+        // No rows, nothing to count. Such an entry holds 0 bytes, so a broken table can claim any
+        // number of columns for it: it must not cost memory (2^32 columns would take 34 GB).
+        if (rows_ == 0) return;
         col_nonzero_.assign(static_cast<size_t>(cols), 0);  // non-zero weights per column
         col_live_.assign(static_cast<size_t>(gcols_), 0);
         col_lsum_.assign(static_cast<size_t>(gcols_), 0.0);
         scale_pat_.assign(65536, 0);
-        if (gcols_ > 0 && rows_ > 0) next_row();
+        if (gcols_ > 0) next_row();
     }
 
     // Whole rows of packed data (n_rows * row_bytes bytes, in pack order).
@@ -144,7 +147,7 @@ public:
     }
 
     void finish(C3PackStatsRecord& r) {
-        if (gcols_ != 0 && row_pos_ != gcols_) end_row();  // never true on a whole-tensor walk
+        if (rows_ != 0 && gcols_ != 0 && row_pos_ != gcols_) end_row();  // never true on a whole-tensor walk
         r.rows = rows_;
         r.cols = gcols_ * kC3Q4GroupSize;
         r.weights = rows_ * r.cols;
@@ -243,7 +246,12 @@ private:
             return;
         }
         if (!std::isfinite(s)) {
-            ++badscale_groups_;  // the code counts above, and nothing else
+            // The code counts above and this one, and no other counter. Its weights are not zero, so
+            // its row is no zero row and its 32 columns are no zero columns.
+            ++badscale_groups_;
+            const size_t at = static_cast<size_t>(row_pos_) * kC3Q4GroupSize;
+            for (int i = 0; i < kC3Q4GroupSize; ++i) ++col_nonzero_[at + static_cast<size_t>(i)];
+            row_nonzero_ += kC3Q4GroupSize;
             return;
         }
         zero_weights_ += zeros;
@@ -299,8 +307,9 @@ public:
         *this = C3PackStatsBF16{};
         rows_ = rows;
         cols_ = cols;
+        if (rows_ == 0) return;  // no rows: nothing to count, and no memory for the claimed columns
         col_nonzero_.assign(static_cast<size_t>(cols), 0);  // non-zero weights per column
-        if (cols_ > 0 && rows_ > 0) next_row();
+        if (cols_ > 0) next_row();
     }
 
     // Whole elements (n_elems * 2 bytes), continuing the current row.
@@ -326,7 +335,7 @@ public:
     void add_rows(const uint8_t* data, uint64_t n_rows) { add_elems(data, n_rows * cols_); }
 
     void finish(C3PackStatsRecord& r) {
-        if (cols_ != 0 && row_pos_ != cols_) end_row();  // never true on a whole-tensor walk
+        if (rows_ != 0 && cols_ != 0 && row_pos_ != cols_) end_row();  // never true on a whole-tensor walk
         r.rows = rows_;
         r.cols = cols_;
         r.weights = rows_ * cols_;

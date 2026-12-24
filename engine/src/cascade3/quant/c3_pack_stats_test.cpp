@@ -239,10 +239,21 @@ void test_hand_bytes_pins() {
         const C3PackStatsRecord r = count_q4g32(packed, 1, 32);
         check_eq(r.code[9], 32, "t6 c_p1");
         check_eq(static_cast<long long>(r.badscale_groups), 1, "t6 badscale_groups");
+        check_eq(static_cast<long long>(r.zero_rows), 0, "t6 zero_rows: a broken scale is not zero");
+        check_eq(static_cast<long long>(r.zero_cols), 0, "t6 zero_cols: a broken scale is not zero");
         check_eq(static_cast<long long>(r.live_groups), 0, "t6 live_groups");
         check_eq(static_cast<long long>(r.zero_weights), 0, "t6 zero_weights");
         check_eq(static_cast<long long>(r.zero_groups), 0, "t6 zero_groups");
         check_eq(static_cast<long long>(r.scale0_groups), 0, "t6 scale0_groups");
+    }
+    {  // no rows: no zero rows or columns to report, and no memory taken for the claimed columns
+        const std::vector<uint8_t> none;
+        const C3PackStatsRecord q = count_q4g32(none, 0, 64);
+        const C3PackStatsRecord b = count_bf16(none, 0, 64);
+        check_eq(static_cast<long long>(q.zero_rows), 0, "no rows, Q4G32: zero_rows");
+        check_eq(static_cast<long long>(q.zero_cols), 0, "no rows, Q4G32: zero_cols");
+        check_eq(static_cast<long long>(b.zero_rows), 0, "no rows, BF16: zero_rows");
+        check_eq(static_cast<long long>(b.zero_cols), 0, "no rows, BF16: zero_cols");
     }
 }
 
