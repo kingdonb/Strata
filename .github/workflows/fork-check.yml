@@ -115,6 +115,7 @@ jobs:
             tools/test_cascade3_reference.py \
             tools/test_cascade3_pack_compare.py \
             tools/test_cascade3_block_compare.py \
+            tools/test_cascade3_route_replay.py \
             tools/test_metal_kernel_braces.py
       - name: Cascade-3 engine, CPU build and its tests
         run: |
