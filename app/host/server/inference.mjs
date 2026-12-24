@@ -254,10 +254,10 @@ export async function proxyCompletion({ baseUrl, message, history = [], systemPr
   engine?.beginReading(0, engine.variantId);
   const messages = [
     ...(systemPrompt ? [{ role: 'system', content: systemPrompt }] : []),
-    /* Tool exchanges pass through in the shape the engine itself writes (an assistant turn that called tools,
-       then each result): without this, a continued conversation would lose what its tools answered. */
+    /* Tool exchanges pass through (an assistant turn that called tools, then each result with the id of its call,
+       which tells the server the tool's name): without this, a continued conversation would lose what its tools answered. */
     ...history.flatMap((m) => {
-      if (m.role === 'tool') return [{ role: 'tool', content: m.content }];
+      if (m.role === 'tool') return [{ role: 'tool', ...(typeof m.tool_call_id === 'string' && m.tool_call_id ? { tool_call_id: m.tool_call_id } : {}), content: m.content }];
       if (!['system', 'user', 'assistant'].includes(m.role)) return [];
       const out = { role: m.role, content: m.content };
       if (m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length) out.tool_calls = m.tool_calls;

@@ -2390,16 +2390,17 @@ export async function sendMessage(text: string, options: { fromLoop?: boolean; g
     .map((m) => ({ role: m.role, content: m.content,photos:m.photos }))
     // Bounded so a long conversation cannot send an unbounded body.
     .slice(-40);
-  /* The turn that called tools enters as the OpenAI shape the engine writes itself: the assistant message
-     with its calls, then one result per resolved call. A denied call reads "denied by the user". It is
+  /* The turn that called tools enters as the OpenAI shape: the assistant message with its calls, then one
+     result per resolved call, tied to it by the call's id. The server finds the tool's name by that id, and
+     Muse Glimmer refuses a result without a name. A denied call reads "denied by the user". It is
      appended after the photo mapping below, which keeps only {role, content}. */
-  const toolExchange: { role: string; content: string; tool_calls?: { function: { name: string; arguments: string } }[] }[] = [];
+  const toolExchange: { role: string; content: string; tool_call_id?: string; tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[] }[] = [];
   if (toolCont) {
     const turn = state.sessions.find((s) => s.id === sessionId)?.messages.find((m) => m.id === toolCont.assistantId);
     const calls = (turn?.tools ?? []).filter((t) => t.scope === 'connected' && t.state !== 'proposed');
     if (calls.length) {
-      toolExchange.push({ role: 'assistant', content: turn?.content?.trim() ?? '', tool_calls: calls.map((t) => ({ function: { name: t.name, arguments: JSON.stringify(t.args ?? {}) } })) });
-      for (const t of calls) toolExchange.push({ role: 'tool', content: t.state === 'denied' ? 'denied by the user' : String(t.result ?? '') });
+      toolExchange.push({ role: 'assistant', content: turn?.content?.trim() ?? '', tool_calls: calls.map((t) => ({ id: t.id, type: 'function', function: { name: t.name, arguments: JSON.stringify(t.args ?? {}) } })) });
+      for (const t of calls) toolExchange.push({ role: 'tool', tool_call_id: t.id, content: t.state === 'denied' ? 'denied by the user' : String(t.result ?? '') });
     }
   }
   const provisionalTitle = shortTitle(body);

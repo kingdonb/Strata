@@ -15,9 +15,9 @@ test('tool history passes through and a continuation brings no user message',asy
  let received;
  const server=http.createServer(async(req,res)=>{let text='';for await(const c of req)text+=c;received=JSON.parse(text);res.writeHead(200,{'content-type':'text/event-stream'});res.end('data: {"choices":[{"delta":{"content":"42"}}]}\n\ndata: {"usage":{"prompt_tokens":9,"completion_tokens":1}}\n\ndata: [DONE]\n\n');});
  await new Promise(r=>server.listen(0,'127.0.0.1',r));
- const history=[{role:'user',content:'add 20 and 22'},{role:'assistant',content:'Let me check.',tool_calls:[{function:{name:'fake__add',arguments:'{"a":20,"b":22}'}}]},{role:'tool',content:'42'}];
+ const history=[{role:'user',content:'add 20 and 22'},{role:'assistant',content:'Let me check.',tool_calls:[{id:'c9',type:'function',function:{name:'fake__add',arguments:'{"a":20,"b":22}'}}]},{role:'tool',tool_call_id:'c9',content:'42'}];
  try{const events=[];await proxyCompletion({baseUrl:`http://127.0.0.1:${server.address().port}/v1`,modelId:'iq2_xs',message:'',history,extra:{tools:[{type:'function',function:{name:'fake__add',parameters:{}}}]},onFrame:f=>events.push(f),signal:new AbortController().signal});
- assert.deepEqual(received.messages,[{role:'user',content:'add 20 and 22'},{role:'assistant',content:'Let me check.',tool_calls:[{function:{name:'fake__add',arguments:'{"a":20,"b":22}'}}]},{role:'tool',content:'42'}]);
+ assert.deepEqual(received.messages,[{role:'user',content:'add 20 and 22'},{role:'assistant',content:'Let me check.',tool_calls:[{id:'c9',type:'function',function:{name:'fake__add',arguments:'{"a":20,"b":22}'}}]},{role:'tool',tool_call_id:'c9',content:'42'}]);
  assert.equal(received.tools.length,1);assert.equal(received.tools[0].function.name,'fake__add');assert.equal(received.strata_mcp,undefined);
  }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
 });

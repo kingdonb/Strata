@@ -1,5 +1,5 @@
-/** The chat's ask mode, through the real store: an approved connected tool continues as the OpenAI shape
-    the engine writes itself — the assistant turn with its calls, one result per resolved call, and no user
+/** The chat's ask mode, through the real store: an approved connected tool continues as the OpenAI shape:
+    the assistant turn with its calls, one result per resolved call with the id of its call, and no user
     words of its own. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -72,8 +72,8 @@ test('a tool continuation sends the exchange in the engine shape, with no user w
   assert.equal(body.mode, 'manual', 'the Mode selector governs the posture');
   assert.deepEqual(body.history, [
     { role: 'user', content: 'add 20 and 22' },
-    { role: 'assistant', content: 'Let me check.', tool_calls: [{ function: { name: 'fake__add', arguments: '{"a":20,"b":22}' } }] },
-    { role: 'tool', content: '42' },
+    { role: 'assistant', content: 'Let me check.', tool_calls: [{ id: 'c9', type: 'function', function: { name: 'fake__add', arguments: '{"a":20,"b":22}' } }] },
+    { role: 'tool', tool_call_id: 'c9', content: '42' },
   ]);
   const session = store.getState().sessions.find((s) => s.id === 's1');
   const answers = session.messages.filter((m) => m.role === 'assistant');
