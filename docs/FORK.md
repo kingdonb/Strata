@@ -52,7 +52,7 @@ models of Western origin: [WOLF.md](WOLF.md).
   neither.
 - Six files went back to upstream's text on 2026-12-23, because the fork's changes in them were leftovers. One is
   `engine/include/strata/artifact/model_family.hpp`: the Nemotron-H block that the v0.2.38 note above names is gone.
-- Versions: upstream's (app and Terminal 0.2.41, Control 0.1.93, the main `strata` engine 0.1.93 (Linux on Intel 0.1.84), `strata-nemochonk`, `strata-glimmer` and `strata-dsv41` 0.1.93, the other engines as upstream's feed lists them); the fork's own `strata-cascade3` is 0.1.93.2 on main (0.1.93.1 in the release `v0.2.41-mbp.rtx.1`). The fork no longer keeps a version
+- Versions: upstream's (app and Terminal 0.2.41, Control 0.1.93, the main `strata` engine 0.1.93 (Linux on Intel 0.1.84), `strata-nemochonk`, `strata-glimmer` and `strata-dsv41` 0.1.93, the other engines as upstream's feed lists them); the fork's own `strata-cascade3` is 0.1.93.3 on main (0.1.93.1 in the release `v0.2.41-mbp.rtx.1`). The fork no longer keeps a version
   line of its own. A fork release will add a suffix to upstream's number (owner decision, 2026-11-14).
 - Updates: a Terminal installed from a fork release reads the fork's signed feed
   (`github.com/kingdonb/Strata/releases/latest/download`, key `e52bcd0bc55781a9`), so `strata update` installs the
