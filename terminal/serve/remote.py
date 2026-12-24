@@ -40,6 +40,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from serve.frontend import Event, ToolCall
 from serve.mcp import McpCancelled
+from serve.responses import CALL_ITEMS, CLIENT_TOOL_SEARCH
 from serve.server_parts.engines import EngineDied
 
 PROBE_TTL_S = 5.0            # how long a health answer is reused (status surfaces poll with this)
@@ -741,6 +742,15 @@ def remote_responses(svc, req: dict, cancel: threading.Event):
     yield "done", done
 
 
+def _call_name(item: dict) -> str:
+    """The name the front's own Assembler looks its names entry up by: the template's flat name
+    (`namespace.name`; the item carries the short one), or the tool_search template name (the item carries
+    no name).  A foreign item without a namespace, or with `namespace: null`, keeps its name as it is."""
+    name = CLIENT_TOOL_SEARCH if item.get("type") == "tool_search_call" else (item.get("name") or "")
+    ns = item.get("namespace")
+    return f"{ns}.{name}" if isinstance(ns, str) and ns and name else name
+
+
 def _responses_round(stream: _UpstreamStream, cancel: threading.Event):
     """One upstream /v1/responses round: its deltas as events.  Returns (finish, usage dict or None, the tool-call
     markers)."""
@@ -756,10 +766,10 @@ def _responses_round(stream: _UpstreamStream, cancel: threading.Event):
         kind = ev.get("type")
         if kind == "response.output_item.added":
             item = ev.get("item") or {}
-            if item.get("type") == "function_call":
+            if item.get("type") in CALL_ITEMS:
                 call_id = item.get("call_id") or item.get("id") or ("call_" + uuid.uuid4().hex[:24])
-                entry = items[ev.get("output_index")] = {"kind": "function_call", "id": call_id,
-                                                         "name": item.get("name") or "", "args": ""}
+                entry = items[ev.get("output_index")] = {"kind": item.get("type"), "id": call_id,
+                                                         "name": _call_name(item), "args": ""}
                 yield "event", Event("tool_start", call=ToolCall(name=entry["name"], arguments={}, id=call_id))
         elif kind == "response.function_call_arguments.delta":
             entry = items.get(ev.get("output_index"))
@@ -775,11 +785,18 @@ def _responses_round(stream: _UpstreamStream, cancel: threading.Event):
         elif kind == "response.output_item.done":
             item = ev.get("item") or {}
             # a call the output ended inside is closed as well, with the status "incomplete" (#211)
-            whole = item.get("type") == "function_call" and item.get("status") == "completed"
-            arguments = _tool_arguments(item.get("arguments") or "") if whole else None
+            t = item.get("type")
+            whole = t in CALL_ITEMS and item.get("status") == "completed"
+            if t == "custom_tool_call":                 # the input is text, sent whole at its end
+                arguments = {"input": item.get("input")} if whole else None
+            elif t == "tool_search_call":               # the client reads an object, sent whole
+                a = item.get("arguments")
+                arguments = (a if isinstance(a, dict) else {}) if whole else None
+            else:                                       # function_call, as today
+                arguments = _tool_arguments(item.get("arguments") or "") if whole else None
             if arguments is not None:
                 call_id = item.get("call_id") or item.get("id")
-                yield "event", Event("tool_call", call=ToolCall(name=item.get("name") or "", arguments=arguments,
+                yield "event", Event("tool_call", call=ToolCall(name=_call_name(item), arguments=arguments,
                                                                 id=call_id))
         elif kind in ("response.completed", "response.incomplete"):
             response = ev.get("response") or {}

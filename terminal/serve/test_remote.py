@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from serve.frontend import CALL_END, CALL_START, Event, THINK_END, ChatTemplate, ToolCall  # noqa: E402
 from serve.mcp import McpHub  # noqa: E402
 from serve.responses import Assembler, request_tools  # noqa: E402
-from serve.remote import RemoteEngine, redact  # noqa: E402
+from serve.remote import RemoteEngine, _call_name, redact  # noqa: E402
 from serve.server import ByteTokenizer, MockEngine, Service, serve  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -776,7 +776,7 @@ class DelegatedCallItems(ScriptedBase):
         for ev in events:
             out += asm.feed(ev)
         out += asm.finish({"finish": "stop", "completion_tokens": 5, "prompt_tokens": 100})
-        self.host.script([out])
+        self.host.script(out)
         body = post(self.base, RESPONSES, {**ASK[RESPONSES], **req})[1]
         return body, [{k: v for k, v in it.items() if k != "id"} for it in asm.response["output"]]
 
@@ -798,7 +798,7 @@ class DelegatedCallItems(ScriptedBase):
             self.assertEqual(item["input"], text)          # the text, not an unpacked value
 
     def test_a_tool_search_call(self):
-        req = {"tools": [{"type": "tool_search"}]}
+        req = {"tools": [{"type": "tool_search", "execution": "client"}]}
         call = lambda args, id: ToolCall(name="tool_search", arguments=args, id=id)
         events = [Event("tool_start", call=call({}, "call_2")),
                   Event("tool_args", text='{"query": ', call=call({}, "call_2")),
@@ -855,7 +855,7 @@ class DelegatedCallItems(ScriptedBase):
         start = ToolCall(name="apply_patch", arguments={}, id="call_1")
         out = asm.start() + asm.feed(Event("tool_start", call=start)) \
             + asm.finish({"finish": "length", "completion_tokens": 5, "prompt_tokens": 100})
-        self.host.script([out])
+        self.host.script(out)
         body = post(self.base, RESPONSES, {**ASK[RESPONSES], **req})[1]
         self.assertEqual([(i["type"], i["status"]) for i in body["output"]], [("custom_tool_call", "incomplete")])
         self.assertEqual(body["output"][0]["input"], "")
@@ -869,11 +869,18 @@ class DelegatedCallItems(ScriptedBase):
         out += asm.feed(Event("tool_start", call=ToolCall(name="apply_patch", arguments={}, id="call_1")))
         out += asm.feed(Event("tool_call", call=ToolCall(name="apply_patch", arguments={"input": patch}, id="call_1")))
         out += asm.finish({"finish": "stop", "completion_tokens": 5, "prompt_tokens": 100})
-        self.host.script([out])
-        front = sse_items(post_stream(self.base, RESPONSES, {**ASK[RESPONSES], **req}))
+        self.host.script(out)
+        front = sse_items(post_stream(self.base, RESPONSES, {**ASK[RESPONSES], "stream": True, **req}))
         self.assertEqual([name for name, _ in front], [e["type"] for e in out])
         deltas = [e for name, e in front if name == "response.custom_tool_call_input.delta"]
         self.assertEqual([d["delta"] for d in deltas], [patch])   # the input once, whole, at its end
+
+    def test_a_foreign_function_call_keeps_its_name(self):
+        self.assertEqual(_call_name({"type": "function_call", "name": "own_tool"}), "own_tool")
+        self.assertEqual(_call_name({"type": "function_call", "name": "own_tool", "namespace": None}), "own_tool")
+        self.assertEqual(_call_name({"type": "function_call", "name": "read", "namespace": "mcp__fs"}),
+                         "mcp__fs.read")
+        self.assertEqual(_call_name({"type": "tool_search_call"}), "tool_search")
 
 
 class UnfinishedMcpCall(ScriptedBase):
