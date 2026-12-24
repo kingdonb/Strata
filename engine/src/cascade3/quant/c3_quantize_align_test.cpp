@@ -362,6 +362,91 @@ void check_refusals() {
           "a 1 GiB dry run lays the experts out past 4 GiB: the sum needs 64-bit offsets");
 }
 
+// The --q4-search end to end: the no-flag pack still pins main's digest; the searched pack
+// keeps the size, every table entry and offset, and changes only data bytes; its bytes do
+// not depend on --threads; the report prints; the usage errors refuse, in the option style.
+void check_search() {
+    const std::string base_path = g_dir + "/search-base.c3q";
+    Pack base;
+    std::string err;
+    if (!quantize(base_path, "") || !load_pack(base_path, base, err)) {
+        check(false, "search: the no-flag run succeeds and its pack loads: " + err);
+        return;
+    }
+    uint8_t sha[32];
+    dump::c3_sha256(base.at(0), base.file.size(), sha);
+    check(dump::c3_sha256_hex(sha) ==
+              "10913014bc525e53e223e02744a723b96a14659575cfa0080cb6fc7192fc3af4",
+          "search: the no-flag pack is still main's, byte for byte");
+
+    const std::string sp = g_dir + "/search-on.c3q";  // default threads: the core count
+    Pack s;
+    if (!quantize(sp, "--q4-search") || !load_pack(sp, s, err)) {
+        check(false, "search: the searched run succeeds and its pack loads: " + err);
+        return;
+    }
+    check(s.file.size() == base.file.size(), "search: the searched pack is the same size");
+    check(s.entries.size() == base.entries.size(), "search: the same tensor count");
+    size_t same = 0, changed = 0;
+    for (size_t i = 0; i < base.entries.size(); ++i) {
+        const C3Q4PackEntry& a = s.entries[i];
+        const C3Q4PackEntry& e = base.entries[i];
+        check(a.name == e.name && a.rows == e.rows && a.cols == e.cols && a.dtype == e.dtype &&
+                  a.data_offset == e.data_offset && a.data_bytes == e.data_bytes,
+              "search: '" + a.name + "' keeps its table entry (offsets included)");
+        if (std::memcmp(s.at(a.data_offset), base.at(e.data_offset), a.data_bytes) == 0)
+            ++same;
+        else
+            ++changed;
+    }
+    check(changed > 0, "search: at least one tensor's data changed (the search is not a no-op)");
+    std::printf("c3_quantize_align_test: search: %zu tensors kept their bytes, %zu changed\n",
+                same, changed);
+
+    for (const char* n : {"1", "3", "8"}) {
+        const std::string p2 = g_dir + "/search-t" + n + ".c3q";
+        check(quantize(p2, std::string("--q4-search --threads ") + n) &&
+                  read_all(p2) == s.file,
+              std::string("search: --threads ") + n + " writes the same bytes as the default");
+    }
+    check(has(read_all(sp + ".log"), "reconstruction (relative RMS"),
+          "search: the searched run prints the reconstruction report");
+
+    const std::vector<float> ls = logits_of(s);
+    bool live = false;  // finite and not constant: the references ran on real numbers
+    for (const float v : ls) live = live || (std::isfinite(v) && v != ls[0]);
+    check(live, "search: the CPU references run over the searched pack (it dequants)");
+
+    const std::string out = g_dir + "/search-refused.c3q";
+    std::filesystem::remove(out);
+    check(!quantize(out, "--q4-search --expert-dtype q3g64a --keep-bf16-trunk") &&
+              !std::filesystem::exists(out) &&
+              has(read_all(out + ".log"), "--q4-search packs no Q4G32 tensor"),
+          "search: --q4-search with an affine --expert-dtype and a kept trunk is refused, no pack");
+    check(quantize(out, "--q4-search --expert-dtype q3g64a --dry-run") &&
+              !std::filesystem::exists(out) && has(read_all(out + ".log"), " x Q4G32 /"),
+          "search: with an affine --expert-dtype the Q4G32 trunk is still searched (dry run)");
+    std::filesystem::remove(out);
+    check(!quantize(out, "--threads 3") && !std::filesystem::exists(out) &&
+              has(read_all(out + ".log"), "--threads only means something with --q4-search"),
+          "search: --threads without --q4-search is refused, no pack");
+    std::filesystem::remove(out);
+    for (const char* bad : {"0", "257", "x"}) {
+        check(!quantize(out, std::string("--q4-search --threads ") + bad) &&
+                  !std::filesystem::exists(out) &&
+                  has(read_all(out + ".log"), "--threads is 1 to 256"),
+              std::string("search: --threads '") + bad + "' is refused with the rule, no pack");
+    }
+    std::filesystem::remove(out);
+    check(quantize(out, "--q4-search --q8-trunk --dry-run") &&
+              !std::filesystem::exists(out) &&
+              has(read_all(out + ".log"), "routed experts"),
+          "search: --q4-search composes with --q8-trunk in a dry run");
+    check(quantize(out, "--q4-search --keep-bf16-trunk --dry-run") &&
+              !std::filesystem::exists(out),
+          "search: --q4-search composes with --keep-bf16-trunk in a dry run");
+}
+
 // PackSource (../c3_main.cpp) cannot be linked into a test, and the binary knows only the real
 // architecture, so a synthetic pack cannot run in it.  It can be opened by it: the CPU dump
 // road parses the header and the whole table (PackSource::open) before it asks for a tensor,
@@ -412,6 +497,7 @@ int main(int argc, char** argv) {
     check_flavour("q3g64a", "--keep-bf16-trunk --expert-dtype q3g64a", nullptr);
     check_helpers();
     check_refusals();
+    check_search();
     if (argc > 2) {
         check_engine_open(argv[2], g_dir + "/bf16-trunk-plain.c3q");
         check_engine_open(argv[2], g_dir + "/bf16-trunk-aligned.c3q");

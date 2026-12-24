@@ -4,8 +4,9 @@
 // file. Standalone: no engine, no GPU, no toolkit, no third-party quantization code; the
 // pack a run writes is what the engine's Q4G32 GEMV kernel reads straight from VRAM.
 //
-//   g++ -O2 -std=c++20 -Wall -Wextra c3_quantize.cpp -o c3_quantize
-//   ./c3_quantize <model-dir-or-shard> [--out FILE] [--keep-bf16-trunk] [--dry-run]
+//   g++ -O2 -std=c++20 -Wall -Wextra -ffp-contract=off c3_quantize.cpp -o c3_quantize
+//   ./c3_quantize <model-dir-or-shard> [--out FILE] [--keep-bf16-trunk] [--q4-search]
+//                 [--threads N] [--dry-run]
 //
 // Input: a model directory holding model.safetensors.index.json + its shards (the 13-shard
 // Cascade-3 release), or a single .safetensors shard file.
@@ -32,7 +33,11 @@
 //
 // One tensor is in memory at a time. The largest (embeddings / lm_head, 131072 x 2688) peaks
 // around 2.1 GB with its FP32 staging buffer on the Q4G32 path; everything else is far
-// smaller. A full-model run needs the ~55 GB of shards on disk and writes ~18 GB.
+// smaller. A full-model run needs the ~55 GB of shards on disk and writes ~18 GB. With
+// --q4-search the searched tensor also stages its packed rows (the embedding table peaks
+// around 197 MB there) and splits its rows over --threads N (default: the core count); the
+// searched pack is byte for byte the same for every N, on every host (the targets compile
+// with -ffp-contract=off, so no fused-multiply drift between x86 and arm64).
 #include "c3_q8g32.hpp"
 #include "c3_qg64a.hpp"
 
@@ -47,6 +52,7 @@
 #include <fstream>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -82,6 +88,8 @@ struct Options {
     bool keep_bf16_trunk = false;
     bool q8_trunk = false;
     bool q8_trunk_no_embed = false;
+    bool q4_search = false;              // --q4-search: the per-group scale search (see below)
+    int threads = 0;                     // --threads N: 0 = the core count, search only
     std::string expert_dtype = "q4g32";  // the routed-expert format (trunk and exact tensors unaffected)
     uint8_t expert_code = kC3Q4DtypeQ4G32;
     uint64_t align_experts = 0;  // each routed expert starts on a multiple of it (0: off)
@@ -168,6 +176,13 @@ int usage(int rc) {
         "                        (3.5 bpw, dtype 4) or q2g64a (2.5 bpw, dtype 5).  The trunk and the\n"
         "                        exact tensors keep their dtypes in every mode; expert widths must\n"
         "                        divide by 64 for the affine formats\n"
+        "  --q4-search           search each Q4G32 group's scale for the least rounding error\n"
+        "                        (the routed experts, and the trunk when it packs as Q4G32 - i.e.\n"
+        "                        without --keep-bf16-trunk / --q8-trunk).  Same pack size and\n"
+        "                        layout, no reader changes; needs a run that packs Q4G32\n"
+        "  --threads N           split the searched rows over N std::threads (1 to 256; default:\n"
+        "                        the number of cores).  The pack is byte for byte the same for\n"
+        "                        every N.  Only means something with --q4-search\n"
         "  --align-experts N     start each routed expert (its two matrices, back to back) on a\n"
         "                        file offset that is a multiple of N bytes: 0 (the default, the\n"
         "                        16-byte layout) or a power of two from 16 to 1073741824; 16384 is\n"
@@ -477,6 +492,79 @@ int fail(const std::string& msg) {
     return 1;
 }
 
+// The searched Q4G32 path (--q4-search): pack every row with c3_q4g32_search_pack_row, the
+// rows split over n_threads contiguous chunks (the loader's c3_parallel_read shape: spawn,
+// join, no pool, no shared mutable state beyond disjoint output slices), then write the
+// staged bytes and merge the per-row RMS partials in row order - so the pack and the printed
+// report are the same for every N.  The staged pack bytes are one more buffer on top of the
+// FP32 one (the embedding table peaks around 197 MB packed, far under its 2.1 GB staging).
+bool write_tensor_q4_search(std::ofstream& f, const Job& j, const Source& src, int n_threads,
+                            std::string& err) {
+    std::vector<float> v;  // exact widening for BF16, an endian-explicit copy for F32
+    if (!src.f32(j.name, v, err)) return false;
+    if (v.size() != j.numel) {
+        err = "tensor '" + j.name + "': the shard holds " + std::to_string(v.size()) +
+              " elements, the header claims " + std::to_string(j.numel);
+        return false;
+    }
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (!std::isfinite(v[i])) {
+            err = "tensor '" + j.name + "': element " + std::to_string(i) +
+                  " is not finite; quantizing it would be garbage";
+            return false;
+        }
+    }
+    const int cols = static_cast<int>(j.cols);
+    const size_t rb = c3_q4g32_row_bytes(cols);
+    const uint64_t nrows = j.rows;
+    std::vector<uint8_t> buf(rb * static_cast<size_t>(nrows));
+    std::vector<double> row_err(static_cast<size_t>(nrows), 0.0);
+    std::vector<double> row_src(static_cast<size_t>(nrows), 0.0);
+
+    struct Chunk {
+        uint64_t begin, end;
+    };
+    const int n = static_cast<int>(
+        std::min<uint64_t>(nrows, static_cast<uint64_t>(n_threads)));
+    std::vector<Chunk> chunks;
+    for (int t = 0; t < n; ++t) {
+        const uint64_t b = nrows * static_cast<uint64_t>(t) / static_cast<uint64_t>(n);
+        const uint64_t e = nrows * static_cast<uint64_t>(t + 1) / static_cast<uint64_t>(n);
+        if (e > b) chunks.push_back({b, e});
+    }
+    std::vector<std::thread> pool;
+    pool.reserve(chunks.size());
+    for (const Chunk& ch : chunks) {
+        pool.emplace_back([&v, &buf, &row_err, &row_src, &j, cols, rb, ch]() {
+            std::vector<float> dq(static_cast<size_t>(cols));
+            for (uint64_t r = ch.begin; r < ch.end; ++r) {
+                const float* w = v.data() + r * j.cols;
+                uint8_t* out = buf.data() + static_cast<size_t>(r) * rb;
+                c3_q4g32_search_pack_row(w, cols, out);
+                c3_q4g32_dequant_row(out, cols, dq.data());
+                double se = 0.0, ss = 0.0;
+                for (int c = 0; c < cols; ++c) {
+                    const double d = static_cast<double>(dq[static_cast<size_t>(c)]) -
+                                     static_cast<double>(w[c]);
+                    se += d * d;
+                    ss += static_cast<double>(w[c]) * static_cast<double>(w[c]);
+                }
+                row_err[static_cast<size_t>(r)] = se;
+                row_src[static_cast<size_t>(r)] = ss;
+            }
+        });
+    }
+    for (std::thread& t : pool) t.join();
+    if (!write_all(f, buf.data(), buf.size(), j.name, err)) return false;
+    double sq_err = 0.0, sq_src = 0.0;  // row order: part of the definition, same for every N
+    for (uint64_t r = 0; r < nrows; ++r) {
+        sq_err += row_err[static_cast<size_t>(r)];
+        sq_src += row_src[static_cast<size_t>(r)];
+    }
+    record_expert_rms(j.name, sq_err, sq_src, j.data_bytes);
+    return true;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -494,6 +582,22 @@ int main(int argc, char** argv) {
             opt.q8_trunk = true;
         } else if (arg == "--q8-trunk-no-embed") {
             opt.q8_trunk_no_embed = true;
+        } else if (arg == "--q4-search") {
+            opt.q4_search = true;
+        } else if (arg == "--threads") {
+            if (i + 1 >= argc) return usage(2);
+            const std::string v = argv[++i];
+            int n = 0;
+            bool digits = !v.empty() && v.size() <= 3;  // 3 digits cannot pass the cap below
+            for (const char c : v) {
+                if (std::isdigit(static_cast<unsigned char>(c)) == 0) digits = false;
+                n = n * 10 + (c - '0');
+            }
+            if (!digits || n < 1 || n > 256) {
+                std::fprintf(stderr, "c3_quantize: --threads is 1 to 256, not '%s'\n", v.c_str());
+                return usage(2);
+            }
+            opt.threads = n;
         } else if (arg == "--expert-dtype") {
             if (i + 1 >= argc) return usage(2);
             opt.expert_dtype = argv[++i];
@@ -546,6 +650,9 @@ int main(int argc, char** argv) {
                     "different dtypes for the same tensors)");
     if (opt.q8_trunk_no_embed && !opt.q8_trunk)
         return fail("--q8-trunk-no-embed only means something with --q8-trunk");
+    if (opt.threads != 0 && !opt.q4_search)
+        return fail("--threads only means something with --q4-search (the default pack path is "
+                    "single-threaded)");
 
     std::string err;
     std::error_code ec;
@@ -659,6 +766,19 @@ int main(int argc, char** argv) {
         jobs.push_back(std::move(j));
     }
 
+    // --q4-search needs a run that packs Q4G32 (dry run included: it is a shape check)
+    if (opt.q4_search) {
+        bool have_q4 = false;
+        for (const Job& j : jobs) have_q4 = have_q4 || j.dtype == kC3Q4DtypeQ4G32;
+        if (!have_q4) {
+            std::fprintf(stderr,
+                         "c3_quantize: --q4-search packs no Q4G32 tensor in this run: it applies "
+                         "to the tensors a run packs as Q4G32 (the routed experts, and the trunk "
+                         "when neither --keep-bf16-trunk nor --q8-trunk is given)\n");
+            return usage(2);
+        }
+    }
+
     // the layout: header, table, then 16-byte-aligned data runs.  --align-experts moves the
     // first tensor of each routed expert (the name up to its '.experts.N') on to a multiple of
     // N; the expert's other matrix follows on the usual 16 bytes, so one expert stays one run.
@@ -738,6 +858,12 @@ int main(int argc, char** argv) {
 
     if (opt.dry_run) return 0;
 
+    int n_threads = opt.threads;
+    if (n_threads <= 0) {
+        const unsigned hw = std::thread::hardware_concurrency();  // 0 = unknown: one thread
+        n_threads = hw > 0 ? static_cast<int>(hw) : 1;
+    }
+
     std::ofstream f(opt.out, std::ios::binary | std::ios::trunc);
     if (!f) return fail("cannot open '" + opt.out + "' for writing");
     if (!write_all(f, head.data(), head.size(), "the pack header + table", err)) {
@@ -759,7 +885,13 @@ int main(int argc, char** argv) {
             }
             pad -= n;
         }
-        if (!write_tensor(f, j, src, err)) {
+        if (opt.q4_search && j.dtype == kC3Q4DtypeQ4G32) {
+            if (!write_tensor_q4_search(f, j, src, n_threads, err)) {
+                f.close();
+                std::remove(opt.out.c_str());
+                return fail(err);
+            }
+        } else if (!write_tensor(f, j, src, err)) {
             f.close();
             std::remove(opt.out.c_str());
             return fail(err);
