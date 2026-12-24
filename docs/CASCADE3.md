@@ -925,8 +925,10 @@ the next section.) Testing 1,024 meant locally patching those constants (plus th
 | 1,024 (constants patched, uncommitted) | 4,703 | 980 | 61,974 | 529 | 2,510 |
 
 +8.1% at 4,608 (4,703 against 5,082 ms) and +12.4% at 32,768 for 82 fewer pool slots. This section
-said +9.6% at 4,608 before: that is against 5,155 ms, the 512 median with the profiler on. Whether
-the profiler was on for the 1,024 runs and for the two 32,768 medians was not written down.
+said +9.6% at 4,608 before: that is against 5,155 ms, the 512 median with the profiler on. The
+ticket's plan had the profiler on for every run, but its results do not say whether it was on for
+the 1,024 runs or for the two 32,768 medians. If it was on for the 1,024 runs, +9.6% is the
+like-for-like figure.
 NemoChonk runs 1,024-4,096 chunks on this class of card.
 
 ### How NemoChonk does the same three things (read, not copied)
