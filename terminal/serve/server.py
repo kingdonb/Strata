@@ -1275,7 +1275,7 @@ class StrataEngine:
             self.batch = raw_batch
         if self.dsv41_multi > 1:
             self.batch = self.dsv41_multi
-        if asked and self.batch != asked and not (asked == 1 and self.batch == 0 and self._is_glimmer_engine()):
+        if asked and self.batch != asked and not (asked == 1 and self.batch == 0 and (self._is_glimmer_engine() or self.cascade3_engine)):   # Cascade-3: setup writes --slots 1 into every config and the engine reports slots=, never batch_slots, so "1 asked" is no mismatch
             print(f"[strata] parallel requests: {asked} asked, the engine runs {self.batch or 'one at a time'} "
                   "(its log says why)", flush=True)
         _bg = args[args.index("--batch-groups") + 1] if "--batch-groups" in args else "default"
