@@ -87,6 +87,9 @@
    ],
    "terminal/strata_cli/cli.py": [
     ["options passed to setup.py, e.g. --family qwen --model Q2_0 --yes", "options passed to setup.py, e.g. --family inkling-2-mini --model SQ-15 --yes"]
+   ],
+   "terminal/setup.py": [
+    ["install Compact, Ultra, CHiPS-Compact, or CHiPS-Ultra (.strata) instead", "install Compact or Ultra (.strata) instead"]
    ]
   }
  }
