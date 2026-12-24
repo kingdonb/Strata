@@ -303,7 +303,7 @@ void test_negative_scales() {
         check_near(r.var_resid, 0.0, 1e-12, "tn1 var_resid");
 
         // the TSV renders the -8 count in its own c_n8 column (column 11, index 10)
-        const std::string tsv = c3_pack_stats_tsv_text({r});
+        const std::string tsv = c3_pack_stats_tsv_text({r}, {});
         const size_t line1 = tsv.find('\n');
         check(line1 != std::string::npos, "tn1 tsv has a header line");
         size_t col = 0, at = line1 + 1;
