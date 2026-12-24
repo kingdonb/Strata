@@ -201,9 +201,43 @@ they say about the limits above:
   least error. A second variant also puts code -8 to use. Synthetic: 5 to 6% less weight error for the first, 15 to 16%
   less for the second. By reading, the CPU, AVX2, CUDA and Metal decoders already accept -8. The ticket must prove it:
   the test that says "-8" fills in zero bytes, which read back as 0.
+  **Tried on 2026-12-24, see "What better scales gave" below: less error in the weights, no better answers.**
 - **C, how often each expert is used.** A small script counts picks from the routing files that `--path-parity` writes
   when it gets `--parity-dump-dir`. That run needs a CUDA card. Our prompts are short and all English, so this is only
   a first look.
+
+### What better scales gave
+
+The second variant was built and run over the whole model on 2026-12-24: 24 scales and two least-squares steps per group,
+with code -8 in use. The pack has the size of the shipped one, 20,948,321,024 bytes (sha256 `338fdf64…4084`). It took
+33 min 50 s on chudmax with 5 threads, next to other jobs. The comparison is the one of step 0.
+
+| | Shipped pack | Better scales |
+| --- | ---: | ---: |
+| Weight error of a layer (relative RMS), lowest to highest | 0.0974 to 0.1005 | 0.0813 to 0.0840 |
+| Weights that decode to zero, `up` / `down` | 13.95% / 13.67% | 12.11% / 11.84% |
+| Information in one 4-bit code, `up` / `down` | 3.619 / 3.615 bits | 3.783 / 3.779 bits |
+| Mean KL to the BF16 model, 384 positions | **0.0670** | **0.0768** |
+| Median KL | 0.0401 | 0.0408 |
+| p99 and highest KL | 0.430 and 1.303 | 0.611 and 1.786 |
+| Top-1 agreement | 341 (88.8%) | 350 (91.1%) |
+| Mean loss on the real next token (BF16: 2.822) | 2.852 | 2.761 |
+
+- **The weights are a sixth closer, in every layer. The answers are not.** The mean KL is 1.15 times the shipped pack's
+  (95% range 0.96 to 1.37). If the KL followed the squared weight error, it would be 0.70 times. The range excludes that.
+- **The higher mean comes from a few positions.** Without the ten largest of the 384 the two are equal (0.996 times), and
+  so are the medians.
+- **The better top-1 is no proof either.** At 28 positions only the new pack names BF16's first token, at 19 only the
+  shipped one. Chance alone gives such a difference often (sign test, p = 0.24).
+- **The loss shows how coarse this test is.** The new pack looks 0.061 better than the BF16 model it was made from. Six
+  short texts do not say more than that.
+- The two packs are wrong in different ways: their errors in the logits correlate by 0.22. For the pack with the 8-bit
+  trunk, whose experts are the shipped ones, it is 0.90.
+
+So the shipped pack stays, and the switch is not in main. What this suggests (inference): it matters which weights are
+off, more than how far they are off on average. That is the question that calibration data answers, so it speaks for step
+3 and against more work on plain rounding. A longer test comes first: with 384 positions we cannot see a difference of
+less than about a fifth.
 
 **Step 3: rounding with calibration data.** A large feature. The owner decides on its scope first, with the numbers from
 steps 0 to 2.
