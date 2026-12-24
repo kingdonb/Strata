@@ -16228,6 +16228,12 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     if hip or amd:
         fail("Nemotron-Labs-Cascade-3-30B-A3B currently runs on NVIDIA CUDA 13 cards only.")
     fam = CASCADE3_FAMILIES[family]
+    own = whose = None                                 # a pack that is already here, used where it is
+    if getattr(a, "gguf_dir", None):                   # the person's own: a .c3q file or its folder (`strata launch --model-path` sends it here too)
+        try:
+            own, whose = cascade3_family.own_pack(a.gguf_dir), "your own file"
+        except ValueError as e:
+            fail(str(e), "nothing was downloaded, and your files were left as they are")
     step(4, "the Cascade-3 engine")
     SHAPE_ENGINE.clear()
     SHAPE_ENGINE["shape"], SHAPE_ENGINE["title"] = cascade3_family.SHAPE, fam["title"]
@@ -16237,10 +16243,12 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     model_dir = data / "models" / cascade3_family.FAMILY
     model_dir.mkdir(parents=True, exist_ok=True)
     base_url = (cascade3_family.load_sources().get("sources") or [{}])[0].get("base", "").rstrip("/")
+    tag = cascade3_family.TAG + cascade3_family.DEFAULT_BUILD.lower()
+    out_cfg = home() / f"strata-{tag.lower()}.json"
     pack_path = model_dir / cascade3_family.PACK_FILE
-    if getattr(a, "model_path", None):
-        cand = Path(a.model_path)
-        pack_path = cand if cand.is_file() else (cand / cascade3_family.PACK_FILE)
+    if own is None and not pack_path.is_file() and not getattr(a, "set_default_data_dir", False):      # a later run that does not name the file again (a data folder the person chose wins)
+        own, whose = cascade3_family.pack_of_config(out_cfg if out_cfg.is_file() else adopted), "named in your earlier run config"
+    pack_path = own or pack_path
     step(5, f"downloading {fam['title']} {cascade3_family.DEFAULT_BUILD}")
     if not pack_path.is_file():
         if not base_url:
@@ -16251,7 +16259,7 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
         dest = model_dir / fname
         if not dest.is_file() and base_url:
             download(f"{base_url}/{fname}", dest, what=fname)
-    ok(f"model file: {pack_path}")
+    ok(f"model file: {pack_path}" + (f" ({whose}: used where it is, never moved or changed)" if own else ""))
 
     step(6, "preparing the model for Strata")
     tok_dir = model_dir / "serve_tokenizer"
@@ -16268,7 +16276,6 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     chosen = cascade3_family.KV_DTYPE_ALIASES.get(str(getattr(a, "kv_dtype", None) or getattr(a, "kv", None) or "").strip().lower(), "")
     auto_q8 = chosen not in cascade3_family.KV_DTYPE_RATES and ctx >= cascade3_fit.AUTO_KV_DTYPE_MIN_CONTEXT
     dtype = chosen or ("q8" if auto_q8 else None)
-    tag = cascade3_family.TAG + cascade3_family.DEFAULT_BUILD.lower()
     cfg = {
         "model_name": tag,
         "title": cascade3_family.TITLE,
@@ -16299,7 +16306,6 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
         cfg["api_key"] = a.api_key
     if getattr(a, "browser", None) is not None:
         cfg["open_browser"] = a.browser
-    out_cfg = home() / f"strata-{tag.lower()}.json"
     write_fork_config(a, out_cfg, cfg, adopted if adopted is not None and adopted.name == out_cfg.name else None)
     ok(f"saved Cascade-3 run config to {out_cfg}")
     return 0

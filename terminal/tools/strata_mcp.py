@@ -1761,6 +1761,8 @@ class Strata:
         files = [Path(a[i + 1]) for i, x in enumerate(a[:-1]) if x in self.FILE_FLAGS and not a[i + 1].startswith("--")]
         files += [Path(x) for x in a if x.lower().endswith((".gguf", ".strata"))]
         dirs = [Path(a[i + 1]) for i, x in enumerate(a[:-1]) if x in self.DIR_FLAGS and not a[i + 1].startswith("--")]      # a Hy4-Flash GGUF's --mtp is a switch, not a folder
+        packs = [d for d in dirs if d.suffix.lower() == ".c3q"]      # kingdonb fork: Cascade-3's --pack is the model file, not a folder Strata prepared: Delete asks who it belongs to
+        files, dirs = files + packs, [d for d in dirs if d not in packs]
         for key in self.CONFIG_PATH_KEYS:                    # Delete took only the PLE file of a Qwen4 .strata build: the model, the draft layer, the Loop file and the picture reader are named elsewhere
             value = cfg.get(key)
             if isinstance(value, str) and value:

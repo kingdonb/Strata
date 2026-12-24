@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import struct
 import sys
 import tempfile
 import unittest
@@ -313,7 +314,7 @@ class TestCascade3SetupAgain(unittest.TestCase):
         import types
         st, said = self.st, io.StringIO()
         a = types.SimpleNamespace(**{**dict(context=context, kv_dtype=None, kv=None, host=None, port=None, api_key=None, browser=None, model_path=None), **asked})
-        with mock.patch.dict(os.environ, env or {}), mock.patch.object(st, "home", return_value=self.install), mock.patch.object(st, "download"), \
+        with mock.patch.dict(os.environ, env or {}), mock.patch.object(st, "home", return_value=self.install), mock.patch.object(st, "download") as self.download, \
                 mock.patch.object(st, "engine_step"), mock.patch.object(st, "data_folder_for", return_value=(self.data, None)), contextlib.redirect_stdout(said):
             if env is None:
                 os.environ.pop("STRATA_C3_HOST_SNAP_MB", None)
@@ -442,6 +443,122 @@ class TestCascade3SetupAgain(unittest.TestCase):
         cfg = {"arch": "ling32", "args": ["--ctx", "2"]}
         self.st.carry_user_args(old, cfg)
         self.assertEqual(cfg["user_args"], ["--ctx", "1"])
+
+
+def small_pack(tensors=2, version=1, group=32, reserved=0):
+    """A whole .c3q of a few hundred bytes: the 24-byte header, a 160-byte entry per tensor, the data."""
+    start = 24 + 160 * tensors
+    table = b"".join(struct.pack("<128sIIQQB7x", b"t%d" % i, 1, 32, start + 32 * i, 32, 1) for i in range(tensors))
+    return struct.pack("<4sIIIQ", b"C3Q4", version, tensors, group, reserved) + table + bytes(32 * tensors)
+
+
+class TestCascade3OwnPack(unittest.TestCase):
+    """A pack the person names (setup --gguf-dir, launch --model-path) is used where it lies. Before 2026-12-23 setup downloaded the 19.51 GiB again."""
+
+    run_setup, value = TestCascade3SetupAgain.run_setup, TestCascade3SetupAgain.value
+
+    def setUp(self):
+        TestCascade3SetupAgain.setUp(self)
+        self.published = self.data / "models" / "cascade-3" / F.PACK_FILE
+        self.published.unlink()                                                  # Strata's own folder has no pack
+        self.own = self.data.parent / "mine" / "my-pack.c3q"
+        self.own.parent.mkdir()
+        self.own.write_bytes(small_pack())
+
+    def downloads(self):
+        return [Path(c.args[1]).name for c in self.download.call_args_list if Path(c.args[1]).name == F.PACK_FILE]
+
+    def test_a_named_file_or_folder_is_used_where_it_lies(self):
+        before = (self.own.read_bytes(), self.own.stat().st_mtime_ns)
+        for named in (self.own, self.own.parent):
+            with self.subTest(named=named.name):
+                cfg, said = self.run_setup(131072, gguf_dir=str(named))
+                self.assertEqual((self.value(cfg, "--pack"), self.downloads()), (str(self.own), []))
+                self.assertIn(f"model file: {self.own} (your own file: used where it is, never moved or changed)", said)
+        self.assertEqual((self.own.read_bytes(), self.own.stat().st_mtime_ns), before)
+        self.assertEqual([p.name for p in self.own.parent.iterdir()], [self.own.name])
+        self.assertFalse(self.published.exists())
+
+    def test_the_named_file_wins_over_the_one_in_the_data_folder(self):
+        self.published.write_bytes(small_pack())
+        self.assertEqual(self.value(self.run_setup(131072, gguf_dir=str(self.own))[0], "--pack"), str(self.own))
+        cfg, said = self.run_setup(131072)
+        self.assertEqual(self.value(cfg, "--pack"), str(self.published))
+        self.assertNotIn("used where it is", said)
+
+    def test_a_file_that_is_no_whole_pack_stops_setup_and_is_left_alone(self):
+        whole = small_pack()
+        for content, word in ((whole[:-1], "cut short"), (whole[:100], "cut short"), (b"GGUF" + whole[4:], "does not begin like"), (b"", "does not begin like"),
+                              (small_pack(version=2), "version 2"), (small_pack(group=64), "group size 64"), (small_pack(tensors=0), "0 tensors")):
+            with self.subTest(word=word, size=len(content)):
+                self.own.write_bytes(content)
+                with self.assertRaises(SystemExit):
+                    self.run_setup(131072, gguf_dir=str(self.own))
+                with self.assertRaisesRegex(ValueError, word):
+                    F.own_pack(self.own)
+                self.assertEqual((self.downloads(), self.own.read_bytes(), self.path.exists()), ([], content, False))
+        self.own.write_bytes(small_pack(reserved=0x4000))
+        self.assertIsNone(F.pack_problem(self.own), "the reserved bytes are the engine's to judge")
+
+    def test_what_own_pack_cannot_choose_it_says(self):
+        with self.assertRaisesRegex(ValueError, "no Cascade-3 pack"):
+            F.own_pack(self.own.parent / "gone.c3q")
+        with self.assertRaisesRegex(ValueError, "no Cascade-3 pack"):
+            F.own_pack(self.data)
+        (self.own.parent / "second.c3q").write_bytes(small_pack())
+        with self.assertRaisesRegex(ValueError, "several .c3q files"):
+            F.own_pack(self.own.parent)
+        (self.own.parent / F.PACK_FILE).write_bytes(small_pack())
+        self.assertEqual(F.own_pack(self.own.parent).name, F.PACK_FILE, "the published name first")
+
+    def test_a_later_run_that_does_not_name_the_file_again_still_uses_it(self):
+        self.run_setup(131072, gguf_dir=str(self.own))
+        cfg, said = self.run_setup(262144)
+        self.assertEqual((self.value(cfg, "--pack"), self.downloads()), (str(self.own), []))
+        self.assertIn("named in your earlier run config: used where it is", said)
+        cfg, _ = self.run_setup(262144, set_default_data_dir=True)               # a data folder chosen now: its own copy
+        self.assertEqual((self.value(cfg, "--pack"), self.downloads()), (str(self.published), [F.PACK_FILE]))
+        self.run_setup(131072, gguf_dir=str(self.own))
+        self.own.unlink()                                                        # gone: setup repairs the config
+        cfg, _ = self.run_setup(131072)
+        self.assertEqual((self.value(cfg, "--pack"), self.downloads()), (str(self.published), [F.PACK_FILE]))
+
+    def test_launch_gives_setup_the_file_and_reuses_the_install_it_made(self):
+        r = object.__new__(R.Runner)
+        r._catalog = mock.Mock()
+        r._catalog.resolve.side_effect = lambda model, fam: (fam, model)
+        r.resolved_drafting, r.layer_back, r.existing_data_dir, r.installed_card_args = (lambda fam: "off"), (lambda *a, **k: False), (lambda: None), (lambda: [])
+        r.feed, r.move_data = None, False
+        for asked in ({"family": "cascade-3"}, {}):                              # a .c3q file needs no --family
+            r.s = S.LaunchSettings(model_path=str(self.own), vision="off", **asked)
+            r.resolve_own_files()
+            self.assertEqual((r.s.family, r.s.model, r.s.model_path), ("cascade-3", "Q4G32", str(self.own)))
+            args = r.setup_args()
+            self.assertEqual(args[args.index("--gguf-dir") + 1], str(self.own))
+        self.run_setup(131072, gguf_dir=str(self.own))
+        self.assertTrue(r.installed_serves_request(self.path))
+        other = self.own.with_name("other.c3q")
+        other.write_bytes(small_pack())
+        r.s.model_path = str(other)
+        self.assertFalse(r.installed_serves_request(self.path))
+        other.write_bytes(b"x")
+        with self.assertRaises(R.LaunchError) as stop:
+            r.resolve_own_files()
+        self.assertIn("is not a usable Cascade-3 pack", str(stop.exception))
+
+    def test_delete_keeps_the_persons_pack_and_frees_the_one_strata_downloaded(self):
+        """strata_remove took --pack for a folder Strata prepared: a pack of the person's inside the data folder would have gone with the model."""
+        sys.path.insert(0, str(TERMINAL_ROOT / "tools"))
+        self.addCleanup(sys.path.remove, str(TERMINAL_ROOT / "tools"))
+        import strata_mcp
+        app = object.__new__(strata_mcp.Strata)
+        app.root, app.data_dir, app.configs = self.install, (lambda: self.data), (lambda: [])
+        self.published.write_bytes(small_pack())
+        cfg, _ = self.run_setup(131072)
+        plan = app.removal_plan(self.path)
+        self.assertEqual([k["path"] for k in plan["keep"]], [str(self.published)], "no record of a download")
+        self.published.with_name(F.PACK_FILE + ".done").write_text("ok")         # setup's finish mark
+        self.assertIn((str(self.published), "file"), [(r["path"], r["kind"]) for r in app.removal_plan(self.path)["remove"]])
 
 
 class TestCascade3FamilyAlone(unittest.TestCase):

@@ -385,6 +385,10 @@ The Terminal picks these knobs up, so you never hand-edit a run config to use th
   sampling, and engine options such as `--vram-experts-mb`. The context, the KV format, the KV ladder and the path of
   the model file are the setup run's choice, also when you changed them in the file. The earlier file is kept as
   `<name>.json.bak`, and setup says what it kept.
+- You have the pack already? `strata launch --family cascade-3 --model-path FILE.c3q` (or setup's `--gguf-dir FILE.c3q`;
+  the folder works too) uses your file where it is. Strata reads its header and checks that the file is whole, then says
+  that it uses it. It never moves, changes or deletes it. A later setup run finds it again through the run config. Only
+  the small tokenizer files are downloaded.
 - The conversation-snapshot budget scales itself on high-RAM hosts: from 32 GB of RAM, setup writes
   `STRATA_C3_HOST_SNAP_MB=4096` into the run config, so a 512K snapshot (about 1,608 MiB on q8, 3,120 MiB on
   bf16) fits cleanly instead of being refused by the 2,048 default. If you have exported your own
