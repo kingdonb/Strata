@@ -6,9 +6,14 @@ No Mac, no GPU, no download: the pure parts (the command-line test, the file sea
 from metal/setup_mac.py, and the names both files take from setup.py.
 """
 import ast
+import contextlib
 import importlib.util
+import io
+import json
+import os
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -121,6 +126,82 @@ class Config(unittest.TestCase):
             choices = S.choices_from_config(path)
             # (the size is not one of setup.py's own for this family, so it reads back as None: on a Mac the Qwen3.6 flow takes its default)
             self.assertEqual((choices["family"], choices["model"], choices["context"]), ("qwen36", None, 32768))
+
+
+class SetupAgain(unittest.TestCase):
+    """Step 7 keeps what the person put in the run config (setup.py write_fork_config). An earlier Strata had it at the clone's root."""
+
+    NAME = "strata-qwen36-ud-q2_k_xl.json"
+    ADDED = {"mcp_servers": {"tickets": {"url": "http://127.0.0.1/mcp", "headers": {"Authorization": "Bearer x"}}}, "api_key": "mine", "sampling": {"temperature": 0.3}}
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for name in ("engine", "terminal"):
+            (self.root / name).mkdir()
+
+    def save(self, ctx, port=None, **asked):
+        cfg = Q.run_config(Path("/e/strata"), Path("/m/q.gguf"), Path("/p/tokenizer"), "UD-Q2_K_XL", ctx, port or 8080, Path("/d/x.log"))
+        a, said = types.SimpleNamespace(**{"host": None, "api_key": None, "port": port, **asked}), io.StringIO()
+        with mock.patch.object(Q, "ROOT", self.root / "engine"), mock.patch.object(S, "home", return_value=self.root / "terminal"), contextlib.redirect_stdout(said):
+            path = Q.save_config(a, self.NAME, cfg)
+        self.assertEqual(path, self.root / "engine" / self.NAME)
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), cfg, "main() reads the port and open_browser from the dict it passed")
+        return cfg, said.getvalue()
+
+    def test_a_config_from_before_the_merge_gives_what_the_person_added(self):
+        old = {"args": ["--native", "/old/q.gguf", "--ctx", "65536", "--mtp", "2"], "port": 8095, "exe": "/old/strata", "env": {"STRATA_METAL_STREAM": "0", "MINE": "1"}, **self.ADDED}
+        for place in (self.root, self.root / "terminal"):
+            with self.subTest(place=place.name):
+                (place / self.NAME).write_text(json.dumps(old), encoding="utf-8")
+                (self.root / "engine" / self.NAME).unlink(missing_ok=True)
+                cfg, said = self.save(32768)
+                self.assertEqual({k: cfg.get(k) for k in self.ADDED}, self.ADDED)
+                self.assertEqual((cfg["port"], cfg["arch"], cfg["exe"]), (8095, "qwen35moe", str(Path("/e/strata"))))
+                self.assertNotIn("--ctx", cfg["args"])
+                self.assertEqual(cfg["args"][cfg["args"].index("--max-context") + 1], "32768")
+                self.assertEqual(cfg["env"], {**Q.ENGINE_ENV, "MINE": "1"})
+                self.assertEqual(json.loads((place / self.NAME).read_text(encoding="utf-8")), old, "the old file is left as it is")
+                self.assertIn("mcp_servers", said)
+                self.assertNotIn("Bearer", said)
+                (place / self.NAME).unlink()
+
+    def test_the_context_of_this_run_wins_over_a_hand_edit(self):
+        cfg, _ = self.save(32768)
+        for flag in ("--max-context", "--ctx"):                      # the engine takes both names, and the last one counts
+            with self.subTest(flag=flag):
+                edited = {**cfg, **self.ADDED, "args": [*cfg["args"], "--prompt-cache-spread", flag, "65536"], "user_args": [flag, "65536"]}
+                (self.root / "engine" / self.NAME).write_text(json.dumps(edited), encoding="utf-8")
+                new, _ = self.save(16384, port=8081, api_key="new")
+                self.assertNotIn("65536", new["args"])
+                self.assertEqual(new["args"][new["args"].index("--max-context") + 1], "16384")
+                self.assertEqual(new["user_args"], ["--prompt-cache-spread"])
+                self.assertEqual((new["port"], new["mcp_servers"]), (8081, self.ADDED["mcp_servers"]))
+                self.assertEqual(json.loads((self.root / "engine" / (self.NAME + ".bak")).read_text(encoding="utf-8")), edited)
+
+    def test_the_model_file_is_the_one_this_run_found(self):
+        """With another --native in the file the start stops at a missing file and says to run setup again: that has to repair it."""
+        cfg, _ = self.save(32768)
+        edited = [*cfg["args"]]
+        edited[edited.index("--native") + 1] = "/gone/q.gguf"
+        for changes in ({"args": edited}, {"user_args": ["--native", "/gone/q.gguf"]}):
+            with self.subTest(changes=changes):
+                (self.root / "engine" / self.NAME).write_text(json.dumps({**cfg, **changes}), encoding="utf-8")
+                new, _ = self.save(32768)
+                self.assertEqual((new["args"][new["args"].index("--native") + 1], new["args"].count("--native")), (str(Path("/m/q.gguf")), 1))
+                self.assertNotIn("--native", new.get("user_args", []))
+
+    @unittest.skipIf(os.name == "nt", "the mode bits do not decide who reads a file on Windows")
+    def test_a_private_file_at_the_clones_root_stays_private(self):
+        """No key that holds_secret knows is in it: the mode is all that says the file is private."""
+        self.addCleanup(os.umask, os.umask(0o022))
+        old = self.root / self.NAME
+        old.write_text(json.dumps({"args": [], "mcp_servers": {"x": {"command": "x", "args": ["t"]}}}), encoding="utf-8")
+        old.chmod(0o600)
+        cfg, _ = self.save(32768)
+        self.assertEqual(cfg["mcp_servers"], {"x": {"command": "x", "args": ["t"]}})
+        self.assertEqual({p.name: oct(p.stat().st_mode & 0o777) for p in (self.root / "engine").iterdir()}, {self.NAME: "0o600", self.NAME + ".bak": "0o600"})
 
 
 def syntax_tree(path):

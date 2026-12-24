@@ -4677,6 +4677,7 @@ def migrate_run_configs(folder) -> list:
         try:
             private_config.copy_keeping_mode(path, path.with_name(path.name + ".bak"))
             tmp = path.with_name(path.name + ".tmp")
+            private_config.create_private(tmp, path, new)   # kingdonb fork
             tmp.write_text(json.dumps(new, indent=1), encoding="utf-8")
             private_config.chmod_for(tmp, path, new)        # kingdonb fork, as write_config
             atomic.replace(tmp, path)
@@ -8272,6 +8273,7 @@ def write_config(path: Path, cfg: dict):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
+    private_config.create_private(tmp, path, cfg)     # kingdonb fork
     tmp.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
     private_config.chmod_for(tmp, path, cfg)          # kingdonb fork: a key stays owner-only, and a rewrite never widens the mode
     atomic.replace(tmp, path)
@@ -8292,6 +8294,7 @@ SETUP_ENV = frozenset({"STRATA_HIPBLASLT_TUNING", "STRATA_ROCBLAS_TUNING", "STRA
 SETUP_ENV_UNSLOTH = frozenset({"STRATA_MMQ_KQ", "STRATA_HC_Q8", "STRATA_ROUTE_TAIL_SKIP"})
 # The only values setup writes for an entry that people also set by hand. STRATA_RESIDENT_PIN: setup writes "0" (ROCm, resident experts); a "1" is the person's (#6244).
 SETUP_ENV_VALUES = {"STRATA_RESIDENT_PIN": frozenset({"0"})}
+SETUP_ENV |= {"STRATA_C3_HOST_SNAP_MB"}                 # kingdonb fork: Cascade-3's snapshot budget (install_cascade3)
 SETUP_VISION = frozenset({"exe", "cpu_exe", "mmproj", "model", "gpu", "max_tokens", "threads"})
 
 
@@ -8354,6 +8357,16 @@ def carry_over(old: dict, cfg: dict, explicit: list[str] | None = None) -> list[
 SETUP_CHOICE_FLAGS = frozenset({"--max-context", "--kv", "--vision", "--mtp", "--spec-min-p", "--batch-mtp", "--layer-split"})
 
 
+def fork_choice_flags(cfg: dict) -> frozenset:
+    """kingdonb fork: the options this run decides in the two run configs the fork's own setup writes (write_fork_config), also over a "user_args" typed by hand; none for any
+    other config.  --pack and --native are the model file this run found or downloaded.  Not in SETUP_CHOICE_FLAGS: Ling-3.2-Air, NemoChonk and Muse-Glimmer write --ctx too, and theirs is upstream's rule."""
+    if cfg.get("arch") == cascade3_family.ARCH:        # --vram-reserve-mib: the web page's Settings can write it, and this engine stops at an option it does not know
+        return frozenset({"--pack", "--ctx", "--kv-dtype", "--elastic-kv", "--vram-reserve-mib"})
+    if cfg.get("arch") == "qwen35moe" and cfg.get("backend") == "metal":
+        return frozenset({"--native", "--max-context", "--ctx"})   # --ctx: the Metal engine's other name for it, in configs written before 2026-11-14
+    return frozenset()
+
+
 def setup_flags() -> frozenset:
     """Every engine option this file names (setup.py's own source): the options setup can write.  Used for a run config
     that has no `args_written` (written by an earlier Strata): an option in its args that is not in this set was added by hand."""
@@ -8395,6 +8408,7 @@ def carry_user_args(old: dict, cfg: dict, explicit: list[str] | None = None) -> 
         vis = isinstance(old.get("vision"), dict)
         if reserve is not None and reserve.isdigit() and not (vis and int(reserve) == VISION["gpu"]["reserve_mib"])                 and "ui_resource_baseline" not in old and "--vram-reserve-mib" not in mine:
             mine += ["--vram-reserve-mib", reserve]
+    mine = user_args.flat([g for g in user_args.groups(mine) if user_args.flag_of(g) not in fork_choice_flags(cfg)])     # kingdonb fork
     for g in user_args.groups(explicit or []):
         mine = user_args.merge(mine, g)
     if not mine:
@@ -8666,6 +8680,35 @@ def write_setup_config(cfg_path: Path, cfg: dict, source: Path | None = None, ex
         say(f"  the earlier run config is kept as {bak.name}" + (
             f"; engine options it had that this one has not (setup chooses those): {' '.join(dropped)}"
             if dropped else ""))
+
+
+def write_fork_config(a, cfg_path: Path, cfg: dict, source: Path | None = None) -> None:
+    """kingdonb fork: write_setup_config for the two run configs the fork's own setup writes, Cascade-3 (install_cascade3) and Qwen3.6 on a Mac
+    (engine/metal/setup_mac_q36.py).  One rule: what this run asks for wins; then what the person put in the earlier file and setup does not own;
+    setup's own values are renewed; another engine option that the person changed by hand in args stays, as in upstream's families.  The address,
+    the port and the key are SETUP_KEYS, which carry_over never brings back: where this run names none, the earlier file's stay, so a config that
+    is open to the network does not lose its key."""
+    old_path = cfg_path if cfg_path.is_file() else source
+    try:
+        old = json.loads(old_path.read_text(encoding="utf-8-sig")) if old_path is not None else {}
+    except (OSError, ValueError):
+        old = {}
+    old = old if isinstance(old, dict) else {}
+    kept = [k for k, usual in (("host", "127.0.0.1"), ("port", 8080), ("api_key", "")) if getattr(a, k, None) is None and old.get(k) not in (None, usual)]
+    cfg.update({k: old[k] for k in kept})
+    if kept:
+        ok(f"kept from your earlier {old_path.name}: " + ", ".join(kept))
+    if old and not cfg_path.is_file():                 # taken over from another file: a copy of that one goes first, so the new one has its mode and is never more readable
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cfg_path.with_name(cfg_path.name + ".tmp")
+        private_config.copy_keeping_mode(old_path, tmp)
+        atomic.replace(tmp, cfg_path)                  # whole or not at all, as write_config
+    cfg.setdefault(user_args.USER_KEY, [])             # carry_user_args fills it or takes it out, and names what it kept: carry_over must not call the whole list kept
+    write_setup_config(cfg_path, cfg)
+    was, now = ({g[0]: " ".join(g[1:]) for g in user_args.groups(x)} for x in (user_args.merge(old.get("args"), old.get(user_args.USER_KEY)), cfg["args"]))   # what the engine runs with: the last one counts
+    for flag in sorted(fork_choice_flags(cfg)) if old else ():
+        if was.get(flag) != now.get(flag):
+            say(f"  {flag} is {now.get(flag) or 'not set'} now (this setup run's choice); the earlier file had {was.get(flag) or 'none'}")
 
 
 def readable_config(path: Path) -> bool:
@@ -13095,7 +13138,9 @@ def qwen4_update_tier(cfg_path: Path, *, fetch=None, free_bytes=None, running=No
     if res.get("updated") and result_cfg and not was_main:                  # q4-lite -> main: the config now names the converted model (written whole, then moved over the old one)
         try:
             tmp = Path(cfg_path).with_name(Path(cfg_path).name + ".new")
+            private_config.create_private(tmp, cfg_path, result_cfg)   # kingdonb fork
             tmp.write_text(json.dumps(result_cfg, indent=2), encoding="utf-8")
+            private_config.chmod_for(tmp, cfg_path, result_cfg)        # kingdonb fork
             os.replace(tmp, cfg_path)
             res["route_changed"] = True
         except OSError as e:
@@ -16242,15 +16287,20 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     # The conversation-snapshot budget (MiB): a bigger one on high-RAM hosts so 512K snapshots
     # fit without eviction. The person's own STRATA_C3_HOST_SNAP_MB in the environment wins
     # (the lanecell rule: a run config never overrides what was exported at setup).
+    # In the earlier config the value setup writes is setup's, any other is the person's (carry_over).
     snap = cascade3_fit.snap_mb_recommend(float(ram) if ram else None)
-    if snap and "STRATA_C3_HOST_SNAP_MB" not in os.environ:
-        cfg["env"] = {"STRATA_C3_HOST_SNAP_MB": str(snap)}
+    if "STRATA_C3_HOST_SNAP_MB" in os.environ:
+        SETUP_ENV_VALUES.pop("STRATA_C3_HOST_SNAP_MB", None)
+    else:
+        SETUP_ENV_VALUES["STRATA_C3_HOST_SNAP_MB"] = frozenset({str(cascade3_fit.SNAP_MB_HIGH_RAM)})
+        if snap:
+            cfg["env"] = {"STRATA_C3_HOST_SNAP_MB": str(snap)}
     if getattr(a, "api_key", None):
         cfg["api_key"] = a.api_key
     if getattr(a, "browser", None) is not None:
         cfg["open_browser"] = a.browser
     out_cfg = home() / f"strata-{tag.lower()}.json"
-    write_config(out_cfg, cfg)
+    write_fork_config(a, out_cfg, cfg, adopted if adopted is not None and adopted.name == out_cfg.name else None)
     ok(f"saved Cascade-3 run config to {out_cfg}")
     return 0
 

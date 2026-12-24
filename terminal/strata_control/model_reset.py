@@ -19,6 +19,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from strata_control import private_config      # kingdonb fork: a config with a key stays owner-only
+
 #: keys of a run config the app and the Control capture or compute and that survive a setup run (`ui_*` and the Expert panel's own keys): listed in `was`, gone with the config
 EXPERT_KEYS = ("parallel", "drafting", "mtp", "ling_mtp", "ling_skip", "q4_mtp", "qwen4_mtp_mode", "q4_loop", "vram_elastic", "lazy_load", "idle_unload_s", "layer_split", "gpu_order",
                "prompt_cache_spread", "effort", "thinking", "reasoning_budget_tokens", "fit_max_tokens", "vision_tokens", "vision_min_tokens", "sampling", "vram_reserve_mib")
@@ -139,7 +141,7 @@ def apply(config_path: Path, *, setup_module: Any, presets_module: Any = None, p
     removed, failed = [], []
     if config_path.is_file():
         try:
-            backup.write_bytes(config_path.read_bytes())
+            private_config.copy_keeping_mode(config_path, backup)   # kingdonb fork
             p["backup"] = str(backup)
         except OSError as e:
             raise OSError(f"could not keep a copy of {config_path.name} ({e.strerror or e}); nothing was removed") from e

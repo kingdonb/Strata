@@ -345,6 +345,7 @@ def apply_recommendation(*, job: dict[str, Any], config_path: Path,
     if directory.exists():
         raise ApplyError(f"an application record already exists at {directory}")
     directory.mkdir(parents=True)
+    directory.chmod(0o700)                                         # kingdonb fork: two copies of the run config go in here, and it can hold a key
     shutil.copy2(config_path, directory / "before.json")
     (directory / "candidate.json").write_bytes(
         (json.dumps(candidate, indent=1, ensure_ascii=False) + "\n").encode("utf-8"))
