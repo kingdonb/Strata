@@ -1258,6 +1258,8 @@ def audit_mbp(release: Path, upstream_feed: Path, pub: Path = FORK_KEY, *, n: in
     control, wanted = (one.get("control") or {} for one in (doc, upstream))
     if not control.get("packages") or control.get("version") != wanted.get("version"):
         say(f"the feed's Control is {control.get('version')}, and Strata {version} has Control {wanted.get('version')}: build the two packages from this tree")
+    for platform in sorted({"linux-x86_64", "macos-arm64"} - {c.get("platform") for c in _packages(doc, "control")}):
+        say(f"the feed has no Control for {platform}: the installer stops on that system, and `strata update` keeps the old Terminal there")
     found = _CASCADE3_VERSION.search((Path(tree) / CASCADE3_MAIN).read_text(encoding="utf-8"))
     folders, named = {**RELEASE_FOLDERS, "control": "control"}, set()
     for member, where in folders.items():

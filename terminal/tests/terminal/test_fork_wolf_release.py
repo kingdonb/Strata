@@ -1752,11 +1752,11 @@ class MbpRelease(Scratch):
                                  shapes_dir=release / "shapes", control_dir=release / "control")
         return release
 
-    def release(self, *, tag: str = "", control: str = "0.9.9", cascade3: str = "", **kw) -> Path:
+    def release(self, *, tag: str = "", control: str = "0.9.9", cascade3: str = "", platforms: tuple = ("linux-x86_64", "macos-arm64"), **kw) -> Path:
         release = self.folder("mbp") / "RELEASE"
         fr.carry(self.feed, self.sig, tag or self.tag, release, trusted=trusted_of(self.upstream_key))
         (release / "control").mkdir()
-        for platform in ("linux-x86_64", "macos-arm64"):
+        for platform in platforms:
             feed_tool.pack_control(self.terminal, release / "control", version=control, platform=platform, url_prefix="")
         self.own_engine(release, cascade3 or self.cascade3)
         return self.sign(release, **kw)
@@ -1807,6 +1807,10 @@ class MbpRelease(Scratch):
                 fr.carry(self.feed, self.sig, self.tag, out, trusted=trusted_of(self.upstream_key))
             self.assertIn("already holds entry files", str(stop.exception))
             self.assertEqual([p.name for p in out.rglob("*") if p.is_file()], ["old.tar.gz.entry.json"])
+
+    def test_a_release_without_the_control_of_one_system_is_refused(self):
+        self.only(self.release(platforms=("linux-x86_64",)), "no Control for macos-arm64")     # docs/MAC_RUNNER.md: the Mac's can be built apart
+        self.only(self.release(platforms=("macos-arm64",)), "no Control for linux-x86_64")
 
     def test_what_an_older_release_left_is_refused(self):
         self.only(self.release(cascade3="0.0.1.1"), "strata-cascade3-0.0.1.1", f"is at {self.cascade3}")
