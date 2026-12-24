@@ -6107,6 +6107,8 @@ class Service:
     def has_vision(self) -> bool:
         """Whether this server can read images: either a separate vision encoder (Flash-Next)
         or an in-process Hy4-Flash / Inkling-2-Mini / Ling-3.2-Air / Qwen4 (strata-q4-lite) engine that reported `images=1`."""
+        if isinstance(getattr(self, "engine", None), RemoteEngine):
+            return self.engine.images               # --engine remote: what the engine host's /health said of its model
         if self.vision is not None:
             # A Strata engine started without --vision refuses every picture ("this engine was started without
             # --vision"): a start rule can take the switch out after the reader was made from the config's "vision"
@@ -9836,7 +9838,7 @@ def make_handler(svc: Service):
                     reachable = health is not None
                     self._json(200, {"status": "ok" if reachable else "degraded",
                                      "max_context": svc.reported_ctx() if reachable else None,
-                                     "model": svc.model, "family": svc.family,
+                                     "model": svc.model, "family": svc.engine.family,
                                      "images": svc.has_vision(), "api_key": bool(svc.api_key),
                                      "image_generation": False,
                                      "loaded": svc.loaded(), "service": "strata",
