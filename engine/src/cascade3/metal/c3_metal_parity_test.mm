@@ -482,6 +482,47 @@ void test_q4g32_gemv(Fx& fx) {
         gemv_check(fx, "q4g32_gemv mixed scales + squared ReLU", bw, packed.data(), rows, cols, x, true);
         fx.ctx.release(bw);
     }
+
+    // Code -8 against positive and negative scales, on hand-packed rows, against hand-worked
+    // values: the searched packs (--q4-search) hold both, and this case is the proof the
+    // Metal kernel decodes them.  Every product is an exact dyadic (a small int times a
+    // power of two), so the CPU reference itself must land on the hand sum exactly, and the
+    // kernel must stay inside its bound (on these bytes, on it).
+    {
+        const int cols = 64;
+        const int rows = 2;
+        const int qc[32] = {-8, 7,  -7, 1,  0, -1, 3,  -3, -8, -8, 2,  -2, 5, -5, 6, -6,
+                            4,  -4, 7,  -8, -1, 1,  0,  0,  -8, 7,  -7, -8, 3, -3, 6, -6};
+        const uint16_t bits[2][2] = {{0x3800, 0xB400}, {0x3C00, 0xC000}};  // +0.5/-0.25, +1/-2
+        const size_t rb = quant::c3_q4g32_row_bytes(cols);
+        std::vector<uint8_t> packed(static_cast<size_t>(rows) * rb, 0);
+        for (int r = 0; r < rows; ++r)
+            for (int g = 0; g < 2; ++g) {
+                uint8_t* grp = packed.data() + static_cast<size_t>(r) * rb +
+                               static_cast<size_t>(g) * quant::kC3Q4GroupBytes;
+                grp[0] = static_cast<uint8_t>(bits[r][g] & 0xFFu);
+                grp[1] = static_cast<uint8_t>(bits[r][g] >> 8);
+                for (int k = 0; k < quant::kC3Q4NibbleBytes; ++k)
+                    grp[2 + k] = static_cast<uint8_t>(
+                        (static_cast<unsigned>(qc[2 * k]) & 0xFu) |
+                        ((static_cast<unsigned>(qc[2 * k + 1]) & 0xFu) << 4));
+            }
+        std::vector<float> x(static_cast<size_t>(cols), 0.0f);
+        x[0] = 2.0f;
+        x[8] = -1.0f;
+        x[24] = 0.5f;  // group 0's codes on x: sum = -12
+        for (int i = 0; i < 8; ++i) x[32 + static_cast<size_t>(i)] = 1.0f;  // group 1's: sum = -8
+        // the hand sums: (-12) x scale0 + (-8) x scale1 -> -4.0 and 4.0
+        gate_exact("q4g32 -8 row 0 CPU dot is the hand sum (-4.0)",
+                   quant::c3_q4g32_dot_row_fp32(packed.data(), x.data(), cols) == -4.0f);
+        gate_exact("q4g32 -8 row 1 CPU dot is the hand sum (4.0)",
+                   quant::c3_q4g32_dot_row_fp32(packed.data() + rb, x.data(), cols) == 4.0f);
+        mt::C3MetalBuffer bw = fx.buf(packed.size());
+        std::memcpy(bw.ptr, packed.data(), packed.size());
+        gemv_check(fx, "q4g32_gemv code -8, positive and negative scales", bw, packed.data(), rows,
+                   cols, x, false);
+        fx.ctx.release(bw);
+    }
 }
 
 // ---- mamba2 ----
