@@ -317,6 +317,20 @@ struct C3Q4PackHeader {
     uint32_t group_size = 0;
 };
 
+// The routed-expert alignment the writer's --align-experts flag takes: 0 (off, the layout every
+// reader knows), or a power of two from the format's own 16-byte tensor alignment up to 1 GiB.
+// The pack records nothing about it: a reader derives it per expert from the table's offsets.
+inline constexpr uint64_t kC3Q4ExpertAlignMax = 1ull << 30;
+inline bool c3_q4g32_expert_align_ok(uint64_t n) {
+    return n == 0 || (n >= 16 && n <= kC3Q4ExpertAlignMax && (n & (n - 1)) == 0);
+}
+
+// off rounded up to a multiple of align (a power of two).  64-bit on both sides on purpose: the
+// real pack's expert offsets pass 4 GiB, and a 32-bit mask would cut them.
+inline uint64_t c3_q4g32_align_up(uint64_t off, uint64_t align) {
+    return (off + (align - 1)) & ~(align - 1);
+}
+
 struct C3Q4PackEntry {
     std::string name;
     uint32_t rows = 0;

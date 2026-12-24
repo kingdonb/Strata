@@ -1178,6 +1178,26 @@ codes fit these weight distributions better (the Lloyd-Max table format, part 2'
 
 What we measure first, and the plan for our own quantization: [CASCADE3_QUANT_ROADMAP.md](CASCADE3_QUANT_ROADMAP.md).
 
+## Page-aligned routed experts: `--align-experts` (2026-12-23)
+
+`c3_quantize --align-experts 16384` starts each routed expert (its two matrices, back to back) on a file
+offset that is a multiple of 16,384 bytes. 16 KiB is one memory page on Apple Silicon, so the Metal engine,
+which maps the pack and wraps its matrices without copying them, can wrap one buffer per expert that
+starts at the expert's first byte; it is also a multiple of Linux's 4 KiB page. The flag is off by default,
+and the default pack is the same file as before, byte for byte. With it only zero bytes are added. The pack
+header keeps its 8 zero reserved bytes - nothing about the flag is recorded - because a reader needs none
+of it: every tensor's offset comes from the table. An engine built before the flag therefore loads an
+aligned pack unchanged. Proof, on the sandbox: a `strata-cascade3` built from main before the branch
+(`f0a607099`, the strict 8-reserved-bytes reader the releases ship) opened both test packs - plain and
+aligned - past header and table, and stopped only at the first tensor's shape, which the synthetic pack
+deliberately gets wrong. (The v0.2.38 reader could not take this road: its CPU binary predates
+`--logits-dump`, the flag the test drives it with.)
+
+Cost, by arithmetic, not measured: under 16 KiB of padding per expert and 2,944 routed experts, so under
+46 MiB on the 19.51 GiB pack. Likely about 20 MiB: one Q4G32 expert is 5,612,544 B (342 pages and 9,216 B),
+so an expert that follows another one pads 7,168 B. `--dry-run` prints the exact figure. **Not run:** the
+real pack with the flag, and any GPU run of an aligned pack. The Metal reader does not use the alignment yet.
+
 ## Status
 
 | Step | State |
