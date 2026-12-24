@@ -47,6 +47,8 @@ models of Western origin: [WOLF.md](WOLF.md).
   `tools/`; the fork's own scripts are in `tools/fork/`. The fork's five Settings strings are `s9900`-`s9904`, far
   from upstream's numbering, which took the fork's earlier numbers twice.
 - Upstream 0.2.14 removed DeepSeek V4.1-Flash from the tree. The fork follows: it has no DeepSeek either.
+- Six files went back to upstream's text on 2026-12-23, because the fork's changes in them were leftovers. One is
+  `engine/include/strata/artifact/model_family.hpp`: the Nemotron-H block that the v0.2.38 note above names is gone.
 - Versions: upstream's (app and Terminal 0.2.35, Control 0.1.85, the main `strata` engine 0.1.84 (0.1.85 on the Mac), `strata-nemochonk` 0.1.85, the other engines as upstream's feed lists them). The fork no longer keeps a version
   line of its own. A fork release will add a suffix to upstream's number (owner decision, 2026-11-14).
 - Updates: a Terminal installed from a fork release reads the fork's signed feed
