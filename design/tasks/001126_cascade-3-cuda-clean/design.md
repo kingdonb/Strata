@@ -140,6 +140,14 @@ Per the project rules (sections 2-6), reusing ticket 001117's recipe:
 - References for shape: upstream `engine/src/prefill/gemm.cu` (cuBLAS stream/workspace discipline), `engine/src/dsv41/ds4_main.cpp` (fatal-error channel discipline), `gpu/c3_gpu_kvq_cuda_test.cu` case 4 (a real engine on card).
 - A synthetic test failure must plant the real side effect (here: the sticky last-error), or the test cannot be shown red without the fix.
 
+## Implementation learnings (added during the build + runs)
+
+- The `nvidia/cuda:13.0.2-devel-ubuntu24.04` image ships no cmake/ninja (see below) AND the plan's post-startup slack on the 20 GB card is ~500-550 MiB with the pool always room-limited (2,379-2,402 of 2,944 slots). The growth's step-4 pool rebuild ALWAYS fits here: the freed old KV exactly equals the tier delta, so the shrink-loop leftover cannot be forced with holders or `--vram-experts-mb` (capping the pool only RAISES the slack). What does force OOMs: nothing for rungs 1-2, the 70k prompt's third rung (asks 768 MiB > slack) deterministically, and — with a mid-flight 200-MiB holder (free ~130 MiB) — all three rungs PLUS the interior checkpoint pair allocs (~48 MB), which is the finding-1c site.
+- A VRAM-holder process's CUDA context alone costs ~160-460 MiB before its allocation; a 512+ MiB holder cannot start into a ~550 MiB slack (both failed silently — capture the hog's output and check its rc). A 200-MiB holder holds; start it mid-flight (after READY, before the GEN) via the driver.
+- The full strata-cascade3 binary links cudart STATIC — only libcublas/Lt + libstdc++ need copying to run it on the host. The check point's `-DSTRATA_CASCADE3_CUDA=ON` is the flag that links the GPU engine into the binary.
+- The engine's serve protocol: `GEN <max_new> [key=value ...] <ids,csv,...>` on one line (c3_serve_proto.hpp c3_parse_gen); `[c3]` growth lines go to stderr, the protocol to stdout; `DONE <gen> <prompt> <ms> <tok/s> finish-reason`.
+- The boundary checkpoint save is FATAL to the request when its pair alloc fails (unlike the interior saves' skip); that fatal path is the NEXT ticket's scope ("the state left behind by a failed request"). Under the 200-MiB holder both before and after error there — after only after completing the whole prefill, and its next request runs clean (the fix's real-pack effect).
+
 ## Risks
 
 - The synthetic-trunk on-card test is the largest piece. If the synthetic weights/attach path fights back, the three fallback cases can still be driven request-shaped (`restore_slot_kv_prefix`); the trunk comparison is added as far as it goes, and the PR says what was and was not driven through the trunk.

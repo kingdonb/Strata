@@ -38,7 +38,7 @@ Test-vector lesson (cost one red-run iteration): a shorter save (10K) after a lo
 
 - [x] Both CUDA compiles clean (sm_89, sm_120); CPU ctest green; cleanroom check 0 problems — sm_89: 0 warnings; sm_120: 0 warnings; ctest 20/20 after the merge (main's quantize-align test included); cleanroom 0 problems
 - [x] On-card green: the OOM-fallback test 56 checks all passed; the kvq regression 98 checks all passed
-- [~] Pack: reuse an earlier copy (verify 20,948,321,024 bytes + sha256 7078e81d…) or download from kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata after checking free disk
-- [ ] Real-pack before/after: prompts past 32,768 and 65,536 at `--ctx 131072 --slots 1`; `[c3] kv tier` lines + nvidia-smi free bytes; holder process if the card does not run short alone
-- [ ] nvidia-smi wait protocol before GPU runs; nothing killed
-- [x] Rebase onto the latest main — merged origin/main 590ce8ca7 (newer than the named 71464e8ac) as merge commit 551faaa8a, no conflicts, no edits to .github/workflows/ or terminal/data/settings-register.json; branch pushed
+- [x] Pack: verified copy downloaded — 20,948,321,024 bytes exact, sha256 7078e81d36ad…d6b09 matches; 200 GB disk was free
+- [x] Real-pack before/after: prompts past 32,768 (40k) and 65,536 (70k) at `--ctx 131072 --slots 1`; `[c3] kv tier` lines + nvidia-smi traces captured for all four; before/after behaviorally identical on the required runs (the 70k third rung OOM'd and recovered in both); the pressure pair (a working 200-MiB mid-flight holder) additionally shows the fix's effect: before's GEN1 dies mid-prefill on the stale error (no note), after's GEN1 completes the prefill and its follow-up runs clean — all in `.scratch/evidence-001126.md`
+- [x] nvidia-smi wait protocol before GPU runs; nothing killed (the other process's 85 MiB holder untouched)
+- [x] Rebase onto the latest main — merged origin/main 590ce8ca7 (newer than the named 71464e8ac) as merge commit 551faaa8a, no conflicts, no edits to .github/workflows/ or terminal/data/settings-register.json; branch pushed; PR #205 open, CI green
