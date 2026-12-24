@@ -1824,6 +1824,10 @@ class MbpRelease(Scratch):
         old = engine_entry("hy4", "linux-x86_64", "cuda", "cuda13", "0.0.1", OLD_RELEASE + "strata-hy4-0.0.1-linux-x86_64-cuda-cuda13.tar.gz")
         (carried / "shapes" / "strata-hy4-0.0.1-linux-x86_64-cuda-cuda13.tar.gz.entry.json").write_text(json.dumps(old), encoding="utf-8")
         self.only(self.sign(carried), "strata-hy4-0.0.1", "not an entry of upstream's feed")
+        changed = self.release()                                                     # upstream's address with another SHA-256
+        entry = next((changed / "shapes").glob("strata-nemochonk-*.entry.json"))
+        entry.write_text(json.dumps({**json.loads(entry.read_text(encoding="utf-8")), "sha256": "0" * 64}), encoding="utf-8")
+        self.only(self.sign(changed), "strata-nemochonk", "not an entry of upstream's feed")
         self.only(self.release(control="0.0.1"), "Control is 0.0.1", "has Control 0.9.9")
 
     def test_a_file_of_the_forks_own_that_is_missing_or_changed_is_refused(self):
