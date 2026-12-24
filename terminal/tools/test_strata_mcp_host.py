@@ -259,6 +259,19 @@ class HostedTools(unittest.TestCase):
             self.assertIn("this chat runs on", str(e.exception))
         self.assertEqual(Fake.unloads, 0)
 
+    def test_stop_refuses_the_chats_own_server_when_strata_start_started_it(self):
+        self.code = self.data                            # serve/mcp.py starts the hosted tools with --root = the config's folder, where strata_start left its record
+        t, s = self.tools()
+        s.save_state("server", {"pid": 4242, "ident": "x", "port": self.port, "model": "q2_0"})
+        with mock.patch.object(M, "proc_alive", return_value=True), mock.patch.object(M, "proc_terminate") as end, \
+                mock.patch.object(M, "wait_gone", return_value=True), mock.patch.object(M, "end_group_leftovers"):
+            for force in (False, True):
+                with self.assertRaises(M.ToolError) as e:
+                    t.strata_stop(force=force)
+                self.assertIn("this chat runs on", str(e.exception))
+        end.assert_not_called()
+        self.assertEqual(Fake.unloads, 0)
+
     # ---- deleting and resetting a model (release review, NS-3)
     def other_config(self, folder, model_name="other-model"):
         cfg = folder / "strata-iq3_s.json"

@@ -4493,7 +4493,7 @@ class Tools:
             if tracked and tracked.get("ended"):
                 s.save_state("server", None)
                 tracked = None
-            if tracked:
+            if tracked and not (s.host and tracked["port"] == s.host["port"]):   # its own chat: refused below
                 port = tracked["port"]
                 key = s.api_key_for(port)
                 st, body = http_json(f"http://127.0.0.1:{port}/status", api_key=key, timeout=3)
