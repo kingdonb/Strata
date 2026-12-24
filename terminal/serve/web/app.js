@@ -1664,7 +1664,8 @@ function fillRoundThinking(bubble, m) {
 function updateAssistant(el, m, streaming) {
   if (m.imageTask) return;
   const det = el.querySelector("details.think");
-  if (m.reasoning) {
+  const first = firstThinking(m);      // (this fork) the top box is the first round only; all of m.reasoning when no tool was called
+  if (first) {
     det.hidden = false;
     // finishing a stopped reply thinks no further (#5508); thinking after a tool call is drawn below that call (this fork)
     const thinkingNow = streaming && !m.text && !(m.tools && m.tools.length) && !m.fromThinking;
@@ -1676,7 +1677,7 @@ function updateAssistant(el, m, streaming) {
     const body = el.querySelector(".thinking");
     if (det.open) {
       const follow = body.scrollHeight - body.scrollTop - body.clientHeight < 24;
-      if (body.textContent !== m.reasoning) body.textContent = m.reasoning;
+      if (body.textContent !== first) body.textContent = first;
       delete body.dataset.pending;
       if (follow && thinkingNow) body.scrollTop = body.scrollHeight;
     } else body.dataset.pending = "1";
