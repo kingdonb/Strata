@@ -6,6 +6,10 @@ and does not use Mistral's Tekken tokenizer.
 """
 from __future__ import annotations
 
+import os
+import sys
+from pathlib import Path
+
 ARCH = "nemotron_h_moe"
 ARCH_ALIASES = ("nemotron_h_moe", "nemotron_h")
 EXE_PREFIX = "strata-cascade3"
@@ -37,6 +41,12 @@ REFUSED = {
     "frequency_penalty": "frequency_penalty: not supported by the Nemotron-Labs-Cascade-3 engine",
     "presence_penalty": "presence_penalty: not supported by the Nemotron-Labs-Cascade-3 engine",
 }
+
+VRAM_RESERVE_FLAG = "--vram-reserve-mib"
+VRAM_RESERVE_MIN = "0.1.93.3"   # the first strata-cascade3 that takes --vram-reserve-mib
+VRAM_RESERVE_NOTE = ("Cascade-3: the saved GPU-memory-for-other-programs needs strata-cascade3 "
+                     "0.1.93.3 or newer; this start leaves the engine's own 512 MiB free")
+_VERSION_PROBES: dict = {}
 
 
 def _base(exe) -> str:
@@ -75,6 +85,69 @@ def default_serve_flags(cfg: dict | None = None) -> dict:
     }
 
 
+def exe_version(exe, cfg: dict | None = None, timeout: float = 10.0) -> str | None:
+    """What the engine program says it is: ``<exe> --version``'s "strata-cascade3 0.1.93.1"; None when it
+    cannot be asked (not a file, another program's name, no answer, a time-out).  Needs no card and no
+    model; asked once per program file (path, mtime, size), the way hy4_kind.probe asks --info."""
+    import subprocess
+    if not exe:
+        return None
+    exe = Path(str(exe)).absolute()      # a relative path would miss under cwd=parent (the spawn road makes exe absolute; a hand config may not)
+    if not exe.is_file():
+        return None
+    try:
+        st = exe.stat()
+        key = (str(exe), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+    if key in _VERSION_PROBES:
+        return _VERSION_PROBES[key]
+    from strata_control.childenv import quiet_crash_env
+    env = quiet_crash_env(dict(os.environ))          # no debugger on a user's machine (the same rule every program of ours is started with)
+    dirs = [d for d in ((cfg or {}).get("lib_dirs") or []) if Path(d).is_dir()]
+    if dirs:
+        var = "PATH" if os.name == "nt" else ("DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH")
+        env[var] = os.pathsep.join(dirs + ([env[var]] if env.get(var) else []))
+    try:
+        done = subprocess.run([str(exe), "--version"], capture_output=True, text=True,
+                              errors="replace", timeout=timeout, env=env, cwd=str(exe.parent))
+        out = done.stdout if done.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        out = ""
+    version = None
+    for line in str(out).splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] == EXE_PREFIX:
+            version = parts[1]
+            break
+    _VERSION_PROBES[key] = version
+    return version
+
+
+def knows_vram_reserve(exe, cfg: dict | None = None) -> bool:
+    """True when the engine program takes --vram-reserve-mib (VRAM_RESERVE_MIN and newer).  False when it
+    cannot be asked: an engine of unknown version starts without the option, never against it."""
+    from strata_control.engine_component import _version_key
+    version = exe_version(exe, cfg)
+    return bool(version) and _version_key(version) >= _version_key(VRAM_RESERVE_MIN)
+
+
+def _drop_vram_reserve(args: list[str]) -> list[str]:
+    """The flag goes, with its value (a separate token that is not another flag, or one ``--flag=value``
+    word); a value that merely holds its text is the person's own (a pack path) and stays."""
+    out: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == VRAM_RESERVE_FLAG:
+            i += 2 if i + 1 < len(args) and not args[i + 1].startswith("--") else 1
+            continue
+        if not a.startswith(VRAM_RESERVE_FLAG + "="):
+            out.append(a)
+        i += 1
+    return out
+
+
 def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> list[str]:
     """Return the engine CLI arguments for a Cascade-3 run config.
 
@@ -86,11 +159,21 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
     a7e938150): ``strata-cascade3`` stops on an option it does not know, and server.py's engine_args
     returns this list before its own check of that flag.  The launcher never writes it for Cascade-3;
     a config edited by hand, a saved tuning or the app could.
+
+    ``--vram-reserve-mib`` (the settings page's "VRAM the engine leaves free") rides the same rule:
+    the program itself is asked (``exe_version``, one subprocess per program file) and an engine older
+    than 0.1.93.3 starts without it, with one note line - the released 0.1.93.1 exits 2 on the option.
+    Asked only when the option is in the args; ``announce=False`` stays silent (the retry roads).
     """
-    del exe, announce
     args = [str(a) for a in cfg.get("args") or [] if str(a) != "--serve"]
     # #11095 / #11110: shape engines do not accept --prompt-cache-spread.
-    return [a for a in args if a != "--prompt-cache-spread"]
+    args = [a for a in args if a != "--prompt-cache-spread"]
+    if any(a == VRAM_RESERVE_FLAG or a.startswith(VRAM_RESERVE_FLAG + "=") for a in args):
+        if not knows_vram_reserve(exe or (cfg or {}).get("exe"), cfg):
+            args = _drop_vram_reserve(args)
+            if announce:
+                print(f"[strata] {VRAM_RESERVE_NOTE}", flush=True)
+    return args
 
 
 def refuse(engine, req: dict) -> None:

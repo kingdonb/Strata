@@ -1,10 +1,14 @@
 """Unit tests for terminal/serve/cascade3_kind.py."""
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import io
+import os
 import queue
+import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -71,6 +75,75 @@ class PromptCacheSpread(unittest.TestCase):
         # only the exact flag goes: a value that merely holds its text is the person's own (a pack path here)
         args = ["--pack", "/m/--prompt-cache-spread/x.c3q", "--prefill-chunk", "512"]
         self.assertEqual(c3k.engine_args({"args": args}), args)
+
+
+class VramReserve(unittest.TestCase):
+    """The saved GPU-memory reserve must not stop an older engine's start (001141): engine_args asks the
+    program itself (`<exe> --version`, the hy4_kind.probe shape, one subprocess per program file) and
+    drops --vram-reserve-mib with one note line when the engine predates 0.1.93.3, the first version
+    that takes the option (the released 0.1.93.1 exits 2 on it).  Asked only when the option is there."""
+
+    def setUp(self):
+        c3k._VERSION_PROBES.clear()
+
+    def _exe(self):
+        f = tempfile.NamedTemporaryFile(prefix="strata-cascade3-", delete=False)
+        f.close()
+        self.addCleanup(os.unlink, f.name)
+        return f.name
+
+    def _run(self, stdout="", returncode=0):
+        done = mock.Mock(returncode=returncode, stdout=stdout)
+        return mock.patch("subprocess.run", return_value=done)
+
+    def test_newer_engine_keeps_the_pair(self):
+        exe = self._exe()
+        cfg = {"args": ["--pack", "/m/x.c3q", "--vram-reserve-mib", "2048"], "exe": exe}
+        with self._run("strata-cascade3 0.1.93.3\n"):
+            self.assertEqual(c3k.engine_args(cfg, exe),
+                             ["--pack", "/m/x.c3q", "--vram-reserve-mib", "2048"])
+
+    def test_older_engine_drops_the_pair_with_one_note(self):
+        exe = self._exe()
+        base = ["--pack", "/m/x.c3q", "--backend", "cuda", "--ctx", "4096"]
+        for args in (["--vram-reserve-mib", "2048", *base],
+                     [*base[:2], "--vram-reserve-mib", "2048", *base[2:]],
+                     [*base, "--vram-reserve-mib", "2048"],
+                     ["--serve", "--vram-reserve-mib=2048", *base],
+                     ["--vram-reserve-mib", "2048", "--vram-reserve-mib", "0", *base]):
+            with self.subTest(args=args):
+                buf = io.StringIO()
+                with self._run("strata-cascade3 0.1.93.1\n"), contextlib.redirect_stdout(buf):
+                    out = c3k.engine_args({"args": args, "exe": exe}, exe)
+                self.assertEqual(out, base)
+                self.assertEqual(buf.getvalue().count("[strata]"), 1)
+                self.assertIn("0.1.93.3", buf.getvalue())
+
+    def test_no_answer_or_another_name_drops(self):
+        exe = self._exe()
+        cfg = {"args": ["--pack", "/m/x.c3q", "--vram-reserve-mib", "2048"], "exe": exe}
+        with self._run(""):
+            self.assertEqual(c3k.engine_args(cfg, exe), ["--pack", "/m/x.c3q"])
+        c3k._VERSION_PROBES.clear()
+        with mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="x", timeout=10)):
+            self.assertEqual(c3k.engine_args(cfg, exe), ["--pack", "/m/x.c3q"])
+        c3k._VERSION_PROBES.clear()
+        with self._run("strata-hy4 0.2.41\n"):
+            self.assertEqual(c3k.engine_args(cfg, exe), ["--pack", "/m/x.c3q"])
+
+    def test_the_probe_is_asked_only_when_the_option_is_there(self):
+        exe = self._exe()
+        cfg = {"args": ["--pack", "/m/x.c3q", "--ctx", "4096"], "exe": exe}
+        with mock.patch("subprocess.run") as run:
+            self.assertEqual(c3k.engine_args(cfg, exe), ["--pack", "/m/x.c3q", "--ctx", "4096"])
+        run.assert_not_called()
+
+    def test_a_value_that_merely_holds_the_text_stays(self):
+        exe = self._exe()
+        args = ["--pack", "/m/--vram-reserve-mib/x.c3q", "--ctx", "4096"]
+        with mock.patch("subprocess.run") as run:
+            self.assertEqual(c3k.engine_args({"args": args, "exe": exe}, exe), args)
+        run.assert_not_called()
 
 
 class Refusals(unittest.TestCase):
