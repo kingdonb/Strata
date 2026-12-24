@@ -73,9 +73,16 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
     ``--serve`` is put first by the caller (server.py's StrataEngine spawn), so it is stripped
     here the way nemochonk_kind does - a config that stores it (setup writes --serve via
     cascade3_fit.engine_args) must not spawn a doubled flag.
+
+    ``--prompt-cache-spread`` is dropped too, as every other shape-engine kind drops it (upstream
+    a7e938150): ``strata-cascade3`` stops on an option it does not know, and server.py's engine_args
+    returns this list before its own check of that flag.  The launcher never writes it for Cascade-3;
+    a config edited by hand, a saved tuning or the app could.
     """
     del exe, announce
-    return [str(a) for a in cfg.get("args") or [] if str(a) != "--serve"]
+    args = [str(a) for a in cfg.get("args") or [] if str(a) != "--serve"]
+    # #11095 / #11110: shape engines do not accept --prompt-cache-spread.
+    return [a for a in args if a != "--prompt-cache-spread"]
 
 
 def sampling_keys(sampling: dict | None = None) -> str:

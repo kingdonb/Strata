@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -34,6 +35,29 @@ def test_engine_args_strips_serve():
     ]
     assert c3k.engine_args({"args": ["--pack", "/m/x.c3q"]}) == ["--pack", "/m/x.c3q"]
     assert c3k.engine_args({}) == []
+
+
+class PromptCacheSpread(unittest.TestCase):
+    """Upstream a7e938150 (#11095 / #11110) carried to this kind: strata-cascade3 stops on an option it does
+    not know (c3_main.cpp, "unknown argument"), and server.py's engine_args returns this list as it is, so the
+    kind is the only place that can drop the flag.  A TestCase, so that `python -m unittest test_cascade3_kind`
+    runs it on a machine without pytest; pytest collects it like the functions around it."""
+
+    PACK = ["--pack", "/m/x.c3q", "--backend", "cuda", "--ctx", "4096", "--slots", "1"]
+
+    def test_a_saved_config_never_hands_the_engine_the_flag(self):
+        # wherever a hand edit, a saved tuning or the app put it: first, in the middle, last, or twice
+        for args in (["--prompt-cache-spread", *self.PACK],
+                     [*self.PACK[:2], "--prompt-cache-spread", *self.PACK[2:]],
+                     [*self.PACK, "--prompt-cache-spread"],
+                     ["--serve", "--prompt-cache-spread", *self.PACK, "--prompt-cache-spread"]):
+            with self.subTest(args=args):
+                self.assertEqual(c3k.engine_args({"args": args}), self.PACK)
+
+    def test_the_other_options_stay_as_they_are(self):
+        # only the exact flag goes: a value that merely holds its text is the person's own (a pack path here)
+        args = ["--pack", "/m/--prompt-cache-spread/x.c3q", "--prefill-chunk", "512"]
+        self.assertEqual(c3k.engine_args({"args": args}), args)
 
 
 def test_default_serve_flags():
