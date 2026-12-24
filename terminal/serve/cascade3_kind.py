@@ -26,7 +26,7 @@ MODEL_IDS = (
 FAMILY = "cascade-3"   # /health's family string (strata_control/cascade3_family.py's FAMILY)
 
 ENABLE_THINKING_DEFAULT = True
-TRUNCATE_HISTORY_THINKING_DEFAULT = True
+TRUNCATE_HISTORY_THINKING_DEFAULT = False      # the template's own default: earlier thinking is kept
 HAS_VISION = False
 HAS_DRAFTER = False
 

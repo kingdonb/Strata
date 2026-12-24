@@ -82,8 +82,8 @@ jobs:
           [ "$failed" -eq 0 ]
       - name: Python packages for the tests
         run: python -m pip install -r terminal/requirements.txt -r terminal/requirements-dev.txt
-      # The three test_web_*.py files and one class of test_frontend.py pin the fork's per-round thinking on the web page. The
-      # other classes of test_frontend.py are not run: they are upstream's, except TruncateHistoryThinkingBridge.
+      # The three test_web_*.py files and one class of test_frontend.py pin the fork's per-round thinking on the web page.
+      # TruncateHistoryThinkingBridge is the fork's too; the other classes of test_frontend.py are upstream's and not run.
       - name: The fork's own tests (Cascade-3 control and serving, the Wolf train, the fork's run configs, the web page)
         env:
           PYTHONDONTWRITEBYTECODE: '1'
@@ -102,6 +102,7 @@ jobs:
             terminal/serve/test_web_thinking_rounds.py \
             terminal/serve/test_web_follow.py \
             terminal/serve/test_frontend.py::PerRoundThinkingIsCarriedOntoTheRedesign \
+            terminal/serve/test_frontend.py::TruncateHistoryThinkingBridge \
             terminal/serve/test_remote.py \
             tools/test_cascade3_reference.py \
             tools/test_cascade3_pack_compare.py \
