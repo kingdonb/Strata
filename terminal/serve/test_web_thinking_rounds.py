@@ -55,12 +55,8 @@ console.log(JSON.stringify({{first: firstThinking(m), rounds: (m.tools || []).ma
 
     def test_the_page_uses_it(self):
         self.assertIn("toolImages(t) + roundThinkingHtml(m, k, streaming)", self.src)
-        self.assertIn("fillRoundThinking(bubble, m)", self.src,
-                      "updateAssistant writes the round boxes' text and follows their ends (this fork, carried onto the paint)")
-        self.assertIn("atEnd) body.scrollTop = body.scrollHeight", self.src,
-                      "a round's box is followed only while its reader is at its end (upstream's own 24 px slack)")
-        self.assertIn('classList?.contains("think-round")', self.src,
-                      "the paint keeps a round's box by its shell - summary title and data-round - not by its body")
+        self.assertIn("followText(body, first)", self.src)
+        self.assertIn('details.tool-call, details.think-round', self.src, "patchAnswer keeps a round's box while it streams")
 
 
 if __name__ == "__main__":
