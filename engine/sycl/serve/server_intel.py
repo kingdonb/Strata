@@ -172,6 +172,8 @@ def install_logprobs():
         last_t = None
         line = None
         for line in proc.stdout:
+            if self.proc is proc:                   # as serve/server.py: for the frozen-engine check (#1317)
+                self.line_at = time.monotonic()
             if line.startswith(S.FATAL_PREFIXES):   # as serve/server.py: never a slot's own line
                 if self.proc is proc:
                     self.silent_note = "Unrecoverable native verification failure: " + line[4:].strip()

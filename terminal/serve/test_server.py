@@ -7563,50 +7563,170 @@ class SilentEngine(unittest.TestCase):
         self.assertFalse(engine_frozen((10.0, 100), (13.0, 100)))
         self.assertFalse(engine_frozen((10.0, 100), (10.0, 100 + (8 << 20))))
 
-    def test_batched_control_ends_a_frozen_engine(self):
-        # #1317 on the --batch path (an engine that reports batch slots serves this way even at --parallel 1, as the
-        # Inkling engine does): its control reader had no stall check, so an engine that froze after a token was waited
-        # for for good, a heartbeat every 10 s
+    # The same check for an engine with batch slots (--parallel, and every Inkling engine).  Such a request waits for the
+    # engine in three places: on the control lines, in its slot, and after its client left (STOP, then the drain).
+    IN_SLOT = ("T 5", "DONE 1 1 1 1 length", "BADM 0 1", "BT 0 6")   # admitted into slot 0, one more token from there
+    SLOT_END = ("BT 0 7", "BDONE 0 3 length 1.0")
+
+    def batched(self, *reply, later=(), **attrs):
+        """A stand-in engine with two batch slots, read by the server's own _pump.  It prints `reply` when it gets a request,
+        and `later` 2.5 s after.  `attrs` are set on it (leave=True: the client goes away after the first line)."""
+        import queue
+        from serve.test_resume_progress import _make_batched_engine
+
+        class SlotLines(queue.Queue):
+            def get(self, block=True, timeout=None):          # the slot's reader waits 10 s at a time: 0.5 s here
+                return super().get(block, timeout and min(timeout, 0.5))
+        engine = _make_batched_engine(2)
+        del engine.alive, engine._send_for                    # (the real ones are meant, not the stand-in's)
+        engine.proc, engine.silence_s, engine.log_path = self.bare(300.0).proc, 300.0, None
+        engine.proc.wait.return_value = None
+        engine.slot_q = [SlotLines(), SlotLines()]
+        engine.leave, printed = False, queue.Queue()
+        vars(engine).update(attrs)
+        engine.proc.stdout = iter(printed.get, None)
+        engine.proc.kill.side_effect = lambda: printed.put(None)   # its output closes when it is ended
+        self.addCleanup(printed.put, None)
+        threading.Thread(target=engine._pump, daemon=True).start()
+
+        def say(*lines):
+            for x in lines:
+                printed.put(x)
+
+        def send(line):
+            engine.sent.append(line)
+            if line.startswith(("GEN ", "BGEN ")):
+                say(*reply)
+                threading.Timer(2.5, say, later).start()
+        engine.say, engine._send = say, send
+        return engine
+
+    def outcomes(self, *engines):
+        """One request on each engine, all at the same time.  Returns what each ends with: its tokens, or its error.
+        On threads, so that a request that never ends fails the test instead of holding the test run."""
+        box = [None] * len(engines)
+
+        def run(i, engine):
+            gen = engine.generate([1], 10, {}, threading.Event())
+            try:
+                if engine.leave:
+                    next(gen)
+                    gen.close()
+                box[i] = [t for t in gen if t is not None]
+            except EngineDied as e:
+                box[i] = e
+        threads = [threading.Thread(target=run, args=x, daemon=True) for x in enumerate(engines)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+            self.assertFalse(t.is_alive(), "the request still waits for the frozen engine")
+        return box
+
+    def check_batched_frozen(self, engine):
         from serve import server
-        from serve.server import EngineSilent
-        engine = self.bare(300.0)
-        engine._ctl_mode = "solo"
         engine._activity = lambda: (12.0, 4096)                  # the same reading every time: no work
         with mock.patch.object(server, "ENGINE_STALL_S", 1.0):
-            t0 = time.monotonic()
-            with self.assertRaises(EngineSilent) as cm:
-                list(engine._control(threading.Event(), lambda t: None))
-        self.assertLess(time.monotonic() - t0, 10)
-        self.assertIn("frozen", str(cm.exception))
+            out, = self.outcomes(engine)
         engine.proc.kill.assert_called_once()
-        self.assertFalse(engine.alive())
+        self.assertFalse(engine.alive())                          # the next request restarts it ...
+        self.assertFalse(engine.ctl.locked())                     # ... and does not wait for this one
+        self.assertFalse(engine.slot_busy[0])
+        return out
 
-    def test_batched_control_lets_a_working_engine_be(self):
+    def test_a_frozen_batch_engine_is_ended_on_the_control_lines(self):
+        from serve.server import EngineSilent
+        out = self.check_batched_frozen(self.batched())
+        self.assertIsInstance(out, EngineSilent)
+        self.assertIn("frozen", str(out))
+
+    def test_a_frozen_batch_engine_is_ended_by_a_request_in_a_slot(self):
+        from serve.server import EngineSilent
+        engine = self.batched(*self.IN_SLOT)
+        engine.slot_busy[1] = True                                # another request runs: this one gets a slot
+        out = self.check_batched_frozen(engine)
+        self.assertIsInstance(out, EngineSilent)
+        self.assertIn("frozen", str(out))
+        self.assertNotIn("BSTOP 0", engine.sent)                  # nothing is listening
+
+    def test_a_frozen_batch_engine_is_ended_after_the_client_left(self):
+        # it held the control lines, and with them every later request, for DRAIN_TIMEOUT_S + QUARANTINE_S (15 minutes)
+        self.check_batched_frozen(self.batched("PP 1 2 1 1.0", leave=True))
+
+    def test_a_working_batch_engine_is_not_ended(self):
+        import contextlib
+        import io
         from serve import server
-        engine = self.bare(300.0)
-        engine._ctl_mode = "solo"
         ticks = iter(range(10 ** 6))
-        engine._activity = lambda: (float(next(ticks)), 0)       # CPU time advances: it is working
-        seen = []
-        self.later(engine, 2.5, "T 7", "DONE 1 1 1 1 length")
+        control = self.batched(later=("T 7", "DONE 1 1 1 1 length"))
+        slot = self.batched(*self.IN_SLOT, later=self.SLOT_END)
+        on_gpu = self.batched(*self.IN_SLOT, later=self.SLOT_END)
+        left = self.batched("PP 1 2 1 1.0", later=("DONE 0 1 1 0 cancel",), leave=True)
+        for engine in (control, slot, left):
+            engine._activity = lambda: (float(next(ticks)), 0)    # CPU time advances: it is working
+        on_gpu._activity = lambda: (12.0, 4096)                   # no CPU and no disk ...
+        on_gpu.gpu_busy = lambda: True                            # ... but the GPU is at work
+        slot.slot_busy[1] = on_gpu.slot_busy[1] = True            # another request runs: these get a slot
+        said = io.StringIO()
+        with mock.patch.object(server, "ENGINE_STALL_S", 1.0), contextlib.redirect_stdout(said):
+            self.assertEqual(self.outcomes(control, slot, on_gpu, left), [[7], [5, 6, 7], [5, 6, 7], []])
+        for engine in (control, slot, on_gpu, left):
+            engine.proc.kill.assert_not_called()
+        self.assertIn("still working; it is not ended.", said.getvalue())
+        self.assertNotIn("engine_silence_s", said.getvalue())     # that limit does not apply to these requests
+
+    def test_an_engine_that_prints_for_another_request_is_not_frozen(self):
+        # nothing comes for this request and no reading shows any work, but the engine prints lines for another one
+        from serve import server
+        control = self.batched(later=("T 7", "DONE 1 1 1 1 length"))
+        slot = self.batched(*self.IN_SLOT, later=self.SLOT_END)
+        left = self.batched("PP 1 2 1 1.0", later=("DONE 0 1 1 0 cancel",), leave=True)
+        deepseek = self.batched(later=("T 1 7", "DONE 1 1 1 1 1 length 0 0"), dsv41_multi=2, _dsv41_rids={}, wlock=threading.Lock())
+        for engine, line in ((control, "BT 1 9"), (slot, "BT 1 9"), (left, "BT 1 9"), (deepseek, "T 2 9")):
+            engine._activity = lambda: (12.0, 4096)
+            for i in range(8):
+                threading.Timer(0.3 * i, engine.say, (line,)).start()
+        slot.slot_busy[1] = True
         with mock.patch.object(server, "ENGINE_STALL_S", 1.0):
-            self.assertEqual(list(engine._control(threading.Event(), seen.append)), [False])
-        self.assertEqual(seen, [7])
+            self.assertEqual(self.outcomes(control, slot, left, deepseek), [[7], [5, 6, 7], [], [7]])
+        for engine in (control, slot, left, deepseek):
+            engine.proc.kill.assert_not_called()
+
+    def test_a_request_of_a_replaced_engine_never_ends_the_new_one(self):
+        import queue
+        from serve import server
+        from serve.server import EngineSilent
+        engine = self.batched()
+        engine._activity = lambda: (12.0, 4096)                  # the new engine is idle: nothing to end it for
+        old = queue.Queue()                                       # the lines of the engine before the restart
+        threading.Timer(2.5, old.put, (None,)).start()
+        with mock.patch.object(server, "ENGINE_STALL_S", 1.0), self.assertRaises(EngineDied) as cm:
+            list(engine._control(threading.Event(), lambda t: None, lines_q=old))
+        self.assertNotIsInstance(cm.exception, EngineSilent)
         engine.proc.kill.assert_not_called()
 
-    def test_a_drain_after_a_disconnect_ends_a_frozen_engine(self):
-        # after a disconnect: STOP, then a wait of DRAIN_TIMEOUT_S (300 s) for the DONE and a quarantine of QUARANTINE_S
-        # (600 s) more - 15 minutes holding the card for an engine that will never answer.  Frozen: ended in the window.
-        from serve import server
+    def test_a_late_line_of_a_replaced_engine_says_nothing_about_the_new_one(self):
         engine = self.bare(300.0)
-        engine.gen = 1
-        engine._activity = lambda: (12.0, 4096)
-        with mock.patch.object(server, "ENGINE_STALL_S", 1.0):
-            t0 = time.monotonic()
-            self.assertIsNone(engine._drain_control("DONE", born=1))
-        self.assertLess(time.monotonic() - t0, 10)
-        engine.proc.kill.assert_called_once()
-        self.assertFalse(engine.alive())
+        old, engine.slot_q, engine.slot_busy = engine.proc, [], []
+
+        def printed():
+            yield "PP 1 2 1 1.0"
+            self.assertGreater(engine.line_at, 0.0)               # its own line counts ...
+            engine.proc, engine.line_at = mock.Mock(), 0.0        # (the restart)
+            yield "PP 2 2 1 1.0"
+        old.stdout = printed()
+        engine._pump()
+        self.assertEqual(engine.line_at, 0.0)                     # ... until there is a new engine
+
+    def test_the_one_request_note_still_names_engine_silence_s(self):
+        import contextlib
+        import io
+        engine, said = self.bare(300.0), io.StringIO()
+        engine._activity = lambda: (99.0, 0)
+        with contextlib.redirect_stdout(said):
+            engine._stall_check(time.monotonic() - 2.0, {"base": (1.0, 0)}, 1.0)
+        self.assertEqual(said.getvalue(), "[strata] the engine has said nothing for 2 s but is still working; it is not ended (the "
+                                          "limit is engine_silence_s). If it is stuck, \"engine_silence_s\" can be set lower.\n")
 
     def test_a_drain_waits_for_a_working_engine_and_never_ends_one_it_does_not_know(self):
         from serve import server
