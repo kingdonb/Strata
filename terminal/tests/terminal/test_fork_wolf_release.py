@@ -62,6 +62,9 @@ COPIED = ("terminal/strata.py", "terminal/setup.py", "terminal/tools/strata_mcp.
           "terminal/strata_cli/__init__.py", "terminal/strata_cli/update_cmd.py", CLI,
           "terminal/strata_control/__init__.py", "terminal/strata_control/update_keys.json", "terminal/strata_control/updater.py", "terminal/strata_control/feed_models.py",
           "terminal/strata_control/drafting_fetch.py", "terminal/strata_control/driver_floor.py", "terminal/strata_control/engine_component.py",
+          # the four family modules and Inkling's fit module: the bake's size comparison reads their build tables in a child of its own
+          "terminal/strata_control/inkling_family.py", "terminal/strata_control/inkling_fit.py", "terminal/strata_control/nemochonk_family.py",
+          "terminal/strata_control/glimmer_family.py", "terminal/strata_control/cascade3_family.py",
           "terminal/serve/web/index.html")
 #: what a desktop leaves in a folder: never part of a checkout made for a build
 JUNK = (".DS_Store", "Thumbs.db", "__pycache__")
@@ -566,7 +569,8 @@ class TrainFile(Scratch):
         self.assertIn("Nothing here reads a private key and nothing uploads.", source)
         for word in ("sign_bytes", "_load_key", "urlopen", "requests", "gh release", "WOLF_FEED_KEY"):
             self.assertNotIn(word, source)
-        # what it imports, at any depth: nothing that opens a connection, and no way to start a program but subprocess (git status, below)
+        # what it imports, at any depth: nothing that opens a connection, and no way to start a program but subprocess
+        # (git status, below, and the child that reads the family modules of the tree being baked, _train_sizes)
         imported = set()
         tree = ast.parse(source)
         for node in ast.walk(tree):
@@ -577,10 +581,25 @@ class TrainFile(Scratch):
         self.assertLessEqual(imported, {"__future__", "argparse", "ast", "hashlib", "json", "re", "shutil", "subprocess", "sys", "urllib.parse", "pathlib",
                                         "warnings", "tarfile", "zipfile", "strata_control"})
         started = [node for node in ast.walk(tree) if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "subprocess"]
-        self.assertEqual([node.attr for node in started], ["run"])                   # one program is ever started ...
-        call = next(node for node in ast.walk(tree) if isinstance(node, ast.Call) and node.func is started[0])
-        self.assertEqual([arg.value for arg in call.args[0].elts if isinstance(arg, ast.Constant)],
-                         ["git", "-C", "status", "--porcelain", "--untracked-files=no"])   # ... and it is `git status`
+        self.assertEqual([node.attr for node in started], ["run", "run"])         # two programs are ever started ...
+        calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call) and node.func in started]
+        self.assertEqual(len(calls), 2)
+        for call in calls:
+            self.assertNotIn("shell", [word.arg for word in call.keywords])
+            self.assertNotIn(None, [word.arg for word in call.keywords])            # (no **options that could bring it in)
+        lists = [call.args[0].elts for call in calls]
+        git = [elts for elts in lists if not isinstance(elts[0], ast.Attribute)]
+        read = [elts for elts in lists if isinstance(elts[0], ast.Attribute)]
+        self.assertEqual((len(git), len(read)), (1, 1))
+        self.assertEqual([arg.value for arg in git[0] if isinstance(arg, ast.Constant)],
+                         ["git", "-C", "status", "--porcelain", "--untracked-files=no"])   # ... one is `git status` ...
+        self.assertEqual([ast.unparse(arg) for arg in read[0][:5]],
+                         ["sys.executable", "'-I'", "'-B'", "'-c'", "_BAKE_SIZE_READ"])     # ... and one this Python, with the text that reads the build tables
+        child = ast.parse(fr._BAKE_SIZE_READ)
+        self.assertEqual(sorted(alias.name for node in ast.walk(child) if isinstance(node, ast.Import) for alias in node.names), ["importlib", "json", "sys"])
+        self.assertFalse([node for node in ast.walk(child) if isinstance(node, ast.ImportFrom)])
+        for word in ("open(", "write", "subprocess", "socket"):
+            self.assertNotIn(word, fr._BAKE_SIZE_READ)
         self.assertNotIn('"seed"]', source)                                          # a key's secret half is looked for only to refuse the file
         self.assertEqual(source.count('"seed"'), 1)
 
@@ -1156,6 +1175,77 @@ class BakeStops(Scratch):
                                      (fr._insert_hook(b"x\n", "eof", line, "f.py"), "eof", line)):
             with self.subTest(where=where, line=bad_line[:20]), self.assertRaises(SystemExit):
                 fr._insert_hook(raw, where, bad_line, "f.py")
+
+    # ---- the size ruling (docs/WOLF.md, "After an upstream sync"): a build upstream adds, and one it takes away
+    ACME_ABOUT = "a made-up build from a made-up repository, added the way upstream would under a new constant"
+
+    def edited(self, tree: Path, rel: str, edits) -> None:
+        path = tree / rel
+        text = path.read_text(encoding="utf-8")
+        for old, new in edits:
+            self.assertEqual(text.count(old), 1, old)
+            text = text.replace(old, new)
+        path.write_text(text, encoding="utf-8")
+
+    def test_a_made_up_build_on_a_public_list_stops_the_bake(self):
+        """A made-up build added to NemoChonk's BUILDS only, with no about entry, the way upstream would do it under a new constant: the bake stops and
+        names the build and the family, and writes nothing."""
+        tree = self.tree()
+        self.edited(tree, "terminal/strata_control/nemochonk_family.py",
+                    [('BUILDS = OFFICIAL_BUILDS + CHIPS_BUILDS\n',
+                      'ACME_BUILDS = ("Acme-Ultra",)                     # a made-up build from a made-up repository (acme-co/NemoChonk-ACME), added the way upstream would\n'
+                      'BUILDS = OFFICIAL_BUILDS + CHIPS_BUILDS + ACME_BUILDS\n')])
+        self.stops(tree, "Acme-Ultra", "nemochonk", 'add it to "sizes" or "sizes_left_out"')
+
+    def test_a_made_up_build_of_glimmer_and_of_inkling_stop_the_bake(self):
+        """The same for Muse-Glimmer (a new constant on the public lists, with its about entry) and for Inkling-2-Mini (the fit module's ORDER and the
+        family module's about table): each tree's bake stops and names the build and the family."""
+        tree = self.tree()
+        self.edited(tree, "terminal/strata_control/glimmer_family.py",
+                    [('BUILDS = GSQ_BUILDS + UNSLOTH_PRIMARY_BUILDS + META_BUILDS + KUJIRACHAN_GSQ_BUILDS + KUJIRACHAN_UNSLOTH_PRIMARY_BUILDS\n',
+                      'ACME_BUILDS = ("Acme-Ultra",)                     # a made-up build from a made-up repository (acme-co/Muse-Glimmer-ACME), added the way upstream would\n'
+                      'BUILDS = GSQ_BUILDS + UNSLOTH_PRIMARY_BUILDS + META_BUILDS + KUJIRACHAN_GSQ_BUILDS + KUJIRACHAN_UNSLOTH_PRIMARY_BUILDS + ACME_BUILDS\n'),
+                     ('ALL_BUILDS = GSQ_BUILDS + UNSLOTH_BUILDS + META_BUILDS + KUJIRACHAN_GSQ_BUILDS + KUJIRACHAN_UNSLOTH_BUILDS\n',
+                      'ACME_BUILD_ABOUT = {"Acme-Ultra": "' + self.ACME_ABOUT + '"}\n'
+                      'ALL_BUILDS = GSQ_BUILDS + UNSLOTH_BUILDS + META_BUILDS + KUJIRACHAN_GSQ_BUILDS + KUJIRACHAN_UNSLOTH_BUILDS + ACME_BUILDS\n'),
+                     ('BUILD_CREDIT = {', 'BUILD_ABOUT.update(ACME_BUILD_ABOUT)\nBUILD_CREDIT = {')])
+        self.stops(tree, "Acme-Ultra", "glimmer")
+        tree = self.tree()
+        self.edited(tree, "terminal/strata_control/inkling_fit.py",
+                    [('ORDER = (*STRATA_ORDER, *OFFERED_GGUF_ORDER)                      # what is offered, in display order',
+                      'BUILDS["Acme-Ultra"] = {"file": "Inkling-2-Mini-Acme-Ultra.gguf", "footprint_gb": 21.0, "format": "gguf"}    # a made-up build from a made-up repository (acme-co/Inkling-2-Mini-ACME), added the way upstream would\n'
+                      'ORDER = (*STRATA_ORDER, *OFFERED_GGUF_ORDER, "Acme-Ultra")         # what is offered, in display order')])
+        self.edited(tree, "terminal/strata_control/inkling_family.py",
+                    [('    "UD-Q4_K_XL": "Unsloth Dynamic ~4.5-bit GGUF: high-quality GGUF for 16–24 GiB GPUs or hybrid RAM (basic support); DFlash 2 drafter",\n}',
+                      '    "UD-Q4_K_XL": "Unsloth Dynamic ~4.5-bit GGUF: high-quality GGUF for 16–24 GiB GPUs or hybrid RAM (basic support); DFlash 2 drafter",\n'
+                      '    "Acme-Ultra": "' + self.ACME_ABOUT + '",\n}')])
+        self.stops(tree, "Acme-Ultra", "inkling-2-mini")
+
+    def test_a_size_upstream_no_longer_has_stops_the_bake(self):
+        """A size the policy offers that upstream's module no longer has under that name (NemoChonk's Compact renamed in every table): the bake stops and
+        names the size and the family."""
+        tree = self.tree()
+        self.edited(tree, "terminal/strata_control/nemochonk_family.py",
+                    [('OFFICIAL_BUILDS = ("Ultra", "Compact")', 'OFFICIAL_BUILDS = ("Ultra", "Small")'),
+                     ('    "Compact": "NemoChonk-Nano-95B-A7B-Compact.strata",\n', '    "Small": "NemoChonk-Nano-95B-A7B-Compact.strata",\n'),
+                     ('    "Compact": "the small build', '    "Small": "the small build')])
+        self.stops(tree, "Compact", "nemochonk", 'no longer has', 'take it out of "sizes"')
+
+    def test_the_size_comparison_reads_the_trees_own_modules_with_another_strata_control_imported(self):
+        """The bake reads the family modules in a child process of its own (-I -B): a strata_control already imported in the bake's process -- this
+        checkout's, or one a test imported first -- must not answer for the tree that is baked."""
+        import strata_control.nemochonk_family                                    # the checkout's own module, now in sys.modules
+        self.assertEqual(sys.modules["strata_control.nemochonk_family"].__file__, str(REPO / "terminal" / "strata_control" / "nemochonk_family.py"))
+        tree = self.tree()
+        self.edited(tree, "terminal/strata_control/glimmer_family.py",
+                    [('BUILDS = GSQ_BUILDS + UNSLOTH_PRIMARY_BUILDS + META_BUILDS + KUJIRACHAN_GSQ_BUILDS + KUJIRACHAN_UNSLOTH_PRIMARY_BUILDS\n',
+                      'ACME_BUILDS = ("Acme-Ultra",)                     # a made-up build from a made-up repository (acme-co/Muse-Glimmer-ACME), added the way upstream would\n'
+                      'BUILDS = GSQ_BUILDS + UNSLOTH_PRIMARY_BUILDS + META_BUILDS + KUJIRACHAN_GSQ_BUILDS + KUJIRACHAN_UNSLOTH_PRIMARY_BUILDS + ACME_BUILDS\n'),
+                     ('ALL_BUILDS = GSQ_BUILDS + UNSLOTH_BUILDS + META_BUILDS + KUJIRACHAN_GSQ_BUILDS + KUJIRACHAN_UNSLOTH_BUILDS\n',
+                      'ACME_BUILD_ABOUT = {"Acme-Ultra": "' + self.ACME_ABOUT + '"}\n'
+                      'ALL_BUILDS = GSQ_BUILDS + UNSLOTH_BUILDS + META_BUILDS + KUJIRACHAN_GSQ_BUILDS + KUJIRACHAN_UNSLOTH_BUILDS + ACME_BUILDS\n'),
+                     ('BUILD_CREDIT = {', 'BUILD_ABOUT.update(ACME_BUILD_ABOUT)\nBUILD_CREDIT = {')])
+        self.stops(tree, "Acme-Ultra", "glimmer")
 
 
 # ---------------------------------------------------------------------------------------------- the bake without --train

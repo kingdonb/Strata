@@ -223,9 +223,24 @@ def _check(data: Any) -> dict:
         for key in ("title", "maker", "shape"):
             if item.get(key) is not None and not isinstance(item[key], str):
                 raise PolicyError(f"{fid}: {key} must be text")
+        sizes = _strings(item.get("sizes"), f'{fid}: "sizes"', need=True)
+        seen_sizes: set = set()
+        for s in sizes:
+            if s.lower() in seen_sizes:
+                raise PolicyError(f'{fid}: "sizes" names {s} twice')
+            seen_sizes.add(s.lower())
+        left = item.get("sizes_left_out") or {}
+        if not isinstance(left, dict) or not all(isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip() for k, v in left.items()):
+            raise PolicyError(f'{fid}: "sizes_left_out" must name, for every build it leaves out, a reason in a few words')
+        if len({k.lower() for k in left}) != len(left):
+            raise PolicyError(f'{fid}: "sizes_left_out" names a build twice')
+        clash = next((s for s in sizes if s.lower() in {k.lower() for k in left}), None)
+        if clash is not None:
+            raise PolicyError(f'{fid}: {clash} is in "sizes" and in "sizes_left_out"')
         families[fid] = {"id": fid, "title": (item.get("title") or fid).strip(), "maker": (item.get("maker") or "").strip(), "shape": (item.get("shape") or "").strip(),
                          "arch": arch, "programs": tuple(p.lower() for p in programs), "repos": tuple(r.lower().strip("/") for r in _strings(item.get("repos"), f"{fid}: repos")),
-                         "repos_as_written": _strings(item.get("repos"), f"{fid}: repos")}
+                         "repos_as_written": _strings(item.get("repos"), f"{fid}: repos"),
+                         "sizes": tuple(sizes), "sizes_left_out": {k: v.strip() for k, v in left.items()}}
     order = _strings(data.get("recommend"), '"recommend"') or tuple(families)
     unknown = [f for f in order if f not in families]
     if unknown:
@@ -313,7 +328,8 @@ def families() -> tuple:
 
 
 def family(family_id: Any) -> dict | None:
-    """One allowed family's entry ({"id", "title", "maker", "shape", "arch", "programs", "repos" (lower case), "repos_as_written"}), or None."""
+    """One allowed family's entry ({"id", "title", "maker", "shape", "arch", "programs", "repos" (lower case), "repos_as_written", "sizes" (the builds
+    of the family's own modules it offers, as upstream writes them), "sizes_left_out" ({build: a reason in a few words} of the ones it leaves out)}), or None."""
     policy = load()
     return policy["families"].get(family_id.strip()) if policy and isinstance(family_id, str) else None
 
@@ -350,19 +366,63 @@ def size_repository(family_id: Any, size: Any) -> str | None:
     return None
 
 
+def size_build_known(family_id: Any, size: Any) -> str | None:
+    """The canonical name of this size in the family's own build catalog (the about table upstream keeps its builds in, judged beside the family's public
+    size lists and the keys of its file table by the bake and the self-test), or None when no table of the family holds it: a name nobody knows is the
+    person's own file, and the policy's size list does not judge it.  A spelling of the family's own resolver is resolved first, as size_repository()
+    does.  The about tables are the read that survives a bake: the family hooks filter the public size lists at their import, so a build that stands on a
+    list but not in the about table is judged where it stands, by the list itself (_sizes_offered and _prune_tables).  HookError when upstream renamed
+    what is read."""
+    if not isinstance(family_id, str) or not isinstance(size, str) or not size.strip():
+        return None
+    fid, word = family_id.strip(), size.strip()
+    try:
+        from strata_control import cascade3_family, glimmer_family, inkling_family, nemochonk_family
+    except (ImportError, AttributeError) as e:
+        raise HookError(f"train policy: the build catalog of the size {word!r} of {fid} cannot be read ({e}). A family module of strata_control changed; "
+                        "size_build_known() has to be looked at again before a release of this train.") from e
+    if fid in (nemochonk_family.FAMILY, glimmer_family.FAMILY):
+        resolved = (nemochonk_family if fid == nemochonk_family.FAMILY else glimmer_family).resolve_build(word)
+        if resolved is not None:
+            return resolved
+    module, abouts = {inkling_family.FAMILY: (inkling_family, ("BUILD_ABOUT",)), nemochonk_family.FAMILY: (nemochonk_family, ("ALL_BUILD_ABOUT",)),
+                      cascade3_family.FAMILY: (cascade3_family, ("BUILD_ABOUT",)), glimmer_family.FAMILY: (glimmer_family, ("BUILD_ABOUT",))}.get(fid, (None, ()))
+    for name in abouts:
+        table = getattr(module, name, None)
+        if table is None:
+            raise HookError(f"train policy: the build catalog of the size {word!r} of {fid} cannot be read ({module.__name__}.{name} is gone). The family "
+                            "module changed; size_build_known() has to be looked at again before a release of this train.")
+        for build in table:
+            if str(build).strip().lower() == word.lower():
+                return str(build)
+    return None
+
+
+def _size_judged(entry: dict, size: Any, known: str | None) -> bool:
+    """The policy's two rules on one size of a family entry, with the build `known` (its canonical name, or None for the person's own file): a build the
+    family's own module knows is offered only while the policy's "sizes" names it, and a size whose repository upstream names is offered only while the
+    policy lists that repository.  Both must hold: the list does not open what the repository rule closes, and the repository rule does not open what the
+    list closes."""
+    if known is not None and known not in entry["sizes"]:
+        return False
+    repo = size_repository(entry["id"], size)
+    return repo is None or repo.lower().strip("/") in entry["repos"]
+
+
 def size_allowed(family_id: Any, size: Any) -> bool:
-    """May this Terminal offer and set up this size of this family.  Without a policy: yes.  With one: the family is allowed, and a size that has a
-    repository of its own (size_repository) is offered only while the policy lists that repository under the family's "repos".  It reads the
-    policy's data only: Wolf lists the makers', ISTA-DASLab's and Unsloth's repositories and not a third party's, so those packs are not on
-    its list; a train that lists them offers them, with no change to the code."""
+    """May this Terminal offer and set up this size of this family.  Without a policy: yes.  With one, two rules hold on a size the family's own module
+    knows as one of its builds (size_build_known): the policy's "sizes" names it, and a size whose repository upstream names (size_repository) is offered
+    only while the policy lists that repository under the family's "repos".  Both must hold: the list does not open what the repository rule closes.  A
+    name no table of the family holds is the person's own file, as today: the list does not judge it (file_refused() does its part).  It reads the
+    policy's data only: Wolf lists the makers', ISTA-DASLab's and Unsloth's repositories and the sizes the owner has ruled on, and not a third party's; a
+    train that lists them offers them, with no change to the code."""
     policy = load()
     if policy is None:
         return True
     entry = family(family_id)
     if entry is None:
         return False
-    repo = size_repository(entry["id"], size)
-    return repo is None or repo.lower().strip("/") in entry["repos"]
+    return _size_judged(entry, size, size_build_known(entry["id"], size))
 
 
 def _file_table(family_id: Any) -> tuple | None:
@@ -843,20 +903,43 @@ def _wrap_method(cls: type, method: str, make: Callable) -> None:
     setattr(cls, method, staticmethod(wrapped) if static else wrapped)
 
 
-def _prune_tables(namespace: dict) -> dict:
+def _prune_sizes(fid: str, entry: dict) -> None:
+    """The sizes of one kept family's table entry, in place: "models" holds builds of the family by definition, so a name there stays only while the
+    policy's "sizes" names it (and the repository rule passes) -- whatever upstream puts on a list or in a table's "models" but not in the about table is
+    still judged by the list; "legacy_models" keeps the plain size_allowed() judgment, because a family's kept-working builds are not in the list.  What
+    was taken out is recorded with the family hooks' record.  Without a policy nothing is taken out."""
+    policy_entry = family(fid)
+    if policy_entry is None:
+        return                                             # no policy here: the tables stay as upstream built them
+    for name, judged in (("models", lambda k: _size_judged(policy_entry, k, size_build_known(fid, k) or str(k))),
+                         ("legacy_models", lambda k: size_allowed(fid, k))):
+        sizes = entry.get(name)
+        if not isinstance(sizes, dict):
+            continue
+        keep = {k: v for k, v in sizes.items() if judged(k)}
+        if len(keep) != len(sizes):
+            taken = _left_out_sizes.setdefault(fid, [])
+            taken.extend(str(k) for k in sizes if k not in keep and str(k) not in taken)
+            sizes.clear()
+            sizes.update(keep)
+
+
+def _prune_tables(namespace: dict, families: bool = True) -> dict:
     """Take every family the train does not allow out of the module's family tables (dicts named ...FAMILIES, keyed by family id), in place:
-    other names for the same dict (PREVIEW_FAMILIES) and readers that hold it see the change.  Returns {table: [ids taken out]}.  A size of a family
-    that stays is never pruned here: the family modules' public size lists are filtered at their import (the glimmer_family and nemochonk_family
-    hooks), so the tables are built from the offered sizes in the first place."""
+    other names for the same dict (PREVIEW_FAMILIES) and readers that hold it see the change.  Returns {table: [ids taken out]}.  The sizes of a family
+    that stays are taken out here too, in place (_prune_sizes): in module mode as here, and with families=False also where setup.py runs as a program --
+    there the family ids stay whole, because main()'s own first lines index them by name, and its wrapped functions refuse a named one instead."""
     out: dict = {}
     seen: set = set()
     for key, table in list(namespace.items()):
         if not _FAMILY_TABLE.fullmatch(str(key)) or not isinstance(table, dict) or id(table) in seen:
             continue
         seen.add(id(table))
-        gone = [fid for fid in list(table) if not allowed_family(fid)]
+        gone = [fid for fid in list(table) if families and not allowed_family(fid)]
         for fid in gone:
             del table[fid]
+        for fid in list(table):
+            _prune_sizes(fid, table[fid])
         if gone:
             out[key] = gone
     if out:
@@ -1197,12 +1280,17 @@ def _reword_text(where: str, text: str) -> str:
 
 
 def _sizes_offered(family_id: str, names: tuple) -> tuple:
-    """The names of a family module's public size list that the train offers (size_allowed).  The list keeps its order, and the name of nothing it
-    held before comes back another way: every reader of the list - setup's size menu and "choose:" hints, setup's argparse choices and --help (the
-    family tables are built from these lists after the import), Catalog.resolve, the scan's sets, the launcher - sees the train's sizes, in module
-    mode and in program mode.  What was taken out is recorded for `strata` train-policy --show and the self-test.  resolve_build, is_chips_build and
-    build_repo stay upstream's: size_repository() judges a named third-party size with them."""
-    kept = tuple(b for b in names if size_allowed(family_id, b))
+    """The names of a family module's public size list that the train offers.  A name that stands in such a list is a build of the module by definition, so
+    the list decides it: it is kept only while the policy's "sizes" names it and the repository rule passes (_size_judged, with the name itself as the
+    build when no table of the family knows it) -- whatever upstream puts on a list but not in the about table is still judged by the list.  The list
+    keeps its order, and the name of nothing it held before comes back another way: every reader of the list - setup's size menu and "choose:" hints,
+    setup's argparse choices and --help (the family tables are built from these lists after the import), Catalog.resolve, the scan's sets, the launcher -
+    sees the train's sizes, in module mode and in program mode.  What was taken out is recorded for `strata` train-policy --show and the self-test.
+    resolve_build, is_chips_build and build_repo stay upstream's: size_repository() judges a named third-party size with them."""
+    entry = family(family_id)
+    if entry is None:
+        return tuple(names) if load() is None else ()
+    kept = tuple(b for b in names if _size_judged(entry, b, size_build_known(entry["id"], b) or str(b)))
     gone = [str(b) for b in names if b not in kept]
     if gone:
         taken = _left_out_sizes.setdefault(family_id, [])
@@ -1749,9 +1837,11 @@ def _hook_setup(ns: dict) -> None:
     if unguarded:
         raise HookError(f"train policy hook 'setup': setup.py's {', '.join(unguarded)} no longer takes (a, family, ...), so the hook cannot refuse a family there")
     if not as_program:
-        # a copy loaded for its tables (the catalog, the scan, the updater): the tables hold only the train's families.  Run as a program the tables stay whole,
-        # because main()'s own first lines index them by name (HY4_FAMILIES["hy4-flash"]); there the wrapped functions above refuse instead.
+        # a copy loaded for its tables (the catalog, the scan, the updater): the tables hold only the train's families.  Run as a program the family ids
+        # stay whole, because main()'s own first lines index them by name (HY4_FAMILIES["hy4-flash"]); there the wrapped functions above refuse instead.
         _prune_tables(ns)
+    else:
+        _prune_tables(ns, families=False)                     # the sizes of the families that stay are the policy's to judge in both modes
     # the words of a family that stays, in both modes (setup prints them on every install of the family, and the catalog gives them to an assistant):
     # the exact text of upstream's wording, replaced once, and a text that still names a third party stops the module
     glimmer = ns.get("glimmer_family")
@@ -2970,6 +3060,42 @@ def _selftest_checks(allow_log: bool) -> list:
         about = entry.get("about") if isinstance(entry, dict) else None
         if not isinstance(about, str) or names_left_out(about):
             return "the Muse-Glimmer family's about is not the train's words"
+        return None
+
+    @check("the policy's size lists name exactly what the family modules' own build tables hold")
+    def _sizes_ruled():
+        """The two sides of the size ruling (docs/WOLF.md, "After an upstream sync"), the self-test's copy of the bake's comparison: the about table,
+        the public size lists and the file table of each family module against "sizes" and "sizes_left_out".  In a baked tree the public lists are
+        filtered, so the names the hooks took off them are added back from their record.  The reads are the bake's (fork_release.FAMILY_TABLES)."""
+        try:
+            from strata_control import cascade3_family, glimmer_family, inkling_family, nemochonk_family
+        except ImportError as exc:
+            return f"the family modules cannot be read ({exc})"
+        reads = {inkling_family.FAMILY: (inkling_family, ("BUILD_ABOUT",), ()),
+                 nemochonk_family.FAMILY: (nemochonk_family, ("ALL_BUILD_ABOUT", "BUILDS", "ALL_BUILDS"), ("ALL_MODEL_FILES",)),
+                 cascade3_family.FAMILY: (cascade3_family, ("BUILD_ABOUT", "BUILDS"), ("MODEL_FILES",)),
+                 glimmer_family.FAMILY: (glimmer_family, ("BUILD_ABOUT", "BUILDS", "ALL_BUILDS", "EXTENDED_BUILDS"), ("MODEL_FILES",))}
+        for fid, (mod, abouts, files) in reads.items():
+            entry = policy["families"].get(fid)
+            if entry is None:
+                return f"the family module {mod.__name__} is not one of the policy's families"
+            catalog: set = set()
+            for name in abouts + files:
+                table = getattr(mod, name, None)
+                if table is None:
+                    return f"{mod.__name__}.{name} is gone; the size ruling has to be looked at again"
+                catalog.update(str(k) for k in table)
+            catalog.update(left_out_sizes().get(fid, ()))        # (what the family hooks took off the public lists at their import)
+            offered, left = set(entry["sizes"]), set(entry["sizes_left_out"])
+            gone = sorted(offered - catalog)
+            if gone:
+                return f'the policy offers {gone[0]} of {fid}, which upstream\'s module no longer has'
+            unruled = sorted(catalog - offered - left)
+            if unruled:
+                return f"the policy neither offers nor leaves out {unruled[0]} of {fid}"
+            both = sorted(offered & left)
+            if both:
+                return f'{both[0]} of {fid} is in "sizes" and in "sizes_left_out"'
         return None
 
     @check("what an assistant is told (the MCP server's instructions and tools): the train's models, and no other by name")
