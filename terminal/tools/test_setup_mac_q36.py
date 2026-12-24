@@ -179,6 +179,18 @@ class SetupAgain(unittest.TestCase):
                 self.assertEqual((new["port"], new["mcp_servers"]), (8081, self.ADDED["mcp_servers"]))
                 self.assertEqual(json.loads((self.root / "engine" / (self.NAME + ".bak")).read_text(encoding="utf-8")), edited)
 
+    def test_the_model_file_is_the_one_this_run_found(self):
+        """With another --native in the file the start stops at a missing file and says to run setup again: that has to repair it."""
+        cfg, _ = self.save(32768)
+        edited = [*cfg["args"]]
+        edited[edited.index("--native") + 1] = "/gone/q.gguf"
+        for changes in ({"args": edited}, {"user_args": ["--native", "/gone/q.gguf"]}):
+            with self.subTest(changes=changes):
+                (self.root / "engine" / self.NAME).write_text(json.dumps({**cfg, **changes}), encoding="utf-8")
+                new, _ = self.save(32768)
+                self.assertEqual((new["args"][new["args"].index("--native") + 1], new["args"].count("--native")), (str(Path("/m/q.gguf")), 1))
+                self.assertNotIn("--native", new.get("user_args", []))
+
 
 def syntax_tree(path):
     return ast.parse(path.read_text(encoding="utf-8"), str(path))

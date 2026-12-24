@@ -369,6 +369,18 @@ class TestCascade3SetupAgain(unittest.TestCase):
                 self.assertNotIn("--vram-reserve-mib", new["args"])             # the engine stops at an option it does not know
                 self.assertEqual(new.get("user_args"), ["--cpu-fallback"] if extra else None)
 
+    def test_the_model_file_is_the_one_this_run_found(self):
+        """Another --pack in the file would win on every later run, and setup could not repair a config whose model file is gone."""
+        cfg, _ = self.run_setup(131072)
+        edited = [*cfg["args"]]
+        edited[edited.index("--pack") + 1] = "/gone/other.c3q"
+        for changes in ({"args": edited}, {"user_args": ["--pack", "/gone/other.c3q"]}, {"args": edited, "user_args": ["--pack", "/gone/other.c3q", "--cpu-fallback"]}):
+            with self.subTest(changes=changes):
+                self.edit(cfg, **changes)
+                new, _ = self.run_setup(131072)
+                self.assertEqual((self.value(new, "--pack"), new["args"].count("--pack")), (str(self.data / "models" / "cascade-3" / F.PACK_FILE), 1))
+                self.assertNotIn("--pack", new.get("user_args", []))
+
     def test_the_snapshot_budget_is_setups_until_the_person_changes_it(self):
         name = "STRATA_C3_HOST_SNAP_MB"
         cfg, _ = self.run_setup(131072)

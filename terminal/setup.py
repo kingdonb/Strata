@@ -8359,11 +8359,11 @@ SETUP_CHOICE_FLAGS = frozenset({"--max-context", "--kv", "--vision", "--mtp", "-
 
 def fork_choice_flags(cfg: dict) -> frozenset:
     """kingdonb fork: the options this run decides in the two run configs the fork's own setup writes (write_fork_config), also over a "user_args" typed by hand; none for any
-    other config.  Not in SETUP_CHOICE_FLAGS: Ling-3.2-Air, NemoChonk and Muse-Glimmer write --ctx too, and theirs is upstream's rule."""
+    other config.  --pack and --native are the model file this run found or downloaded.  Not in SETUP_CHOICE_FLAGS: Ling-3.2-Air, NemoChonk and Muse-Glimmer write --ctx too, and theirs is upstream's rule."""
     if cfg.get("arch") == cascade3_family.ARCH:        # --vram-reserve-mib: the web page's Settings can write it, and this engine stops at an option it does not know
-        return frozenset({"--ctx", "--kv-dtype", "--elastic-kv", "--vram-reserve-mib"})
+        return frozenset({"--pack", "--ctx", "--kv-dtype", "--elastic-kv", "--vram-reserve-mib"})
     if cfg.get("arch") == "qwen35moe" and cfg.get("backend") == "metal":
-        return frozenset({"--max-context", "--ctx"})   # --ctx: the Metal engine's other name for it, in configs written before 2026-11-14
+        return frozenset({"--native", "--max-context", "--ctx"})   # --ctx: the Metal engine's other name for it, in configs written before 2026-11-14
     return frozenset()
 
 
