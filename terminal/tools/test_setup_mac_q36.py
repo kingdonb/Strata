@@ -80,6 +80,26 @@ class Chosen(unittest.TestCase):
         mac = Q.MAC_SIZES["UD-Q2_K_XL"]
         self.assertEqual(round(mac["size"] / 1e9, 1), mac["download_gb"])
 
+    def route(self, *argv, platform="darwin", control=False):
+        """Where setup.py's main() sends this command line: its lines up to the hand-over to the Mac setup, and nothing after them."""
+        main = next(n for n in syntax_tree(ROOT / "setup.py").body if isinstance(n, ast.FunctionDef) and n.name == "main")
+        last = max(i for i, n in enumerate(main.body) if isinstance(n, ast.If) and "mac_setup(" in ast.unparse(n))
+        main.body = [n for n in main.body[:last + 1] if not isinstance(n, ast.Try)] + ast.parse("return 'goes on in setup.py'").body      # (the try blocks set up the process)
+        names = {**vars(S), "sys": types.SimpleNamespace(platform=platform, argv=["setup.py", *argv]), "CONTROL": control, "mac_setup": lambda given: ("Mac setup", given)}
+        exec(compile(ast.Module([ast.fix_missing_locations(main)], []), "setup.py", "exec"), names)
+        return names["main"]()
+
+    def test_setup_py_sends_every_qwen36_run_on_a_mac_to_the_mac_setup(self):
+        """UD-Q2_K_XL and UD-Q4_K_XL are Inkling-2-Mini sizes too: with --model the run went on into the CUDA / HIP setup."""
+        for argv in (["--setup", "--family", "qwen36"], *(["--setup", "--family", "qwen36", "--model", m] for m in Q.sizes()), ["--family=qwen36", "--model=UD-Q2_K_XL"]):
+            with self.subTest(argv=argv):
+                self.assertEqual(self.route(*argv), ("Mac setup", argv))
+                self.assertEqual(self.route(*argv, control=True), "goes on in setup.py")
+                self.assertEqual(self.route(*argv, platform="linux"), "goes on in setup.py")
+        for argv in (["--family", "inkling-2-mini", "--model", "UD-Q4_K_XL"], ["--family", "hy4-flash"], ["--family", "nemochonk"]):
+            self.assertEqual(self.route(*argv), "goes on in setup.py", argv)
+        self.assertEqual(self.route("--model", "Q2_0"), ("Mac setup", ["--model", "Q2_0"]))
+
 
 class Files(unittest.TestCase):
     def test_the_model_file_is_found_where_earlier_setups_put_it(self):
