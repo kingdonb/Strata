@@ -843,7 +843,12 @@ strata serve --profile strata-<model>.json --engine remote --engine-url http://c
   `/props`, `/slots`, the token counts and the health answer are proxied from the resident server.
 - **What is refused:** the engine knobs (`--gpu`, `--parallel`, `--replicas`, `--script`, `--tokenizer`, ...) stop
   the start — they belong to the engine host. The engine-control routes (`/load`, `/unload`, `/v1/vram`, slot save
-  and restore, `/v1/images/generations`) and `logprobs` answer **503** with the reason.
+  and restore, `/v1/images/generations`) answer **503** with the reason.
+- **What is not delegated:** raw text completions (`POST /v1/completions`) and `logprobs` answer **400** with the
+  reason; send those requests to the engine host itself. `GET /v1/status` lists the three delegated routes only.
+  The OpenCC output filter is the engine host's too, because delegated text never passes through the front-end's
+  filter: `--opencc` stops the start, and an `"opencc"` config key, `STRATA_OPENCC` or `opencc.txt` only prints
+  that the filter is not applied here.
 
 Nothing pretends. When the resident server is down, the front-end says so; it never answers from a mock.
 
@@ -851,6 +856,7 @@ Nothing pretends. When the resident server is down, the front-end says so; it ne
 | --- | --- | --- |
 | `GET /health` | `200` `"ok"` with an `engine` block | `200` `"degraded"`, the failure in the `engine` block |
 | the three generation routes | the upstream's answer, its status and error body on its errors | **503** |
+| `POST /v1/completions` | **400**, not delegated | **400**, not delegated |
 | `/v1/models`, `/props`, `/slots`, token counts | the upstream's lists | **503** |
 | `/metrics` | ... `strata:engine_up 1` | still answered, `strata:engine_up 0` |
 
@@ -1207,10 +1213,16 @@ after a change.
   "how do I point another app at it?" need no configuration. Its tools are offered only to requests that opt in with
   `"strata_mcp": true`, like every other server's; a request without the opt-in sees exactly the API it always saw.
   Your own `"strata"` entry (even a `"disabled": true`) or `"mcp": {"builtin_strata": false}` turns the default off.
-  The tools behave like any connected server's tools: in the chat page the model can be asked to stop the very
-  engine the chat runs on - the request then ends with an error and you start the model again in the app - and a
-  confirmed install runs setup while the engine works, which can end the engine when its files are replaced. The
-  desktop app's direct chat asks before every connected-tool call; Bypass runs them without asking.
+  The tools behave like any connected server's tools: the chat page runs a call without asking you. A confirmed
+  install runs setup while the engine works, which can end the engine when its files are replaced. Three things the
+  built-in tools do not do in a chat: they do not stop the server the chat runs on, they do not delete a model, and
+  they do not reset a model's settings. For a delete or a reset the model can only show the plan (what would go and
+  how big it is); you do it yourself in a terminal, with `strata launch` ("Set up from the beginning", the model's
+  row, the `d` key) or `strata models reset ID --yes`. To allow both in the chat, write your own `"strata"` entry: the
+  same `tools/strata_mcp.py`, with `--root` the folder of your run configs and `--src` the folder that holds `setup.py`.
+  A confirmed delete then runs without a question; only a model that the tools see running is refused.
+  The desktop app's direct chat asks before every connected-tool call; Bypass runs them without asking. A delete or
+  a reset is refused there too, also after a yes: use the app's Models page.
 - Servers start with Strata. The server window says what each offers or why it did not start. The Monitor tab lists them, and
   Chat settings has **Use tools from MCP servers** (on by default). A server that stops later is started again at its next call.
 - In the chat each call shows as a small block. The model reads the result and goes on, up to `max_rounds` rounds of calls (one round can hold several calls). At the limit

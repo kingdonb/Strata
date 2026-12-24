@@ -3,12 +3,14 @@
 // The mode compares, per prompt position, the logits row the decode path produced
 // (decode_step, the per-token GEMV) against the row the chunked prefill path produced (the
 // batched-GEMM trunk plus the same decode-shaped lm_head tail). This header holds the pure
-// row math both sides of that comparison need - the top-2 read and the per-file report
-// accumulator - so a CPU test can pin it without a GPU. The mode itself lives in
-// c3_main.cpp (run_path_parity_gpu); the rows come from the engine's prefill_chunk_rows.
+// row math both sides of that comparison need - the top-2 read, the per-file report
+// accumulator and the dump mode's routing-id copy-out - so a CPU test can pin it without a
+// GPU. The mode itself lives in c3_main.cpp (run_path_parity_gpu); the rows come from the
+// engine's prefill_chunk_rows.
 #ifndef STRATA_CASCADE3_C3_PATH_PARITY_HPP
 #define STRATA_CASCADE3_C3_PATH_PARITY_HPP
 
+#include <algorithm>
 #include <cstddef>
 #include <vector>
 
@@ -16,7 +18,7 @@ namespace strata::cascade3 {
 
 // One row's top-2 read: the argmax id and the gap between the top two logits. Ties go to the
 // lower id - the engine's own greedy tie-break, the same rule tools/cascade3_pack_compare.py
-// applies to its top-1 agreement column. gap is 0 on an exact tie.
+// applies to its top-1 agreement column. gap is 0 on an exact tie and for a one-element row.
 struct C3PathTop2 {
     int top1 = 0;
     float gap = 0.0f;
@@ -25,7 +27,9 @@ struct C3PathTop2 {
 inline C3PathTop2 c3_path_top2(const float* row, size_t n) {
     C3PathTop2 t;
     if (n == 0) return t;
-    float best = row[0], second = row[0];
+    // The runner-up starts at element 1, not at element 0: when id 0 is the winner, no later
+    // element displaces it, and a runner-up equal to the winner would read as a tie.
+    float best = row[0], second = n > 1 ? row[1] : row[0];
     size_t best_i = 0;
     for (size_t i = 1; i < n; ++i) {
         const float v = row[i];
@@ -99,6 +103,17 @@ struct C3PathReport {
         return n > 0 ? sum_abs / n : 0.0;
     }
 };
+
+// The dump mode's routing ids, one prefill chunk at a time. The engine writes a chunk's ids at
+// that chunk's own stride, [n_moe][take][k_topk] (C3BlockCapture::route_ids), from the start of
+// the buffer it was given; the dump file is [n_moe][n][k_topk] over the whole prompt. This
+// copies the chunk that starts at prompt position pos into its place in the file's layout.
+inline void c3_path_put_chunk_routes(int* prompt_ids, const int* chunk_ids, size_t n_moe, size_t n,
+                                     size_t pos, size_t take, size_t k_topk) {
+    for (size_t b = 0; b < n_moe; ++b)
+        std::copy_n(chunk_ids + b * take * k_topk, take * k_topk,
+                    prompt_ids + (b * n + pos) * k_topk);
+}
 
 }  // namespace strata::cascade3
 

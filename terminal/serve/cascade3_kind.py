@@ -26,9 +26,17 @@ MODEL_IDS = (
 FAMILY = "cascade-3"   # /health's family string (strata_control/cascade3_family.py's FAMILY)
 
 ENABLE_THINKING_DEFAULT = True
-TRUNCATE_HISTORY_THINKING_DEFAULT = True
+TRUNCATE_HISTORY_THINKING_DEFAULT = False      # the template's own default: earlier thinking is kept
 HAS_VISION = False
 HAS_DRAFTER = False
+
+REFUSED = {
+    "logprobs": "logprobs: not supported by the Nemotron-Labs-Cascade-3 engine",
+    "min_p": "min_p: not supported by the Nemotron-Labs-Cascade-3 engine (it samples with temperature, top_p, top_k and seed)",
+    "repetition_penalty": "repetition_penalty: not supported by the Nemotron-Labs-Cascade-3 engine",
+    "frequency_penalty": "frequency_penalty: not supported by the Nemotron-Labs-Cascade-3 engine",
+    "presence_penalty": "presence_penalty: not supported by the Nemotron-Labs-Cascade-3 engine",
+}
 
 
 def _base(exe) -> str:
@@ -73,9 +81,49 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
     ``--serve`` is put first by the caller (server.py's StrataEngine spawn), so it is stripped
     here the way nemochonk_kind does - a config that stores it (setup writes --serve via
     cascade3_fit.engine_args) must not spawn a doubled flag.
+
+    ``--prompt-cache-spread`` is dropped too, as every other shape-engine kind drops it (upstream
+    a7e938150): ``strata-cascade3`` stops on an option it does not know, and server.py's engine_args
+    returns this list before its own check of that flag.  The launcher never writes it for Cascade-3;
+    a config edited by hand, a saved tuning or the app could.
     """
     del exe, announce
-    return [str(a) for a in cfg.get("args") or [] if str(a) != "--serve"]
+    args = [str(a) for a in cfg.get("args") or [] if str(a) != "--serve"]
+    # #11095 / #11110: shape engines do not accept --prompt-cache-spread.
+    return [a for a in args if a != "--prompt-cache-spread"]
+
+
+def refuse(engine, req: dict) -> None:
+    """A request for something this engine cannot do is a 400 with the reason, never a silent difference in the answer.
+
+    strata-cascade3 ignores a GEN key it does not know, so nothing after this would say a word.  A value that changes
+    nothing passes, because many chat apps send one with every request: logprobs false, min_p 0, a penalty of 0,
+    repetition_penalty 1.  logit_bias is not here: logit_bias.validate_request refuses it for every engine whose INFO
+    line has no logit_bias=1, and this engine prints none.
+    """
+    if getattr(engine, "cascade3_engine", False) is not True:
+        return
+    from serve.server_parts.core import top_logprobs
+    if top_logprobs(req) is not None:
+        raise ValueError(REFUSED["logprobs"])
+
+    def number(key):
+        # the chat route asks here before check_request_sampling has read a number sent as text; a value that is no
+        # number is None, and that check's own 400
+        v = req.get(key)
+        try:
+            return None if v is None or isinstance(v, bool) else float(v)
+        except (TypeError, ValueError, OverflowError):
+            return None
+    if (number("min_p") or 0.0) > 0.0:
+        raise ValueError(REFUSED["min_p"])
+    # llama.cpp's repeat_penalty counts when repetition_penalty is not sent, as in check_request_sampling
+    repeat = "repetition_penalty" if req.get("repetition_penalty") is not None else "repeat_penalty"
+    if number(repeat) not in (None, 1.0):
+        raise ValueError(REFUSED["repetition_penalty"])
+    for key in ("frequency_penalty", "presence_penalty"):
+        if number(key) not in (None, 0.0):
+            raise ValueError(REFUSED[key])
 
 
 def sampling_keys(sampling: dict | None = None) -> str:

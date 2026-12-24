@@ -10,14 +10,17 @@ A fork release differs in two places only, and both are made here, at build time
   carry         Take the engine, drafter and shape-engine entries of upstream's signed feed into entry files for build-feed, with
                 their addresses made absolute. The fork's feed then names upstream's packages where they are, with
                 upstream's sizes and SHA-256; nothing of upstream's is built or uploaded again. Upstream's feed is
-                checked against upstream's key first.
+                checked against upstream's key first. The tag must be this tree's version, the feed must be that release's, and
+                the folder must hold no entries yet.
+  audit RELEASE Before an mbp.rtx release is published: the signed feed names upstream's packages of this tree's version and the
+                fork's own files, those files are in the folder, and nothing of an older release is left there. It only reads.
   sequence      Print the feed sequence of a fork release: upstream's sequence * 1000 + N, so it is higher than the
                 one a PC accepted from upstream and stays below the fork's sequence on the next upstream release.
 
 A release train is a second kind of fork release with rules of its own. Its data is tools/fork/trains/<name>.json (how
 the release is built and what its feed may name) and <name>.policy.json (what its Terminal may offer and fetch). The
 tree still holds nothing of it: `--train NAME` on the commands above writes it into the build's checkout or filters by
-it, and without `--train` every command does exactly what it did before. The Wolf train is the first one
+it. Without `--train` a command is the mbp.rtx train's. The Wolf train is the first one
 (.github/workflows/fork-wolf-release.yml runs these commands on a tag v<upstream version>-wolf.<N>):
 
   bake TREE --train NAME      The train's release address (a rolling release at a fixed tag, never releases/latest) and
@@ -62,14 +65,15 @@ FORK = "kingdonb/Strata"
 FORK_KEY = ROOT / "tools" / "packaging" / "fork" / "feed-key.pub.json"
 #: what a Control package and the one-line installers are made from (tools/packaging/package_terminal.py PAYLOAD)
 BAKE_DIRS = ("terminal/strata_cli", "terminal/strata_control", "terminal/serve")
-BAKE_FILES = ("terminal/strata.py", "tools/packaging/install.sh", "tools/packaging/install.ps1")
+#: and the page in that package that tells the reader which installer to run
+BAKE_FILES = ("terminal/strata.py", "tools/packaging/install.sh", "tools/packaging/install.ps1", "docs/TERMINAL_LAUNCH.md")
 BAKE_SUFFIXES = {".py", ".html", ".js", ".mjs", ".sh", ".ps1", ".md", ".txt"}
 
 #: the release trains: one <name>.json each (and <name>.policy.json beside it, which load_train does not take for a train)
 TRAINS = ROOT / "tools" / "fork" / "trains"
-#: three more files of a Control package that name upstream's release address (package_terminal.py INSTALLER_FILES, INSTALLER_TOOLS and PAYLOAD).
+#: two more files of a Control package that name upstream's release address (package_terminal.py INSTALLER_FILES and INSTALLER_TOOLS).
 #: The mbp.rtx bake leaves them as they are, so its packages stay what they were; a train bakes them too.
-TRAIN_BAKE_FILES = ("terminal/setup.py", "terminal/tools/strata_mcp.py", "docs/TERMINAL_LAUNCH.md")
+TRAIN_BAKE_FILES = ("terminal/setup.py", "terminal/tools/strata_mcp.py")
 #: where a Terminal names the feed channel it follows: (file, the exact text, how many times). Nothing sets the channel at run time, so a train's
 #: channel is written here. A count that is off means upstream changed the place: the bake stops and this table is brought up to date by hand.
 CHANNEL_SITES = (
@@ -114,6 +118,11 @@ _REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*
 _SHAPE = re.compile(r"[a-z][a-z0-9_]*")
 #: no leading zeros anywhere: v00.2.35-wolf.1 would name an upstream tag that does not exist
 _TAG = re.compile(r"v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))?)-([a-z][a-z0-9]*)\.(0|[1-9]\d{0,3})")
+#: the folders of an mbp.rtx RELEASE that `carry` fills, by the feed member build-feed makes from each
+RELEASE_FOLDERS = {"engine": "engine", "drafters": "drafters", "shape_engines": "shapes"}
+#: where the fork's own engine names its version
+CASCADE3_MAIN = "engine/src/cascade3/c3_main.cpp"
+_CASCADE3_VERSION = re.compile(r'^constexpr char kC3EngineVersion\[\] = "([^"\n]+)"', re.M)
 _PRODUCT_VERSION = re.compile(r'^PRODUCT_VERSION = "([^"\n]+)"', re.M)
 
 
@@ -704,6 +713,23 @@ def data_ruling(train: dict, rel: str) -> str | None:
 
 # ---------------------------------------------------------------------------------------------- upstream's feed, carried
 
+def _refuse_used(folder: Path) -> None:
+    if any(folder.glob("*.entry.json")):
+        raise SystemExit(f"{folder} already holds entry files: carry into an empty folder, or an entry of an earlier run ends up in the feed")
+
+
+def check_upstream_release(doc: dict, tag: str, tree: Path) -> None:
+    """Stop unless `tag` names the upstream release this tree is at and `doc` is that release's feed (its app member says which one). The carry
+    writes the tag into every relative address, so a wrong one signs addresses that hold no file."""
+    have, fed = product_version(tree), (doc.get("app") or {}).get("version")
+    if tag != f"v{have}":
+        raise SystemExit(f"the upstream tag {tag} is not this tree's: the tree is Strata {have} (terminal/strata_cli/__init__.py), "
+                         f"so its engines are in upstream's release v{have}")
+    if fed != have:
+        raise SystemExit(f"upstream's feed is the one of Strata {fed} and this tree is Strata {have}: "
+                         f"download strata-feed.json and strata-feed.json.sig from upstream's release v{have}")
+
+
 def carry(feed_path: Path, sig_path: Path, tag: str, out: Path, *, skip_platforms: tuple | None = None, train: dict | None = None,
           trusted: dict | None = None) -> dict:
     """`trusted` ({key_id: public key bytes}) stands in for upstream's key in a test; nothing on the command line sets it."""
@@ -719,9 +745,11 @@ def carry(feed_path: Path, sig_path: Path, tag: str, out: Path, *, skip_platform
         return _carry_train(doc, base, out, train, skip_platforms)
     if skip_platforms is None:
         skip_platforms = ("macos-arm64",)
+    for where in RELEASE_FOLDERS.values():
+        _refuse_used(out / where)
     done = {"engine": [], "drafters": [], "shapes": [], "skipped": []}
     # shape_engines (0.2.18): the engine programs of models with a shape of their own (Hy4-Flash); build-feed takes them with --shapes
-    for member, where in (("engine", "engine"), ("drafters", "drafters"), ("shape_engines", "shapes")):
+    for member, where in RELEASE_FOLDERS.items():
         folder = out / where
         folder.mkdir(parents=True, exist_ok=True)
         for e in (doc.get(member) or {}).get("packages", []):
@@ -752,8 +780,7 @@ def _carry_train(doc: dict, base: str, out: Path, train: dict, skip_platforms: t
         skip_platforms = () if train["feed"]["mac_engines"] else ("macos-arm64",)
     folder = out / "shapes"
     folder.mkdir(parents=True, exist_ok=True)
-    if any(folder.glob("*.entry.json")):
-        raise SystemExit(f"{folder} already holds entry files: carry into an empty folder, or an entry of an earlier run ends up in the feed")
+    _refuse_used(folder)
     done = {"engine": [], "drafters": [], "shapes": [], "skipped": [], "train": train["train"]}
     carried: dict[str, int] = {s: 0 for s in shapes}
     other: dict[str, int] = {}
@@ -1208,6 +1235,59 @@ def audit(release: Path, train: dict, pub: Path, upstream_feed: Path, *, n: int 
     return problems
 
 
+def audit_mbp(release: Path, upstream_feed: Path, pub: Path = FORK_KEY, *, n: int | None = None, tree: Path = ROOT) -> list[str]:
+    """Every reason `release` (the folder the steps of docs/FORK.md fill) must not be published as an mbp.rtx release of `tree`; an empty list when
+    there is none. An address in the feed is upstream's own of this tree's version, or a plain file name: the fork's own file, in the folder."""
+    from strata_control import feed as feedmod, signing
+    release, version = Path(release), product_version(tree)
+    upstream = json.loads(Path(upstream_feed).read_text(encoding="utf-8"))
+    check_upstream_release(upstream, f"v{version}", tree)
+    key_id, public = signing.parse_public(read_public_key(pub))
+    try:
+        payload = (release / FEED_NAME).read_bytes()
+        feedmod.verify_and_parse(payload, (release / SIG_NAME).read_bytes(), source=str(release / FEED_NAME), trusted={key_id: public})
+    except (OSError, feedmod.FeedError) as exc:
+        return [f"{release / FEED_NAME} is not a feed signed with the fork's key {key_id}: {exc}"]
+    doc, problems = json.loads(payload), []
+    say = problems.append
+    base, sequence = upstream["sequence"] * 1000, doc["sequence"]
+    if not (base < sequence < base + 1000 if n is None else sequence == base + n):
+        say(f"the feed's sequence is {sequence}: an mbp.rtx release on upstream's sequence {upstream['sequence']} has {base} + N{'' if n is None else f', here {base + n}'}")
+    published = f"https://github.com/{UPSTREAM}/releases/download/v{version}/"
+    theirs = {(member, u["url"] if "://" in u["url"] else published + u["url"]): {**u, "url": ""} for member in RELEASE_FOLDERS for u in _packages(upstream, member)}
+    control, wanted = (one.get("control") or {} for one in (doc, upstream))
+    if not control.get("packages") or control.get("version") != wanted.get("version"):
+        say(f"the feed's Control is {control.get('version')}, and Strata {version} has Control {wanted.get('version')}: build the two packages from this tree")
+    for platform in sorted({"linux-x86_64", "macos-arm64"} - {c.get("platform") for c in _packages(doc, "control")}):
+        say(f"the feed has no Control for {platform}: the installer stops on that system, and `strata update` keeps the old Terminal there")
+    found = _CASCADE3_VERSION.search((Path(tree) / CASCADE3_MAIN).read_text(encoding="utf-8"))
+    folders, named = {**RELEASE_FOLDERS, "control": "control"}, set()
+    for member, where in folders.items():
+        for e in _packages(doc, member):
+            url = e["url"]
+            name = url.rsplit("/", 1)[-1]
+            named.add(name)
+            if "://" in url:
+                if theirs.get((member, url)) != {**e, "url": ""}:
+                    say(f"{name} is not an entry of upstream's feed of v{version} at {url}: it was carried with another tag or from another release")
+                continue
+            path = next((p for p in (release / where / name, release / name) if p.is_file()), None)
+            if url != name:
+                say(f"the feed has {name} at {url!r}: it must be a plain file name, because a GitHub release has no folders")
+            elif path is None:
+                say(f"{name} is named by the feed and is not in {release / where}")
+            elif path.stat().st_size != e["size"] or _sha256(path) != e["sha256"]:
+                say(f"{path} does not have the size and the SHA-256 the feed gives")
+            if e.get("shape") == "cascade3" and (not found or e["version"] != found.group(1)):
+                say(f"{name} is version {e['version']}, and {CASCADE3_MAIN} is at {found.group(1) if found else 'no version this tool can read'}: it is from another build")
+    for folder in (release, *(release / where for where in folders.values())):
+        for path in sorted(folder.glob("*")):
+            if path.name.endswith((".entry.json", ".tar.gz", ".tar.xz", ".zip")) and path.name.removesuffix(".entry.json") not in named:
+                say(f"{path} is not named by the feed: if it belongs to this release, run build-feed again with its folder; "
+                    f"if it is left from another release, remove it")
+    return problems
+
+
 # ---------------------------------------------------------------------------------------------- the release notes
 
 def notes(train: dict, tag: str, release: Path, upstream_feed: Path, *, commit: str = "") -> str:
@@ -1339,10 +1419,10 @@ def main(argv=None) -> int:
     p.add_argument("--repository", default="", help="github.repository: a pushed tag anywhere but the train's own repository builds nothing")
     p.add_argument("--input-tag", default="", help="a rehearsal's tag given by hand; it must end in .0 (default: v<the tree's version>-<train>.0)")
     p.add_argument("--input-mac", default="", help="true: a rehearsal also builds the Mac's Control package")
-    u = sub.add_parser("audit", help="check a release folder against a train's rules before it is published; exit 1 with one line per problem")
+    u = sub.add_parser("audit", help="check a release folder before it is published, an mbp.rtx one or a train's; exit 1 with one line per problem")
     u.add_argument("release", type=Path, help="the flat folder that is about to be uploaded: strata-feed.json, its .sig, install-manifest.txt, the installers, the Control archives")
-    u.add_argument("--train", metavar="NAME", required=True)
-    u.add_argument("--pub", type=Path, required=True, metavar="FILE", help="the one public key the feed must be signed with")
+    u.add_argument("--train", metavar="NAME", help="check against this train's rules (without it: an mbp.rtx release, the folder docs/FORK.md's steps fill)")
+    u.add_argument("--pub", type=Path, metavar="FILE", help="the one public key the feed must be signed with (needed with --train; without it the fork's own key)")
     u.add_argument("--upstream-feed", type=Path, required=True, help="upstream's strata-feed.json for the base release: its sequence gives the train's range")
     u.add_argument("-n", type=int, help="the N of the tag: the sequence must be exactly this release's (without it: anywhere in the train's range)")
     o = sub.add_parser("notes", help="write a train release's notes (Markdown) from the signed feed, upstream's feed and the train's files")
@@ -1362,6 +1442,7 @@ def main(argv=None) -> int:
         if a.train:
             done = carry(a.upstream_feed, a.upstream_sig, a.upstream_tag, a.out, skip_platforms=() if a.with_mac_engine else None, train=load_train(a.train))
         else:
+            check_upstream_release(json.loads(a.upstream_feed.read_text(encoding="utf-8")), a.upstream_tag, ROOT)
             done = carry(a.upstream_feed, a.upstream_sig, a.upstream_tag, a.out, skip_platforms=() if a.with_mac_engine else ("macos-arm64",))
         print(json.dumps(done, indent=1))
     elif a.cmd == "sequence":
@@ -1380,14 +1461,15 @@ def main(argv=None) -> int:
         sys.stdout.write(output_lines(plan(load_train(a.train), event=a.event, ref_type=a.ref_type, ref_name=a.ref_name, tree=a.tree,
                                            input_tag=a.input_tag, input_mac=a.input_mac, repository=a.repository)))
     elif a.cmd == "audit":
-        train = load_train(a.train)
-        problems = audit(a.release, train, a.pub, a.upstream_feed, n=a.n)
+        if a.train and a.pub is None:
+            raise SystemExit("audit --train needs --pub FILE, the public key the train's feed must be signed with")
+        problems = audit(a.release, load_train(a.train), a.pub, a.upstream_feed, n=a.n) if a.train else audit_mbp(a.release, a.upstream_feed, a.pub or FORK_KEY, n=a.n)
         for line in problems:
             print(line)
         if problems:
-            print(f"{len(problems)} problem(s): {a.release} must not be published as a {train['train']} release")
+            print(f"{len(problems)} problem(s): {a.release} must not be published as {'a ' + a.train if a.train else 'an mbp.rtx'} release")
             return 1
-        print(f"ok: {a.release} holds a {train['train']} release and nothing else")
+        print(f"ok: {a.release} holds {'a ' + a.train if a.train else 'an mbp.rtx'} release and nothing else")
     elif a.cmd == "notes":
         text = notes(load_train(a.train), a.tag, a.release, a.upstream_feed, commit=a.commit)
         if a.out is not None:

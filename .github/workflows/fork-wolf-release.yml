@@ -291,7 +291,7 @@ jobs:
         run: |
           commit=$(git rev-parse --short 'HEAD^{commit}')
           mkdir -p "$RUNNER_TEMP/c3/src" "$RUNNER_TEMP/c3/out"
-          git archive --format=tar HEAD engine tools/packaging terminal/strata_control tools/fork | tar -x -C "$RUNNER_TEMP/c3/src"
+          git archive --format=tar HEAD LICENSE engine tools/packaging terminal/strata_control tools/fork | tar -x -C "$RUNNER_TEMP/c3/src"
           docker run --rm -e COMMIT="$commit" -v "$RUNNER_TEMP/c3:/w" \
             docker.io/nvidia/cuda:13.0.2-devel-ubuntu24.04 sh /w/src/tools/fork/cascade3_release.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2

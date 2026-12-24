@@ -226,8 +226,8 @@ class EngramDsparkVisionAndFit(unittest.TestCase):
         self.assertEqual(row["vision_ram_gib"], 0.48)
 
     def test_model_delete_expands_five_shards_and_protects_shared_companions(self):
-        from strata_control import model_delete
-        with tempfile.TemporaryDirectory() as d:
+        from strata_control import model_delete, provenance
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"XDG_STATE_HOME": d, "LOCALAPPDATA": d}):
             data = Path(d)
             mdir = data / "models" / fam.FAMILY
             mdir.mkdir(parents=True)
@@ -238,6 +238,7 @@ class EngramDsparkVisionAndFit(unittest.TestCase):
             mm = mdir / fam.MMPROJ_FILE
             for p in (*s_iq1s, *s_iq1m, eg, ds, mm):
                 p.write_bytes(b"GGUF")
+                provenance.record_download(p)  # only files Strata downloaded are offered for deletion
             cfg1 = data / "strata-deepseek-v4.1-flash-gsq-rco-iq1_s.json"
             cfg2 = data / "strata-deepseek-v4.1-flash-gsq-rco-iq1_m.json"
             cfg1.write_text(json.dumps({

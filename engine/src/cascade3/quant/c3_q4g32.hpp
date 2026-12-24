@@ -317,6 +317,20 @@ struct C3Q4PackHeader {
     uint32_t group_size = 0;
 };
 
+// The routed-expert alignment the writer's --align-experts flag takes: 0 (off, the layout every
+// reader knows), or a power of two from the format's own 16-byte tensor alignment up to 1 GiB.
+// The pack records nothing about it: a reader derives it per expert from the table's offsets.
+inline constexpr uint64_t kC3Q4ExpertAlignMax = 1ull << 30;
+inline bool c3_q4g32_expert_align_ok(uint64_t n) {
+    return n == 0 || (n >= 16 && n <= kC3Q4ExpertAlignMax && (n & (n - 1)) == 0);
+}
+
+// off rounded up to a multiple of align (a power of two).  64-bit on both sides on purpose: the
+// real pack's expert offsets pass 4 GiB, and a 32-bit mask would cut them.
+inline uint64_t c3_q4g32_align_up(uint64_t off, uint64_t align) {
+    return (off + (align - 1)) & ~(align - 1);
+}
+
 struct C3Q4PackEntry {
     std::string name;
     uint32_t rows = 0;
@@ -355,6 +369,14 @@ inline uint64_t c3_q4g32_entry_data_bytes(uint8_t dtype, uint64_t rows, uint64_t
     default:
         return 0;
     }
+}
+
+// True when the footprint above does not fit 64 bits for a table entry's shape.  One row's
+// bytes never wrap (the table's cols field is 32 bits wide), so the row count against it is
+// the whole test.
+inline bool c3_q4g32_entry_data_bytes_overflow(uint8_t dtype, uint32_t rows, uint32_t cols) {
+    const uint64_t row_bytes = c3_q4g32_entry_data_bytes(dtype, 1, cols);
+    return row_bytes != 0 && rows > UINT64_MAX / row_bytes;
 }
 
 namespace detail {
@@ -508,6 +530,14 @@ inline bool c3_q4g32_pack_entry_parse_impl(const uint8_t* data, size_t size, siz
                   "writer?)";
             return false;
         }
+    }
+    // The shape is the table's own claim.  One whose footprint wraps (2^31 rows of 2^31 FP32
+    // columns are 2^64 bytes, which is 0) would match whatever data_bytes the same table
+    // claims, and the entry would name a tensor no file can hold.
+    if (c3_q4g32_entry_data_bytes_overflow(e.dtype, e.rows, e.cols)) {
+        err = "entry '" + e.name + "': " + std::to_string(e.rows) + " x " +
+              std::to_string(e.cols) + " overflows a byte count (a corrupt table)";
+        return false;
     }
     const uint64_t expect = c3_q4g32_entry_data_bytes(e.dtype, e.rows, e.cols);
     if (expect != e.data_bytes) {

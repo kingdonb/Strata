@@ -2431,6 +2431,9 @@ int run(int argc, char** argv) {
         });
         reader.detach();
 
+        // Exactly the tokens the model has read: live_tokens.size() == s.pos whenever a request is planned.  A
+        // sampled token enters when it is fed, not when it is shown, so a reply's last token (shown, never fed)
+        // stays out and the next request that contains it reads it.
         std::vector<int> live_tokens;
 
         // T8-r1: the divergence restore.  A request that diverges from live_tokens resumes from the deepest
@@ -2511,7 +2514,8 @@ int run(int argc, char** argv) {
             PrefixPlan plan;
             plan.reuse = match_len(live_tokens, ids);
             if (prefix_reset) {
-                if (plan.reuse < live_tokens.size() || plan.reuse == 0) plan.full_reset = true;
+                if (plan.reuse < live_tokens.size() || plan.reuse == 0 || plan.reuse == ids.size())
+                    plan.full_reset = true;
                 else plan.eval_start = plan.reuse;
             } else {
                 plan = plan_prefix(live_tokens, prefix_chain, ids);
@@ -2544,23 +2548,29 @@ int run(int argc, char** argv) {
                             ms > 0.0 ? 1000.0 * (double) done_fresh / ms : 0.0);
                 std::fflush(stdout);
             };
-            size_t pi = eval_start;
-            if (prefill_chunk > 0 && ids.size() >= 2) {
-                const size_t last = ids.size() - 1;   // the last prompt token runs as a decode window
-                while (pi < last) {
-                    const int nt = (int) std::min<size_t>((size_t) prefill_chunk, last - pi);
+            const size_t read_to = read_prompt(
+                ids, eval_start, prefill_chunk, live_tokens, [&] { return stop_flag.load(); },
+                [&](size_t pi, int nt) {
                     forward_prompt_chunk(cx, pipes, m, s, ids.data() + pi, nt, s.pos, nullptr, nullptr, sk_force);
                     s.pos += nt;
-                    pi += nt;
-                    pp_line(pi - eval_start);   // one line per chunk: the percent steps, the read beats the watchdog
-                }
-            }
-            for (; pi < ids.size(); ++pi) {
-                forward_token(cx, pipes, m, s, ids[pi], ids_host, sk_force, true);
-                if ((pi + 1 - eval_start) % 512 == 0) pp_line(pi + 1 - eval_start);   // the token-by-token path beats too
-            }
-            live_tokens = ids;
+                    // one line per chunk: the percent steps, the read beats the watchdog
+                    pp_line(pi + (size_t) nt - eval_start);
+                },
+                [&](size_t pi) {
+                    forward_token(cx, pipes, m, s, ids[pi], ids_host, sk_force, true);
+                    if ((pi + 1 - eval_start) % 512 == 0) pp_line(pi + 1 - eval_start);   // the token-by-token path beats too
+                });
             const double prompt_ms = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_prompt0).count() * 1000.0;
+            if (read_to < ids.size()) {
+                // STOP while the prompt was read (the CUDA q36 engine's answer: no token, `cancel`, the tokens actually
+                // read).  live_tokens and s.pos end at read_to, and a next request that continues them reads on from
+                // there.  A chunk leaves s.logits and s.hlast as they were, so nothing is sampled and no checkpoint
+                // is saved here.
+                std::printf("DONE 0 %zu %.1f 0.0 cancel 0 0 %zu 0 0 0 0 0.0 %zu 0\n",
+                            ids.size(), prompt_ms, eval_start, read_to - eval_start);
+                std::fflush(stdout);
+                continue;
+            }
             if (mtp_d > 0 && !(plan.restore_idx >= 0 && eval_start == ids.size()))
                 // the draft chain's seed: this request's last prompt row's normed hidden.  A restored request
                 // that read nothing keeps the checkpoint's seed - it is already this prompt's last row's
@@ -2624,7 +2634,6 @@ int run(int argc, char** argv) {
                 std::printf("T %d\n", cur_tok);
                 std::fflush(stdout);
                 ++produced;
-                live_tokens.push_back(cur_tok);
 
                 if (cur_tok == 248046 || cur_tok == 248044 || cur_tok == 151645 || cur_tok == 151643) {
                     finish = "stop";
@@ -2655,6 +2664,7 @@ int run(int argc, char** argv) {
                     int a = 0;
                     while (a < mtp_d && picks[(size_t) a] == drafts[(size_t) a]) ++a;
                     mtp_accepted += a;
+                    live_tokens.push_back(cur_tok);   // the window's row 0: the commit below always keeps it
                     int shown = 0;   // the window's draft rows whose tokens were shown
                     bool stopped = false;
                     for (int i = 0; i < a; ++i) {
@@ -2682,6 +2692,7 @@ int run(int argc, char** argv) {
                 }
 
                 forward_token(cx, pipes, m, s, cur_tok, ids_host, sk_force);
+                live_tokens.push_back(cur_tok);
                 cur_tok = sample_next(temperature, top_p);
             }
             if (mtp_offered > 0)

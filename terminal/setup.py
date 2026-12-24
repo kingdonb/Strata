@@ -4677,6 +4677,7 @@ def migrate_run_configs(folder) -> list:
         try:
             private_config.copy_keeping_mode(path, path.with_name(path.name + ".bak"))
             tmp = path.with_name(path.name + ".tmp")
+            private_config.create_private(tmp, path, new)   # kingdonb fork
             tmp.write_text(json.dumps(new, indent=1), encoding="utf-8")
             private_config.chmod_for(tmp, path, new)        # kingdonb fork, as write_config
             atomic.replace(tmp, path)
@@ -8272,6 +8273,7 @@ def write_config(path: Path, cfg: dict):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
+    private_config.create_private(tmp, path, cfg)     # kingdonb fork
     tmp.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
     private_config.chmod_for(tmp, path, cfg)          # kingdonb fork: a key stays owner-only, and a rewrite never widens the mode
     atomic.replace(tmp, path)
@@ -8292,6 +8294,7 @@ SETUP_ENV = frozenset({"STRATA_HIPBLASLT_TUNING", "STRATA_ROCBLAS_TUNING", "STRA
 SETUP_ENV_UNSLOTH = frozenset({"STRATA_MMQ_KQ", "STRATA_HC_Q8", "STRATA_ROUTE_TAIL_SKIP"})
 # The only values setup writes for an entry that people also set by hand. STRATA_RESIDENT_PIN: setup writes "0" (ROCm, resident experts); a "1" is the person's (#6244).
 SETUP_ENV_VALUES = {"STRATA_RESIDENT_PIN": frozenset({"0"})}
+SETUP_ENV |= {"STRATA_C3_HOST_SNAP_MB"}                 # kingdonb fork: Cascade-3's snapshot budget (install_cascade3)
 SETUP_VISION = frozenset({"exe", "cpu_exe", "mmproj", "model", "gpu", "max_tokens", "threads"})
 
 
@@ -8354,6 +8357,16 @@ def carry_over(old: dict, cfg: dict, explicit: list[str] | None = None) -> list[
 SETUP_CHOICE_FLAGS = frozenset({"--max-context", "--kv", "--vision", "--mtp", "--spec-min-p", "--batch-mtp", "--layer-split"})
 
 
+def fork_choice_flags(cfg: dict) -> frozenset:
+    """kingdonb fork: the options this run decides in the two run configs the fork's own setup writes (write_fork_config), also over a "user_args" typed by hand; none for any
+    other config.  --pack and --native are the model file this run found or downloaded.  Not in SETUP_CHOICE_FLAGS: Ling-3.2-Air, NemoChonk and Muse-Glimmer write --ctx too, and theirs is upstream's rule."""
+    if cfg.get("arch") == cascade3_family.ARCH:        # --vram-reserve-mib: the web page's Settings can write it, and this engine stops at an option it does not know
+        return frozenset({"--pack", "--ctx", "--kv-dtype", "--elastic-kv", "--vram-reserve-mib"})
+    if cfg.get("arch") == "qwen35moe" and cfg.get("backend") == "metal":
+        return frozenset({"--native", "--max-context", "--ctx"})   # --ctx: the Metal engine's other name for it, in configs written before 2026-11-14
+    return frozenset()
+
+
 def setup_flags() -> frozenset:
     """Every engine option this file names (setup.py's own source): the options setup can write.  Used for a run config
     that has no `args_written` (written by an earlier Strata): an option in its args that is not in this set was added by hand."""
@@ -8395,6 +8408,7 @@ def carry_user_args(old: dict, cfg: dict, explicit: list[str] | None = None) -> 
         vis = isinstance(old.get("vision"), dict)
         if reserve is not None and reserve.isdigit() and not (vis and int(reserve) == VISION["gpu"]["reserve_mib"])                 and "ui_resource_baseline" not in old and "--vram-reserve-mib" not in mine:
             mine += ["--vram-reserve-mib", reserve]
+    mine = user_args.flat([g for g in user_args.groups(mine) if user_args.flag_of(g) not in fork_choice_flags(cfg)])     # kingdonb fork
     for g in user_args.groups(explicit or []):
         mine = user_args.merge(mine, g)
     if not mine:
@@ -8666,6 +8680,35 @@ def write_setup_config(cfg_path: Path, cfg: dict, source: Path | None = None, ex
         say(f"  the earlier run config is kept as {bak.name}" + (
             f"; engine options it had that this one has not (setup chooses those): {' '.join(dropped)}"
             if dropped else ""))
+
+
+def write_fork_config(a, cfg_path: Path, cfg: dict, source: Path | None = None) -> None:
+    """kingdonb fork: write_setup_config for the two run configs the fork's own setup writes, Cascade-3 (install_cascade3) and Qwen3.6 on a Mac
+    (engine/metal/setup_mac_q36.py).  One rule: what this run asks for wins; then what the person put in the earlier file and setup does not own;
+    setup's own values are renewed; another engine option that the person changed by hand in args stays, as in upstream's families.  The address,
+    the port and the key are SETUP_KEYS, which carry_over never brings back: where this run names none, the earlier file's stay, so a config that
+    is open to the network does not lose its key."""
+    old_path = cfg_path if cfg_path.is_file() else source
+    try:
+        old = json.loads(old_path.read_text(encoding="utf-8-sig")) if old_path is not None else {}
+    except (OSError, ValueError):
+        old = {}
+    old = old if isinstance(old, dict) else {}
+    kept = [k for k, usual in (("host", "127.0.0.1"), ("port", 8080), ("api_key", "")) if getattr(a, k, None) is None and old.get(k) not in (None, usual)]
+    cfg.update({k: old[k] for k in kept})
+    if kept:
+        ok(f"kept from your earlier {old_path.name}: " + ", ".join(kept))
+    if old and not cfg_path.is_file():                 # taken over from another file: a copy of that one goes first, so the new one has its mode and is never more readable
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cfg_path.with_name(cfg_path.name + ".tmp")
+        private_config.copy_keeping_mode(old_path, tmp)
+        atomic.replace(tmp, cfg_path)                  # whole or not at all, as write_config
+    cfg.setdefault(user_args.USER_KEY, [])             # carry_user_args fills it or takes it out, and names what it kept: carry_over must not call the whole list kept
+    write_setup_config(cfg_path, cfg)
+    was, now = ({g[0]: " ".join(g[1:]) for g in user_args.groups(x)} for x in (user_args.merge(old.get("args"), old.get(user_args.USER_KEY)), cfg["args"]))   # what the engine runs with: the last one counts
+    for flag in sorted(fork_choice_flags(cfg)) if old else ():
+        if was.get(flag) != now.get(flag):
+            say(f"  {flag} is {now.get(flag) or 'not set'} now (this setup run's choice); the earlier file had {was.get(flag) or 'none'}")
 
 
 def readable_config(path: Path) -> bool:
@@ -13095,7 +13138,9 @@ def qwen4_update_tier(cfg_path: Path, *, fetch=None, free_bytes=None, running=No
     if res.get("updated") and result_cfg and not was_main:                  # q4-lite -> main: the config now names the converted model (written whole, then moved over the old one)
         try:
             tmp = Path(cfg_path).with_name(Path(cfg_path).name + ".new")
+            private_config.create_private(tmp, cfg_path, result_cfg)   # kingdonb fork
             tmp.write_text(json.dumps(result_cfg, indent=2), encoding="utf-8")
+            private_config.chmod_for(tmp, cfg_path, result_cfg)        # kingdonb fork
             os.replace(tmp, cfg_path)
             res["route_changed"] = True
         except OSError as e:
@@ -15930,6 +15975,9 @@ def mac_control_setup(a) -> int:
 
     step(2, "your choices")
     app_sizes = [m for f in MF.all_families() for m in MF.app_sizes(f)]   # Gyro: one file, no repack; Unsloth's sets: the repack below (round 0214)
+    if a.family == "qwen36":                            # kingdonb fork: the model list has it (strata_mcp.py _mac_qwen36)
+        from strata_control import mac_q36
+        fail(*mac_q36.SOURCE_ONLY)
     if a.family not in (None, *MF.all_families()):
         fail(f"the app on a Mac runs the Qwen3.8-Flash-Next sizes ({', '.join(app_sizes)}); {a.family} is not one of them",
              "choose Qwen3.8-Flash-Next")
@@ -16183,6 +16231,12 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     if hip or amd:
         fail("Nemotron-Labs-Cascade-3-30B-A3B currently runs on NVIDIA CUDA 13 cards only.")
     fam = CASCADE3_FAMILIES[family]
+    own = whose = None                                 # a pack that is already here, used where it is
+    if getattr(a, "gguf_dir", None):                   # the person's own: a .c3q file or its folder (`strata launch --model-path` sends it here too)
+        try:
+            own, whose = cascade3_family.own_pack(a.gguf_dir), "your own file"
+        except ValueError as e:
+            fail(str(e), "nothing was downloaded, and your files were left as they are")
     step(4, "the Cascade-3 engine")
     SHAPE_ENGINE.clear()
     SHAPE_ENGINE["shape"], SHAPE_ENGINE["title"] = cascade3_family.SHAPE, fam["title"]
@@ -16192,10 +16246,12 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     model_dir = data / "models" / cascade3_family.FAMILY
     model_dir.mkdir(parents=True, exist_ok=True)
     base_url = (cascade3_family.load_sources().get("sources") or [{}])[0].get("base", "").rstrip("/")
+    tag = cascade3_family.TAG + cascade3_family.DEFAULT_BUILD.lower()
+    out_cfg = home() / f"strata-{tag.lower()}.json"
     pack_path = model_dir / cascade3_family.PACK_FILE
-    if getattr(a, "model_path", None):
-        cand = Path(a.model_path)
-        pack_path = cand if cand.is_file() else (cand / cascade3_family.PACK_FILE)
+    if own is None and not pack_path.is_file():        # a later run that does not name the file again
+        own, whose = cascade3_family.pack_of_config(out_cfg if out_cfg.is_file() else adopted), "named in your earlier run config"
+    pack_path = own or pack_path
     step(5, f"downloading {fam['title']} {cascade3_family.DEFAULT_BUILD}")
     if not pack_path.is_file():
         if not base_url:
@@ -16206,7 +16262,7 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
         dest = model_dir / fname
         if not dest.is_file() and base_url:
             download(f"{base_url}/{fname}", dest, what=fname)
-    ok(f"model file: {pack_path}")
+    ok(f"model file: {pack_path}" + (f" ({whose}: used where it is, never moved or changed)" if own else ""))
 
     step(6, "preparing the model for Strata")
     tok_dir = model_dir / "serve_tokenizer"
@@ -16223,7 +16279,6 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     chosen = cascade3_family.KV_DTYPE_ALIASES.get(str(getattr(a, "kv_dtype", None) or getattr(a, "kv", None) or "").strip().lower(), "")
     auto_q8 = chosen not in cascade3_family.KV_DTYPE_RATES and ctx >= cascade3_fit.AUTO_KV_DTYPE_MIN_CONTEXT
     dtype = chosen or ("q8" if auto_q8 else None)
-    tag = cascade3_family.TAG + cascade3_family.DEFAULT_BUILD.lower()
     cfg = {
         "model_name": tag,
         "title": cascade3_family.TITLE,
@@ -16242,15 +16297,19 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     # The conversation-snapshot budget (MiB): a bigger one on high-RAM hosts so 512K snapshots
     # fit without eviction. The person's own STRATA_C3_HOST_SNAP_MB in the environment wins
     # (the lanecell rule: a run config never overrides what was exported at setup).
+    # In the earlier config the value setup writes is setup's, any other is the person's (carry_over).
     snap = cascade3_fit.snap_mb_recommend(float(ram) if ram else None)
-    if snap and "STRATA_C3_HOST_SNAP_MB" not in os.environ:
-        cfg["env"] = {"STRATA_C3_HOST_SNAP_MB": str(snap)}
+    if "STRATA_C3_HOST_SNAP_MB" in os.environ:
+        SETUP_ENV_VALUES.pop("STRATA_C3_HOST_SNAP_MB", None)
+    else:
+        SETUP_ENV_VALUES["STRATA_C3_HOST_SNAP_MB"] = frozenset({str(cascade3_fit.SNAP_MB_HIGH_RAM)})
+        if snap:
+            cfg["env"] = {"STRATA_C3_HOST_SNAP_MB": str(snap)}
     if getattr(a, "api_key", None):
         cfg["api_key"] = a.api_key
     if getattr(a, "browser", None) is not None:
         cfg["open_browser"] = a.browser
-    out_cfg = home() / f"strata-{tag.lower()}.json"
-    write_config(out_cfg, cfg)
+    write_fork_config(a, out_cfg, cfg, adopted if adopted is not None and adopted.name == out_cfg.name else None)
     ok(f"saved Cascade-3 run config to {out_cfg}")
     return 0
 
@@ -17373,6 +17432,8 @@ def main() -> int:
     _dsv41_ask = _peek("--family") in DSV41_FAMILIES or bool(_peek("--model") and dsv41_family.resolve_build(_peek("--model")) in dsv41_family.BUILDS)
     _ink_ask = _ink_ask or _q4_ask                    # Qwen4-35B-A3B goes on below like Inkling-2-Mini (its own Mac path, mac_qwen4_setup)
     _ling_ask = _ling_ask or _nemo_ask or _dsv41_ask  # NemoChonk & DeepSeek-V4.1-Flash-1214 go on below like Ling-3.2-Air (their own Mac paths)
+    if sys.platform == "darwin" and not CONTROL and _peek("--family") == "qwen36":      # kingdonb fork: also with a --model (UD-Q2_K_XL and UD-Q4_K_XL are Inkling sizes too, so _ink_ask took them)
+        return mac_setup(sys.argv[1:])
     if sys.platform == "darwin" and not CONTROL and not _hy4_ask and not _ink_ask and not _ling_ask:       # a Mac: metal/setup_mac.py (the Metal engine); the app (Control mode), Hy4-Flash and Inkling-2-Mini go on below.
         return mac_setup(sys.argv[1:])                 # (after the retired names above, so a Mac gets the same sentence and exit 2, M1 11-16)
     if (_peek("--family") and _peek("--family") not in {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES, **CASCADE3_FAMILIES, **GLIMMER_FAMILIES, **DSV41_FAMILIES}) \

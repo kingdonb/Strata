@@ -32,26 +32,100 @@ jobs:
           python-version: '3.12'
       - name: Cleanroom (check_no_ggml)
         run: python tools/check_no_ggml.py --sources
+      # Two syntax gates, before anything is installed: a file that a merge left half-joined is named here in seconds.
+      # The v0.2.41 sync merge (80d52c66f) left an unclosed call in terminal/strata_cli/launch/catalog.py. Fork check
+      # went red on it (run 51447613097) only because a listed test imports that file, through runner.py: pytest
+      # compiles what the listed tests import and nothing else. This step compiles every tracked Python file.
+      # compile() is what py_compile does, without the .pyc. No path is left out: the only Python under
+      # engine/third_party is strata-gguf-py, which asks for Python 3.10 or newer, as Strata does. tools/check is
+      # Python with no extension, so it is named. To leave a path out, add ":(exclude)the/path" to spec.
+      - name: Every tracked Python file compiles
+        run: |
+          python -I -B - <<'PY'
+          import subprocess, sys, time, warnings
+          warnings.simplefilter("ignore")     # a SyntaxWarning is not a file that does not compile
+          start = time.monotonic()
+          spec = ["*.py", "tools/check"]
+          listed = subprocess.run(["git", "ls-files", "-z", "--", *spec], check=True, capture_output=True).stdout
+          names = [name for name in listed.decode("utf-8", "surrogateescape").split("\0") if name]
+          bad = 0
+          for name in names:
+              try:
+                  with open(name, "rb") as stream:
+                      compile(stream.read(), name, "exec", dont_inherit=True)
+              except Exception as error:      # a SyntaxError, and anything else that keeps the file from compiling
+                  bad += 1
+                  line = getattr(error, "lineno", None) or 1
+                  print(f"::error file={name},line={line}::{name}:{line}: {type(error).__name__}: {getattr(error, 'msg', error)}")
+                  if getattr(error, "text", None):
+                      print("    " + error.text.strip())
+          print(f"{len(names)} tracked Python files, {bad} did not compile (Python {sys.version.split()[0]}, {time.monotonic() - start:.1f} s)")
+          sys.exit(1 if bad or not names else 0)
+          PY
+      # The same for the plain JavaScript that ships: the web page's own scripts and the app's Node host (.mjs, .cjs).
+      # Left out: the KaTeX bundle under web/vendor (not ours, never edited here) and TypeScript (the host's typecheck).
+      # It uses the Node the image carries (22.23.5 in image 20261129.29.1) and no setup-node. The app asks for Node
+      # 24.12 to run: if this step fails on syntax only a newer Node reads, the step needs that Node; the file is fine.
+      - name: The shipped plain JavaScript parses (node --check)
+        run: |
+          node --version
+          failed=0
+          for spec in ':(glob)terminal/serve/web/*.js' 'app/host/server/*.[cm]js'; do
+            checked=0
+            while IFS= read -r -d '' file; do
+              checked=$((checked + 1))
+              node --check "$file" || { failed=$((failed + 1)); echo "::error file=$file::$file does not parse (node --check)"; }
+            done < <(git ls-files -z -- "$spec")
+            echo "$spec: $checked file(s) checked"
+            [ "$checked" -gt 0 ] || { failed=$((failed + 1)); echo "::error::No tracked file matches $spec: name the folder it moved to."; }
+          done
+          [ "$failed" -eq 0 ]
+      - name: The app's approval gate for the Strata tools (node --test)
+        run: node --test app/host/tests/gate-strata-tools.test.mjs
       - name: Python packages for the tests
         run: python -m pip install -r terminal/requirements.txt -r terminal/requirements-dev.txt
-      - name: The fork's own tests (Cascade-3 control and serving, the Wolf train, the fork's run configs)
+      # The three test_web_*.py files and one class of test_frontend.py pin the fork's per-round thinking on the web page.
+      # TruncateHistoryThinkingBridge is the fork's too; the other classes of test_frontend.py are upstream's and not run.
+      - name: The fork's own tests (Cascade-3 control and serving, the Wolf train, the fork's run configs, the web page)
         env:
           PYTHONDONTWRITEBYTECODE: '1'
           PYTHONUTF8: '1'
         run: |
           python -m pytest -q -p no:cacheprovider \
             terminal/tests/terminal/test_cascade3_control.py \
+            terminal/tests/terminal/test_discovery.py \
             terminal/tests/terminal/test_fork_private_run_configs.py \
             terminal/tests/terminal/test_fork_train_policy.py \
             terminal/tests/terminal/test_fork_wolf_e2e.py \
             terminal/tests/terminal/test_fork_wolf_release.py \
+            terminal/tests/terminal/test_tui_delete_model_files.py \
+            terminal/tools/test_setup_mac_q36.py \
+            terminal/tools/test_strata_mcp_host.py \
             terminal/serve/test_cascade3_dialect.py \
             terminal/serve/test_cascade3_kind.py \
             terminal/serve/test_cascade3_resume.py \
+            terminal/serve/test_web_tool_rows.py \
+            terminal/serve/test_web_thinking_rounds.py \
+            terminal/serve/test_web_follow.py \
+            terminal/serve/test_frontend.py::PerRoundThinkingIsCarriedOntoTheRedesign \
+            terminal/serve/test_frontend.py::TruncateHistoryThinkingBridge \
+            terminal/serve/test_remote.py \
+            terminal/serve/test_server.py::SilentEngine \
+            terminal/serve/test_intel_serve_sampling_keys.py \
             tools/test_cascade3_reference.py \
-            tools/test_cascade3_pack_compare.py
+            tools/test_cascade3_pack_compare.py \
+            tools/test_cascade3_block_compare.py \
+            tools/test_metal_kernel_braces.py
       - name: Cascade-3 engine, CPU build and its tests
         run: |
           cmake -S engine/src/cascade3 -B "$RUNNER_TEMP/c3" -DSTRATA_CASCADE3_MAIN=ON
           cmake --build "$RUNNER_TEMP/c3" -j "$(nproc)"
           ctest --test-dir "$RUNNER_TEMP/c3" --output-on-failure --timeout 600
+      # The planner and the serve loop's bookkeeping on a stand-in model: no Mac, no model file. With "old-rule" the
+      # program runs the bookkeeping from before the fix, and that run must fail.
+      - name: Qwen3.6 on a Mac, the prompt cache's bookkeeping (plain C++)
+        run: |
+          g++ -std=c++20 -Wall -Wextra engine/metal/tests/prefix_plan_test.cpp -o "$RUNNER_TEMP/prefix_plan_test"
+          "$RUNNER_TEMP/prefix_plan_test"
+          if "$RUNNER_TEMP/prefix_plan_test" old-rule > /dev/null; then echo "old-rule must fail"; exit 1; fi
+          if "$RUNNER_TEMP/prefix_plan_test" old-read > /dev/null; then echo "old-read must fail"; exit 1; fi

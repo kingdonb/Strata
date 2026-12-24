@@ -1761,6 +1761,8 @@ class Strata:
         files = [Path(a[i + 1]) for i, x in enumerate(a[:-1]) if x in self.FILE_FLAGS and not a[i + 1].startswith("--")]
         files += [Path(x) for x in a if x.lower().endswith((".gguf", ".strata"))]
         dirs = [Path(a[i + 1]) for i, x in enumerate(a[:-1]) if x in self.DIR_FLAGS and not a[i + 1].startswith("--")]      # a Hy4-Flash GGUF's --mtp is a switch, not a folder
+        packs = [d for d in dirs if d.suffix.lower() == ".c3q"]      # kingdonb fork: Cascade-3's --pack is the model file, not a folder Strata prepared: Delete asks who it belongs to
+        files, dirs = files + packs, [d for d in dirs if d not in packs]
         for key in self.CONFIG_PATH_KEYS:                    # Delete took only the PLE file of a Qwen4 .strata build: the model, the draft layer, the Loop file and the picture reader are named elsewhere
             value = cfg.get(key)
             if isinstance(value, str) and value:
@@ -2581,7 +2583,10 @@ class Strata:
         for m, d in mac_q36.MAC_SIZES.items():
             tag = (fam.get("tag", "") + m).lower()
             ids = [i for i in (tag, *mac_q36.EARLIER_IDS.get(m, ())) if i in have]     # a config an earlier setup wrote keeps its own name
-            sizes.append({"model": m, "about": d["about"], "download_gb": d["download_gb"], "experimental": False, "images": False,
+            if CONTROL and not ids:                     # the packaged app cannot install it, shows no "about" and reads its own install folder, not the checkout ./setup.sh writes to
+                continue
+            about = d["about"] if ids else "; ".join((d["about"], *mac_q36.SOURCE_ONLY))
+            sizes.append({"model": m, "about": about, "download_gb": d["download_gb"], "experimental": False, "images": False,
                           "ram_needed_gb": d["ram_gb"], "experts_gb": d["arena_gb"], "mem_total": True, "memory_gb": float(d["ram_gb"]),
                           "on_this_pc": ("fits" if ram >= d["ram_gb"] else "may run slower") if ram else None,
                           "installed": bool(ids), "id": ids[0] if ids else tag, "engine_min": None})
@@ -3756,7 +3761,42 @@ class Tools:
         if name not in defs:
             raise KeyError(name)
         args = check_schema(defs[name]["inputSchema"], args)
+        if name in ("strata_remove", "strata_reset_model") and args.get("confirm"):
+            self.check_takes_model(name, self.s.find_config(args["model"]))
         return getattr(self, name)(**args)
+
+    # ---- deleting and resetting a model from a chat (kingdonb fork)
+    @staticmethod
+    def by_hand(name: str, config: Path) -> str:
+        """How the person deletes or resets this model themselves."""
+        if name == "strata_remove":
+            how = "deletes it in a terminal: `strata launch`, \"Set up from the beginning\", the model's row, the d key"
+        elif config.name.startswith("strata-"):          # `strata models` knows a model by this file name only, not by a config `strata launch` wrote
+            how = f"resets it in a terminal: `strata models reset {config_tag(config)} --yes`"
+        else:
+            how = "resets it in a terminal: `strata models list` shows the model's ID, then `strata models reset ID --yes`"
+        return f"The person {how} (in the desktop app: the Models page)."
+
+    def check_takes_model(self, name: str, config: Path) -> None:
+        """A confirmed delete or reset is refused for a model that a Strata server on this computer runs, and always in a Strata server's own chat: that
+        server cannot tell whether a person agreed (serve/server.py run_with_mcp asks nobody), so `confirm` there is only the model's own word."""
+        s = self.s
+        verb = "deleting" if name == "strata_remove" else "resetting"
+        own = (s.host or {}).get("config")
+        if own and norm(own) == norm(config):
+            why = (f"port {s.host['port']} is the Strata server this chat runs on, and this is its model: {verb} it here would take it from "
+                   "under this answer. The person stops the server first, with `strata launch --stop` in a terminal")
+        else:
+            served = s.read_config(config).get("model_name")
+            port = next((x["port"] for x in s.probe_many(s.ports(None), deep=False)
+                         if served and x and x.get("model") == served and x.get("loaded") is not False), None)
+            if port:
+                why = f"the Strata server on port {port} runs this model: stop it first"
+            elif s.host:
+                why = f"{verb} a model is not done from this chat: the server that runs its tools cannot tell whether a person agreed"
+            else:
+                return
+        raise ToolError(why + (". " + self.by_hand(name, config) if s.host else ""))
 
     # ---- strata_scan (strata_control/model_scan.py: read only)
     def strata_scan(self, path, verify="size", dest=None, pictures=True, draft=True, loop=False) -> dict:
@@ -3863,13 +3903,14 @@ class Tools:
             raise ToolError("Strata's setup module is not available here: reset the model from the Terminal (strata models reset)")
         if not confirm:
             result = model_reset.plan(config, setup_module=setup_module, presets_module=presets, profiles_module=profiles)
-            return {"summary": model_reset.words(result, False).replace("Run it again with --yes to do it.", "Nothing was done yet: ask the user, then call again with confirm=true."), "plan": result}
+            then = self.by_hand("strata_reset_model", config) if s.host else "ask the user, then call again with confirm=true."
+            return {"summary": model_reset.words(result, False).replace("Run it again with --yes to do it.", "Nothing was done yet: " + then), "plan": result}
         with s.lock:
             job = s.install_job()
             if job and job["running"]:
                 raise ToolError("an install is running: wait for it to finish or stop it first")
             tracked = s.tracked_server()
-            if tracked and not tracked.get("ended") and tracked.get("model") == config.stem[len("strata-"):]:
+            if tracked and not tracked.get("ended") and tracked.get("model") == config_tag(config):
                 raise ToolError("this model is running: stop it first")
             try:
                 result = model_reset.apply(config, setup_module=setup_module, presets_module=presets, profiles_module=profiles, launch_dir=paths.state_base() / "launch")
@@ -3883,7 +3924,7 @@ class Tools:
         config = s.find_config(model)
         plan = s.removal_plan(config)
         if not confirm:
-            return {"summary": f"Plan: delete {plan['model']} ({plan['gb']:.1f} GB). Nothing was done yet.", "plan": plan}
+            return {"summary": f"Plan: delete {plan['model']} ({plan['gb']:.1f} GB). Nothing was done yet." + (" " + self.by_hand("strata_remove", config) if s.host else ""), "plan": plan}
         with s.lock:
             job = s.install_job()
             if job and job["running"]:
@@ -4042,6 +4083,9 @@ class Tools:
             family = "qwen" if "qwen" in fams else fams[0]
         if family not in families:
             raise ToolError(f"unknown family {family}; the families: {', '.join(families)}")
+        if family == "qwen36" and hw.get("mac"):        # kingdonb fork: setup.py mac_control_setup says the same
+            from strata_control import mac_q36
+            raise ToolError("; ".join(mac_q36.SOURCE_ONLY))
         sizes = s.sizes_of(models, family)
         if model not in sizes:
             raise ToolError(f"{families[family]['title']} has no {model}; its sizes: {', '.join(sizes)}")
@@ -4457,7 +4501,7 @@ class Tools:
             if tracked and tracked.get("ended"):
                 s.save_state("server", None)
                 tracked = None
-            if tracked:
+            if tracked and not (s.host and tracked["port"] == s.host["port"]):   # its own chat: refused below
                 port = tracked["port"]
                 key = s.api_key_for(port)
                 st, body = http_json(f"http://127.0.0.1:{port}/status", api_key=key, timeout=3)
@@ -4656,7 +4700,8 @@ class McpServer:
         return (f" These tools were started by the Strata server on port {host['port']} for its own chat. If you are "
                 "the assistant in that chat, that server is the model you are: strata_status marks it "
                 "\"this_chat\", its numbers (speed of the last request, memory, context) are your own, and "
-                "strata_logs shows its engine log. It was not started by these tools, so strata_stop refuses to stop it.")
+                "strata_logs shows its engine log. It was not started by these tools, so strata_stop refuses to stop it. "
+                "Here strata_remove and strata_reset_model only show their plan: the person does it themselves.")
 
     def send(self, msg: dict) -> None:
         data = (json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8")

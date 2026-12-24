@@ -100,6 +100,34 @@ def run_config(exe: Path, gguf: Path, tokenizer: Path, model: str, ctx: int, por
             "ui_resource_profile": "work"}
 
 
+def earlier(name: str) -> Path | None:
+    """The newest whole file of this name an earlier setup or server left: in terminal/ (S.home()), where everything reads it; in engine/, where this
+    setup wrote it before 2026-12-23 (terminal/engine/ once setup.py moved it there); or at the clone's root, from before the 0.2.16 layout.
+    A file outside terminal/ stays as it is; one in terminal/ that it replaces is set aside."""
+    here = S.home() / name
+    found = max((p for p in (here, ROOT / name, S.home() / "engine" / name, ROOT.parent / name) if p.is_file() and S.readable_config(p)),
+                key=lambda p: p.stat().st_mtime, default=None)
+    if found not in (None, here):
+        S.say(f"  taking over {found} (that file stays where it is)")
+        if here.is_file():
+            os.replace(here, here.with_name(name + ".earlier"))
+            S.say(f"  {here} is {here.name}.earlier now")
+    return found
+
+
+def save_config(a, name: str, cfg: dict) -> Path:
+    """The run config, in terminal/ like every other family's, so setup's own list and `strata launch` find it.  It is written like the
+    Cascade-3 one (setup.py write_fork_config): what the person put in an earlier one stays.  The web page's Chat settings, which the server
+    keeps beside the config, come along."""
+    cfg_path = S.home() / name
+    S.write_fork_config(a, cfg_path, cfg, earlier(name))
+    chat = cfg_path.with_suffix(".shared-settings.json")
+    found = earlier(chat.name)
+    if found not in (None, chat):
+        S.private_config.copy_keeping_mode(found, chat)
+    return cfg_path
+
+
 def main(argv, build_engine, start) -> int:
     """The Qwen3.6 setup.  `build_engine` and `start` are metal/setup_mac.py's (the engine build and the server start
     are the same for every model on a Mac)."""
@@ -207,21 +235,20 @@ def main(argv, build_engine, start) -> int:
     if not (pack / "tokenizer" / "vocab.json").exists():
         pack.mkdir(parents=True, exist_ok=True)
         S.run([sys.executable, str(TERMINAL / "tools" / "strata_tokenizer.py"), "--gguf", str(gguf), "--out", str(pack)],
-              env=dict(os.environ, **S.gguf_py_env()))
+              env=dict(os.environ))
     S.ok(f"tokenizer: {pack / 'tokenizer'}")
 
     # ---- 7. the config, the start script
     S.step(7, "writing the start script")
-    port = a.port or 8080
-    cfg = run_config(exe, gguf, pack / "tokenizer", model, ctx, port, data / f"strata-{tag.lower()}.log")
+    cfg = run_config(exe, gguf, pack / "tokenizer", model, ctx, a.port or 8080, data / f"strata-{tag.lower()}.log")
     if a.host:
         cfg["host"] = a.host
     if a.api_key:
         cfg["api_key"] = a.api_key
     if a.browser is not None:
         cfg["open_browser"] = a.browser
-    cfg_path = ROOT / f"strata-{tag.lower()}.json"
-    S.write_config(cfg_path, cfg)
+    cfg_path = save_config(a, f"strata-{tag.lower()}.json", cfg)
+    port = cfg["port"]                                 # this run's --port, else the earlier config's
     script = S.write_run_script(tag, cfg_path, port, cfg.get("open_browser") is not False)
     S.ok(f"start script: {script.name}")
     S.say()

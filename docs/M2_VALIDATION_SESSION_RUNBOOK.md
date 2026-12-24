@@ -120,7 +120,7 @@ gates green to schedule one), and the miss itself is a finding for the fold's ti
 ### S4 — T8-r1 ladder parity ×2 (only if T8-r1 is merged; 000688 AC 6) — ~10 min
 
 Run early at the ticket level 2026-10-20 (build `ac5e0169`, results in §5 row 6): **10/10 twice, green** —
-session #2 may skip S4/S5 or re-confirm post-merge.
+but that build still skipped a reply's last token (fixed since, see S5), so session #2 runs S4 and S5 again.
 
 ```bash
 python3 tools/qwen35/q36_solo_gate.py --exe ./build-metal/strata \
@@ -149,14 +149,16 @@ python3 tools/qwen35/q36_prefix_reuse.py --exe ./build-metal/strata \
 ```
 
 Expected: the tool drives three engine processes itself and prints per-scenario counts + JSON. Base set —
-R1 `reused 0`; R2 (strict extension) `reused = |P|+|G1|`, the T0 delta-only path; R3 (divergence restore)
+R1 `reused 0`; R2 (strict extension) `reused = |P|+|G1|-1`, the T0 delta-only path; R3 (divergence restore)
 `reused = |P|`; R4 (exact re-send) `reused = |P|`, read 0, tokens == R1's; R5 (early divergence)
 `reused 0`; a fresh-process R3 byte-matches the in-session R3 (the restore rebuilds exact state). `--mtp`
 set — the kept tokens still match the fresh full evaluation, and R4 still reproduces R1. RESET A/B
 (`STRATA_Q36M_PREFIX_RESET=1`, the tool's third process) — R3/R4/R5 read fully again (`reused 0`; R2 keeps
-the T0 extension) and its R3 matches the fresh R3 (reset and restore agree on the tokens). R2's `reused`
-count carries the phantom stop token's signature — recorded as the follow-up ticket's evidence, not fixed
-here.
+the T0 extension) and its R3 matches the fresh R3 (reset and restore agree on the tokens). R2's count is one
+below `|P|+|G1|` because a reply's last token is shown but never fed to the model: R2 reads it first. (With
+`--mtp` a reply that ends inside a verify window has fed it, and the count is `|P|+|G1|`.) Older builds
+reported `|P|+|G1|` and skipped that token. This is fixed in the code and not yet confirmed on a loaded
+model: the tool's `R2_*` checks (R2 and its re-send against a full read of the same prompt) are to confirm it.
 Abort: tool missing → skip the T8 tenant, record "not landed"; a count pattern that contradicts the above
 → stop — it is a bug finding, not a measurement to record as pass.
 
@@ -206,7 +208,7 @@ paragraph; T8's counts → §2.2; scoreboard edits → review §11), naming this
 | 3 | A/B verdict (S2/S2d) | fold-on ÷ fold-off decode ratio; band per review §7 block 2 (≥1.5× schedule the flip behind the soak / 1.2–1.5× keep opt-in, record / <1.2× kill the KV-traffic hypothesis, §12.2) | the recorded decision line **feeding** the headline "Decode, 11.3k depth" cell (that cell stays pending E2 — the A/B is its decision input, not its measurement) | |
 | 4 | Gate-2 parity (S3) | `identical: 10 of 10` (or the miss) | the fold's §8 gate record on this build/day — the flip decision's required-green line | |
 | 5 | T9-r1 (cited — no re-run) | dispatches 11,210 → 1,610; TTFT 80.4 → 79.4 s | "Dispatches per 512-token chunk" — **already filled** (PR #13; `docs/QWEN36_METAL.md` §6's multi-row bullet) | 11,210 → 1,610 |
-| 6 | T8 ladder + reuse (S4/S5) | reused/read per scenario; parity verdicts; checkpoint bytes | not a §11 row — lands in `docs/QWEN36_METAL.md` §2.2's measured record + ticket 000688 (the proceed/stop decision is review §7 block 3's) | **run early at the ticket level 2026-10-20** (build `ac5e0169`, ticket chat paste): ladder `identical: 10 of 10` ×2; checkpoint slot 66.9 MB; R2 reused 111/123 (delta-only, read 12 — carries the phantom's count signature), R3 reused 63 / read 36 and **bit-identical to fresh** (plain and `--mtp 2 --draft-vocab 8192`), R4 read 0 and == R1's reply, R5 full reset; A/B reads fully again, its R3 == fresh R3. Session #2 may skip S4/S5 or re-confirm post-merge |
+| 6 | T8 ladder + reuse (S4/S5) | reused/read per scenario; parity verdicts; checkpoint bytes | not a §11 row — lands in `docs/QWEN36_METAL.md` §2.2's measured record + ticket 000688 (the proceed/stop decision is review §7 block 3's) | **run early at the ticket level 2026-10-20** (build `ac5e0169`, ticket chat paste): ladder `identical: 10 of 10` ×2; checkpoint slot 66.9 MB; R2 reused 111/123 (delta-only, read 12 — carries the phantom's count signature), R3 reused 63 / read 36 and **bit-identical to fresh** (plain and `--mtp 2 --draft-vocab 8192`), R4 read 0 and == R1's reply, R5 full reset; A/B reads fully again, its R3 == fresh R3. That build predates the last-token fix (S5): session #2 runs S4 and S5 again |
 | 7 | T10 histogram (S6) | rows per expert, one 512-token chunk | review §13's T10-threshold data (not a §11 cell) | |
 | 8 | E1 (S7) | screenshot: spec-type/n_draft, n_ctx/fit | "MTP in the benchmark session" — the one-capture cell | |
 

@@ -80,6 +80,10 @@ and the model card on Hugging Face, read 2026-12-20.
 - **Tokens.** BOS 1, EOS `[2, 11]`, pad 0.
 - **Chat template.** Reasoning in `<think>…</think>`, `enable_thinking` on by default, `truncate_history_thinking`.
   Tool calls `<tool_call>…</tool_call>` with `<function>` and `<parameter>` inside.
+- **Sampling.** The model card's server example sets temperature 1.0, top_p 0.95 and no top_k (read 2026-12-23).
+  Strata uses these when nobody names a value: not the request, not the Chat settings, not the run config. The
+  releases up to `v0.2.38-mbp.rtx.1` used temperature 0.6 there, and called it the card's. To keep 0.6, put
+  `"sampling": {"temperature": 0.6}` in the model's run config.
 - **Weights.** BF16 safetensors, 13 shards, 6,243 tensors, under `backbone.layers.N.mixer.*`.
 
 ## What the fork has, from reading the source
@@ -279,6 +283,11 @@ STOP arrive mid-request at all; `QUIT`/`EXIT` cancel the running request first, 
 `--serve` is put on the command line by the launcher (server.py's spawn), so the kind's `engine_args` returns
 the config's arguments without it - a config that stores the flag does not get it doubled.
 
+The engine samples with `temperature`, `top_p`, `top_k` and `seed` only, so `logprobs`, a `min_p` above 0 and a
+repetition, frequency or presence penalty are refused with an error that names the option, whether the request or
+the run config's `sampling` block asks for it; a value that changes nothing (`min_p` 0, a penalty of 0,
+`repetition_penalty` 1) passes.
+
 When a request resumes from the prefix cache (a ring or host-snapshot hit), the engine also prints the family's
 `RESUME <n>` line on stdout before its first `PP`/`T` line (`n`: the prompt tokens the cache already held; a
 miss prints nothing), and the request's `DONE` line carries the family's appended fields: `DONE ... <finish> 0 0
@@ -363,16 +372,31 @@ The Terminal picks these knobs up, so you never hand-edit a run config to use th
 
 - `strata launch --family cascade-3 --context 256k` (or `512k`) installs and serves that context. The menu
   (the context screen in the TUI) lists 256K and 512K too. The default stays 128K, the trained context.
+- The family name is enough: Cascade-3 has one build (`Q4G32`), so `--model` is not needed. With the family name
+  alone, on a computer where Strata finds no NVIDIA card (a Mac, an AMD or Intel PC), the launch says that the model
+  is not offered there and stops. It does not take another model.
 - With no format named, a serve **above** the trained 131K runs the quantized KV (`--kv-dtype q8 --elastic-kv on`
   in the run config: the BF16 planes would cost 1.5-3 GiB there). At 131K and below nothing changes - the exact
   flags the measured numbers used.
 - The format is a choice: `strata launch --family cascade-3 --kv q8` (also `fp8`, `bf16`, `q8_0`, `fp16` - the
   words other families use map onto it), or press `m` on the context screen and cycle BF16 / Q8 / FP8. Changing it
   re-runs setup and rewrites the run config, like a context change does. setup.py also takes `--kv-dtype` directly.
+- What you add to the run config yourself stays when setup runs again: MCP servers, API keys, the address and port,
+  sampling, and engine options such as `--vram-experts-mb`. The context, the KV format, the KV ladder and the path of
+  the model file are the setup run's choice, also when you changed them in the file. The earlier file is kept as
+  `<name>.json.bak`, and setup says what it kept.
+- You have the pack already? `strata launch --family cascade-3 --model-path FILE.c3q` (or setup's `--gguf-dir FILE.c3q`;
+  the folder works too) uses your file where it is. Strata reads its header and checks that the file is whole, then says
+  that it uses it. It never moves, changes or deletes it. A later setup run finds it again through the run config. Only
+  the small tokenizer files are downloaded.
 - The conversation-snapshot budget scales itself on high-RAM hosts: from 32 GB of RAM, setup writes
   `STRATA_C3_HOST_SNAP_MB=4096` into the run config, so a 512K snapshot (about 1,608 MiB on q8, 3,120 MiB on
-  bf16) fits cleanly instead of being refused by the 2,048 default. Your own exported `STRATA_C3_HOST_SNAP_MB`
-  always wins. The numbers: 128K 0.75 GiB / 0.38 GiB, 256K 1.50 / 0.76, 512K 3.00 / 1.52 (bf16 / q8, per slot).
+  bf16) fits cleanly instead of being refused by the 2,048 default. If you have exported your own
+  `STRATA_C3_HOST_SNAP_MB` when setup runs, setup writes none, and the engine reads what is exported when the
+  server starts. Once the run config holds a value, that value wins: exporting another one later changes nothing.
+  To change it then, name it at the start: `strata launch --family cascade-3 --set STRATA_C3_HOST_SNAP_MB=8192`.
+  Or run setup again with yours exported. The numbers: 128K 0.75 GiB / 0.38 GiB, 256K 1.50 / 0.76, 512K
+  3.00 / 1.52 (bf16 / q8, per slot).
 - Quality past the trained 131K is unverified (the engine and the TUI say so); no speed claim exists yet for
   q8/fp8 or for 256K/512K.
 
@@ -562,6 +586,8 @@ CPU-miss MoE and the prefill CPU hybrid out; the six harness rows are the #169 r
 ids: the six harness prompts
 (above) and two chat-template conversations captured with the repository's own renderer —
 `tools/cascade3_prompts/README.md`, "The two chat-template prompts" — not a hand-written template.
+The two chat files hold the chat markers as plain text, with a `<s>` in front, and serving sends neither (found
+2026-12-23), so the two chat rows are not measurements of a served prompt. The served form was not measured.
 
 | file | positions | top-1 flips | flip % | flip min-gap (min..max) | all-position min-gap p50 | overall max_abs | overall mean_abs |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -686,6 +712,13 @@ binary. The five named suspects:
 | cuBLAS non-deterministic algorithms | the in-process double prefill is exact and fresh processes repeat bitwise, so per-process algo picks cannot be the carrier | **ruled out** |
 | reads of scratch memory not fully written | the 64-id chunk (in a 512-token scratch) is bitwise stable run to run; the 64-id run's rows differ from the 263-id run's first 64 rows starting at block 0 at 2e-5 (reduction-order scale, the GEMM shape's K-split), the input row exactly equal — a shape effect, not garbage reads | **ruled out** |
 | atomics or scatter-adds in the expert grouping | the trunk has 3 `atomicAdd` sites, all in the on-card sampler; the MoE combine sums each token's six rows in selection order; the routing top-k ids read back identically every run | **ruled out** |
+
+A correction to the routing-id evidence (2026-12-23, found by reading the code, not by a new run): when a prompt
+was longer than one chunk, each chunk's ids overwrote those of the chunk before, from the start of the routing-id
+file, and the rest of the file stayed zero. The nine-chunk prompt is nine full chunks, so that comparison covered
+its last 512 positions, not all 4,608; the one-chunk prompts were complete. The logits rows were compared at every
+position, and the outcomes above rest on those. `--parity-dump-dir` now writes every chunk's ids. The nine-chunk
+comparison was not repeated.
 
 **The single-expert A/B** (the reviewer's cleanest proof, throwaway test under `.scratch/ab/`, one random
 Q4G32 expert + one activation row through both roads): the card chain (`c3_q4g32_cuda_gemv` up ->
@@ -839,17 +872,24 @@ sampled requests. Pack: `kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata`
 
 ## Where prefill time goes, by block kind (2026-12-23)
 
-Machine: the Helix sandbox RTX 4000 SFF Ada 20 GB (`sm_89`, CUDA 13.0.2) — not the 5060 Ti, where
-Cascade-3 prefills 525 → 356 tok/s from 4,096 → 32,768 while NemoChonk Compact stays flat at
-1,092-1,233 tok/s (`docs/chudmax-sessions/2026-12-23.md`); NemoChonk activates more parameters per
-token (A7B vs A3B), so "less work" is not the explanation. Command:
+Machine: the Helix sandbox RTX 4000 SFF Ada 20 GB (`sm_89`, CUDA 13.0.2) — not the 5060 Ti. The
+question came from the 5060 Ti (`docs/chudmax-sessions/2026-12-23.md`): there a 44,303-token
+Cascade-3 prompt averaged 356 tok/s over its first 32,768 tokens and then ran out of memory.
+NemoChonk Compact read the same conversation (39,982 tokens in its tokenizer) at about 1,130 tok/s,
+and prompts of 2,999 and 12,057 tokens at 1,092 and 1,233 tok/s. NemoChonk activates more parameters
+per token (A7B vs A3B), so "less work" is not the explanation.
+
+Measured on the engine of `main` `0f6fb4ce5` (0.1.90.1; the commit is from the ticket's notes on
+the `helix-specs` branch, not from the runs' output) with local patches that are not in the tree: a
+profiler for the per-kind and per-chunk numbers, and changed constants for Table 3's 1,024 row. So
+these tables cannot be made again from a commit alone. The driver version was not written down.
+Command:
 `STRATA_CPU_EXPERTS=0 STRATA_CPU_PREFILL_MAX_TOKENS=0 strata-cascade3 --serve --pack
 cascade3-q4g32-bf16trunk.c3q --ctx 65536`, then stdin `GEN 1 seed=77 <ids>`; ids are the engine's
-own parity LCG (`c3_main.cpp:3031`), 4,608 and 32,768 long. A profiler patch
-(`STRATA_C3_BLOCK_PROF=1`) wraps every block kind's segments in CUDA events on the engine's stream
-and prints one line per chunk; it is an uncommitted
-measurement patch (like "Host syncs in prefill" above) and the committed tree of this section is
-docs-only. Events measure queue-to-finish on the stream, not pure kernel time; copy events ride
+own parity LCG (the default prompt of `--prefill-parity`, seed `0x2545F4914F6CDD1D`), 4,608 and
+32,768 long. The profiler patch (`STRATA_C3_BLOCK_PROF=1`, a switch no committed build has) wraps
+every block kind's segments in CUDA events on the engine's stream and prints one line per chunk.
+Events measure queue-to-finish on the stream, not pure kernel time; copy events ride
 whichever stream the copy is on, so copy time overlaps compute and shares need not add to 100%.
 Three fresh-process runs per number below (medians); the profiler costs +1.4% (unset 5,072 /
 5,103 / 5,082 ms, set 5,173 / 5,144 / 5,155 ms on the 4,608-token prompt) — under the 2% gate, so
@@ -896,25 +936,29 @@ Per-chunk tok/s across the 32,768-token prompt (stock chunk 512, median of 3): 1
 ms/chunk at position 1,024 → 1,376 at 32,768, linear); Mamba-2 (85-91) and the resident GEMMs
 (196-242) stay flat.
 
-The chunk knob is three compile-time constants with no flag: `kC3ServePrefillChunk = 512`
-(`c3_main.cpp:2368`), `kC3GpuPrefillMaxTokens = 512` (`c3_gpu_engine.hpp:563`), and the serve
-loop's 1,024-token checkpoint grid clip. Testing 1,024 meant locally patching those constants
-(plus the scratch budget 192 → 384 MiB and `kGpuScratchBytes` 240 → 432 MiB), uncommitted like
-the profiler:
+At that commit the chunk knob was three compile-time constants with no flag:
+`kC3ServePrefillChunk = 512` (`c3_main.cpp`), `kC3GpuPrefillMaxTokens = 512`
+(`c3_gpu_engine.hpp`), and the serve loop's 1,024-token checkpoint grid clip. (It is an option now:
+the next section.) Testing 1,024 meant locally patching those constants (plus the scratch budget
+192 → 384 MiB and `kGpuScratchBytes` 240 → 432 MiB), uncommitted like the profiler:
 
 | chunk | 4,608 median | tok/s | 32,768 | tok/s | pool slots the engine printed |
 | --- | --- | --- | --- | --- | --- |
 | 512 (stock) | 5,082 (profiler off) | 907 | 69,656 | 470 | 2,592 |
 | 1,024 (constants patched, uncommitted) | 4,703 | 980 | 61,974 | 529 | 2,510 |
 
-+9.6% at 4,608 and +12.4% at 32,768 for 82 fewer pool slots. NemoChonk runs 1,024-4,096 chunks
-on this class of card.
++8.1% at 4,608 (4,703 against 5,082 ms) and +12.4% at 32,768 for 82 fewer pool slots. This section
+said +9.6% at 4,608 before: that is against 5,155 ms, the 512 median with the profiler on. The
+ticket's plan had the profiler on for every run, but its results do not say whether it was on for
+the 1,024 runs or for the two 32,768 medians. If it was on for the 1,024 runs, +9.6% is the
+like-for-like figure.
+NemoChonk runs 1,024-4,096 chunks on this class of card.
 
 ### How NemoChonk does the same three things (read, not copied)
 
 - **Grouped MoE prefill on tensor cores.** The grouped prefill experts path
   (`ncx_expert_grouped.inc`, TF32 mma grouped by expert; `ncx_expert_grouped_i8.inc`, INT8
-  mma.sync m16n8k32 — the task's `ncx_iq_experts.cuh` name does not exist in this tree) runs all
+  mma.sync m16n8k32; `ncx_iq_experts.cuh` was not in the tree then and was not read) runs all
   experts' rows for a chunk through one grouped mma pass instead of per-group GEMM calls. Upstream
   measured it where it applies: 3090 4096-token prefill 745 → 1,192 tok/s, DGX Spark 181 → 884
   (`ncx_arch.hpp`, measured table). Cascade-3 has no equivalent: it runs a dequant pass plus two
@@ -922,14 +966,14 @@ on this class of card.
   attack at most: the resident-GEMM share (57% of a 4,608 prefill, 22% at 32,768).
 - **Prefill chunk auto-scaling by VRAM headroom.** NemoChonk picks a per-class `default_tmax`
   (2,048 for Ada and small Blackwell, measured "prefill 32K +15%, decode -2%" on the 5060 Ti
-  class) and clamps it down when the plan is tight (`ncx_main.cu:1529-1553`: auto Q8_0 KV →
+  class) and clamps it down when the plan is tight (`plan_tight` in `ncx_main.cu`: auto Q8_0 KV →
   Tmax 512 → auto Q4_0 KV → Tmax 256); its pool prefill defaults to 4,096 (`NCX_PP_CHUNK`).
-  Cascade-3's chunk is one fixed 512 with no headroom coupling. Table 3's knob row sizes the
-  ceiling of the simplest version: +9.6% / +12.4% measured for a fixed 1,024.
+  Cascade-3's chunk was one fixed 512 with no headroom coupling at that commit. Table 3's knob row
+  sizes the ceiling of the simplest version: +8.1% / +12.4% measured for a fixed 1,024.
 - **Borrowing hot expert slots for prefill staging ("[pp-pool]").** For a prefill, NemoChonk
   evicts the coldest hot slots and carves the big-chunk row scratch out of their VRAM, so every
   expert streamed over PCIe serves 4,096 rows instead of the decode-time Tmax, and the first
-  decode step puts the same slots back (`ncx_main.cu:522-545`, log lines at 2886-2957).
+  decode step puts the same slots back (`Engine::pp_begin` and `Engine::pp_end` in `ncx_main.cu`).
   Cascade-3 allocates its row scratch once at init and never borrows pool VRAM for it; on a
   16 GB-shaped pool the streaming cost is the measured room-limited delta (28% at 4,608), which
   a borrow path plus a bigger chunk attacks.
@@ -949,7 +993,7 @@ an architecture force — its ceiling is the Mamba-2 share, 8% at 32,768 / 15% a
 
 Follow-up tickets, ranked by the share of prefill time they attack (no speed promise in any):
 
-1. Raise or auto-scale the serving chunk (the constants above; measured +9.6% / +12.4% as a
+1. Raise or auto-scale the serving chunk (the constants above; measured +8.1% / +12.4% as a
    local patch). Attacks the per-chunk overheads and the streaming amortization.
 2. Grouped/tensor-core resident-expert prefill (or dequant-once per chunk). Attacks the
    resident-GEMM share: 57% at 4,608, 22% at 32,768.
@@ -1148,6 +1192,28 @@ On these numbers the two affine formats do not earn GPU kernels: even the 3.5-bp
 would have to change before trying again is the code assignment, not the machinery: a format whose
 codes fit these weight distributions better (the Lloyd-Max table format, part 2's experiment) and
 - if that lands close - a mixed-by-role split judged on part 2's own numbers. No promise.
+
+What we measure first, and the plan for our own quantization: [CASCADE3_QUANT_ROADMAP.md](CASCADE3_QUANT_ROADMAP.md).
+
+## Page-aligned routed experts: `--align-experts` (2026-12-23)
+
+`c3_quantize --align-experts 16384` starts each routed expert (its two matrices, back to back) on a file
+offset that is a multiple of 16,384 bytes. 16 KiB is one memory page on Apple Silicon, so the Metal engine,
+which maps the pack and wraps its matrices without copying them, can wrap one buffer per expert that
+starts at the expert's first byte; it is also a multiple of Linux's 4 KiB page. The flag is off by default,
+and the default pack is the same file as before, byte for byte. With it only zero bytes are added. The pack
+header keeps its 8 zero reserved bytes - nothing about the flag is recorded - because a reader needs none
+of it: every tensor's offset comes from the table. An engine built before the flag therefore loads an
+aligned pack unchanged. Proof, on the sandbox: a `strata-cascade3` built from main before the branch
+(`f0a607099`, the strict 8-reserved-bytes reader the releases ship) opened both test packs - plain and
+aligned - past header and table, and stopped only at the first tensor's shape, which the synthetic pack
+deliberately gets wrong. (The v0.2.38 reader could not take this road: its CPU binary predates
+`--logits-dump`, the flag the test drives it with.)
+
+Cost, by arithmetic, not measured: under 16 KiB of padding per expert and 2,944 routed experts, so under
+46 MiB on the 19.51 GiB pack. Likely about 20 MiB: one Q4G32 expert is 5,612,544 B (342 pages and 9,216 B),
+so an expert that follows another one pads 7,168 B. `--dry-run` prints the exact figure. **Not run:** the
+real pack with the flag, and any GPU run of an aligned pack. The Metal reader does not use the alignment yet.
 
 ## Status
 

@@ -384,6 +384,8 @@ def settings_from_args(a: argparse.Namespace, catalog=None) -> tuple[S.LaunchSet
         s.family = a.family
         if S.is_hy4_gguf(s) and not s.model:
             s.model = "Q4_K_M"
+    elif a.family == "cascade-3":                            # kingdonb fork: one build, so the family alone names it (apply_defaults fills it in)
+        s.family = a.family
     if a.data_dir:
         from strata_control import folders
         found = folders.problem(a.data_dir)
@@ -581,6 +583,12 @@ def apply_defaults(s: S.LaunchSettings, catalog) -> tuple[S.LaunchSettings, list
         s.model = nemochonk_fit.recommend(vrams, comp.ram_gb or 0, unified=unified, mac=mac,
                                           vision=s.vision not in ("off", "no"),
                                           ram_available_gib=ram_avail)
+    if s.family == "cascade-3" and not s.model and not s.model_path:         # kingdonb fork: the family has one build, and its engine is a CUDA program
+        from strata_control import cascade3_family
+        s.model = cascade3_family.DEFAULT_BUILD
+        if not any(str(card.get("vendor") or "nvidia").lower() == "nvidia" for card in comp.gpus):      # a Mac, an AMD or Intel PC, no card: said here, never another model
+            notices.append(S.Notice("error", f"{cascade3_family.TITLE} is not offered on this computer: its engine runs on NVIDIA graphics cards, and Strata found none here.",
+                                    "Name another model with --model (strata launch --help lists them)."))
     if s.family == "glimmer" and not s.model and not s.model_path:
         from strata_control import glimmer_fit
         cards = comp.usable_gpus

@@ -566,6 +566,8 @@ def main() -> int:
                 raise SystemExit(f"missing tools module: {item}")
             shutil.copy2(src, tools_dir / item)
         installer = None if args.no_installer else add_installer(root)
+        if (REPO / "LICENSE").is_file():    # Strata's own licence (the context of docker/build.sh has none)
+            shutil.copy2(REPO / "LICENSE", root / "LICENSE")
         (root / "VERSION").write_text(version + "\n", encoding="utf-8")
         # the commit the archive was built from: `strata bench run` records it (an archive has no .git to ask)
         if commit:

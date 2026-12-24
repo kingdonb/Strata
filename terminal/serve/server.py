@@ -387,6 +387,7 @@ from serve import nemochonk_kind  # noqa: E402
 from serve import nemochonk_dialect  # noqa: E402
 from serve import nemochonk_images  # noqa: E402
 from serve import cascade3_kind  # noqa: E402
+from serve.frontend import _text_of  # noqa: E402  (Cascade-3's tool results)
 from serve import muse_kind  # noqa: E402
 from serve import muse_dialect  # noqa: E402
 from serve import dsv41_kind  # noqa: E402
@@ -990,6 +991,7 @@ class StrataEngine:
     silence_s = ENGINE_SILENCE_S         # #481: main() sets the config's engine_silence_s (survives restart())
     silent_note = None                   # #481: why the server ended a silent engine (death_note says it)
     gpu_busy = None                      # #1317: () -> bool, "the GPU is working" (the telemetry's reading); a GPU at work is not frozen
+    line_at = 0.0                        # #1317: when the engine last printed a line, for any request (_pump)
     last_err = None                      # #997: an ERR that was its last stdout line (death_note says it)
     batch = 0                            # --batch: the engine's batch slots (0: one request at a time)
     _ctl_mode = _RequestOwned()          # the request that has the control lines: solo / batch (see _RequestOwned)
@@ -1275,7 +1277,7 @@ class StrataEngine:
             self.batch = raw_batch
         if self.dsv41_multi > 1:
             self.batch = self.dsv41_multi
-        if asked and self.batch != asked and not (asked == 1 and self.batch == 0 and self._is_glimmer_engine()):
+        if asked and self.batch != asked and not (asked == 1 and self.batch == 0 and (self._is_glimmer_engine() or self.cascade3_engine)):   # Cascade-3: setup writes --slots 1 into every config and the engine reports slots=, never batch_slots, so "1 asked" is no mismatch
             print(f"[strata] parallel requests: {asked} asked, the engine runs {self.batch or 'one at a time'} "
                   "(its log says why)", flush=True)
         _bg = args[args.index("--batch-groups") + 1] if "--batch-groups" in args else "default"
@@ -1376,6 +1378,8 @@ class StrataEngine:
         log = getattr(self, "log", None)                # retain this process's log across a restart
         line = None
         for line in proc.stdout:
+            if self.proc is proc:                       # (not a late line of the engine before a restart)
+                self.line_at = time.monotonic()
             # stderr already reaches the log; native ERR diagnostics use the protocol pipe.
             if line.startswith("ERR ") and log not in (None, subprocess.DEVNULL):
                 try:
@@ -1995,13 +1999,9 @@ class StrataEngine:
         line here, for the request itself (its own lines: the engine's is shared by the slots' readers)."""
         stopped = False
         beat = time.monotonic()
+        since, stall_s, stall_state = beat, ENGINE_STALL_S or 0.0, {}   # #1317: the frozen-engine check
         held = NO_LINE                               # a line read while looking for a token's LP line
         lines_q = self.lines if lines_q is None else lines_q   # #4451: the request's own engine's lines (a restart makes new ones)
-        # #1317 on the --batch path: the frozen-engine watchdog generate() has.  Without it an engine that froze here
-        # (a CUDA error whose exit hung) held the request, and every later one, for good, a heartbeat every 10 s.
-        stall_s = ENGINE_STALL_S or 0.0
-        stall_state: dict = {}
-        heard = time.monotonic()
 
         def send_stop():
             if lines_q is self.lines:               # (a STOP to the engine that replaced this one would stop another request)
@@ -2020,15 +2020,13 @@ class StrataEngine:
                         stopped = True
                     if on_quiet is not None:
                         on_quiet()
-                    if stall_s > 0 and lines_q is self.lines:   # (only this request's own engine is ever ended)
-                        self._stall_check(heard, stall_state, stall_s)
+                    if stall_s > 0 and lines_q is self.lines:   # (never the engine that replaced this request's)
+                        self._stall_check(since, stall_state, stall_s, silence_limit=False)
                     if time.monotonic() - beat >= 10.0:
                         beat = time.monotonic()
                         yield None
                     continue
-            beat = heard = time.monotonic()
-            if stall_state:
-                stall_state.clear()
+            beat = time.monotonic()
             if line is None:
                 raise self._engine_died()
             if not line.startswith(("PP ", "INFO")):
@@ -2118,33 +2116,25 @@ class StrataEngine:
         a request that had failed for the whole 300 s (#1012), or read the lines of the engine that replaced it.
         `timeout` (DRAIN_TIMEOUT_S) is a NO-PROGRESS limit: it counts from the last line the engine wrote, so an engine that
         is still talking (PP / T lines of a read or a decode it was told to stop but has not yet) is never given up on;
-        only one that says nothing for that long is."""
+        only one that says nothing for that long is.  A frozen engine (#1317) is ended sooner, after ENGINE_STALL_S."""
         wait_s = self.DRAIN_TIMEOUT_S if timeout is None else timeout
         end = time.monotonic() + wait_s
         lines_q = self.lines if lines_q is None else lines_q
-        # #1317: a FROZEN engine (no line, no CPU, no I/O, GPU idle for ENGINE_STALL_S) will never give the line: it is
-        # ended then, not after DRAIN_TIMEOUT_S and the quarantine's QUARANTINE_S on top (15 minutes in all).  Only the
-        # request's own engine (born), and only while it is still the current one.
-        stall_s = (ENGINE_STALL_S or 0.0) if born is not None else 0.0
-        stall_state: dict = {}
-        heard = time.monotonic()
+        since, stall_s, stall_state = time.monotonic(), ENGINE_STALL_S or 0.0, {}
         while time.monotonic() < end:
             if born is not None and (self.gen != born or not self.alive()):
                 return None
             try:
                 line = lines_q.get(timeout=max(0.1, min(1.0, end - time.monotonic())))
             except queue.Empty:
-                if stall_s > 0 and self.gen == born and lines_q is self.lines:
+                if stall_s > 0 and self.gen == born:         # (only the engine this request was sent to)
                     try:
-                        self._stall_check(heard, stall_state, stall_s)
+                        self._stall_check(since, stall_state, stall_s, silence_limit=False)
                     except EngineSilent:
-                        return None                          # ended (killed): nothing more will come
+                        return None                          # ended: the line will not come
                 continue
             if line is None:
                 return None
-            heard = time.monotonic()
-            if stall_state:
-                stall_state.clear()
             end = time.monotonic() + wait_s                  # any line is progress
             if line.startswith("DONE"):
                 self._parse_done(line)
@@ -2842,8 +2832,8 @@ class StrataEngine:
                             with self.slot_cv:
                                 if self.pick_slot(prompt, patience_until=patience) is None:
                                     if (ENGINE_STALL_S or 0) > 0 and time.monotonic() - admit_since >= ENGINE_STALL_S:
-                                        # the stall check of #1317 only watches a request on the control lines; one
-                                        # waiting here is covered by looking for a slot nobody owns, and by saying so
+                                        # the stall check of #1317 only watches a request the engine has; one waiting
+                                        # here is covered by looking for a slot nobody owns, and by saying so
                                         if not admit_said:
                                             admit_said = True
                                             busy = [b for b, v in enumerate(self.slot_busy) if v]
@@ -2997,7 +2987,7 @@ class StrataEngine:
                             generated=len(out))
                 gen0 = len(out) - 1 if adm_tok else len(out)   # the admission's own token: the slot feeds it first
                 going_solo = False
-                slot_heard, slot_stall = time.monotonic(), {}   # #1317: a slot of a frozen engine is ended too
+                since, stall_s, stall_state = time.monotonic(), ENGINE_STALL_S or 0.0, {}   # #1317: the frozen-engine check
                 while True:
                     try:
                         line = sq[slot].get(timeout=10.0)
@@ -3008,19 +2998,14 @@ class StrataEngine:
                         if cancel.is_set() and not stop_sent:
                             self._send_for(born, f"BSTOP {slot}")
                             stop_sent = True
-                        if (ENGINE_STALL_S or 0) > 0:
-                            # the engine as a whole: a slot left waiting while another request reads its prompt sees the
-                            # engine working (CPU, GPU), so it is never ended for that
+                        if stall_s > 0:
                             try:
-                                self._stall_check(slot_heard, slot_stall, ENGINE_STALL_S)
+                                self._stall_check(since, stall_state, stall_s, silence_limit=False)
                             except EngineSilent:
-                                phase = "none"              # ended: nothing to BSTOP or wait for
+                                phase = "none"              # ended: nothing to BSTOP
                                 raise
                         yield None
                         continue
-                    slot_heard = time.monotonic()
-                    if slot_stall:
-                        slot_stall.clear()
                     if line is None:
                         phase = "none"
                         raise self._engine_died()
@@ -3736,10 +3721,15 @@ class StrataEngine:
         except Exception:  # noqa: BLE001 - psutil missing, the process gone, no permission: no reading
             return None
 
-    def _stall_check(self, heard: float, state: dict, stall_s: float) -> None:
+    def _stall_check(self, heard: float, state: dict, stall_s: float, silence_limit: bool = True) -> None:
         """#1317: called while the engine is silent.  Takes a baseline soon after the last line, and at stall_s of silence
-        compares: no CPU and no I/O in all that time -> the engine is ended (EngineSilent); work going on -> one warning."""
-        age = time.monotonic() - heard
+        compares: no CPU and no I/O in all that time -> the engine is ended (EngineSilent); work going on -> one warning.
+        `heard`: the caller's last line, or the start of its wait.  Any line the engine printed after that, also one for another
+        request, starts the time again.  `silence_limit`: engine_silence_s applies to the caller, so the warning names it."""
+        if self.line_at > state.get("heard", heard):
+            state.clear()
+            state["heard"] = time.monotonic()
+        age = time.monotonic() - state.get("heard", heard)
         if state.get("base") is None:
             state["base"] = self._activity()
             return
@@ -3757,8 +3747,9 @@ class StrataEngine:
             state["base"], state["next"] = now, age + stall_s
             if not state.get("warned"):
                 state["warned"] = True
-                print(f"[strata] the engine has said nothing for {age:.0f} s but is still working; it is not ended (the "
-                      "limit is engine_silence_s). If it is stuck, \"engine_silence_s\" can be set lower.", flush=True)
+                print(f"[strata] the engine has said nothing for {age:.0f} s but is still working; it is not ended"
+                      + (" (the limit is engine_silence_s). If it is stuck, \"engine_silence_s\" can be set lower."
+                         if silence_limit else "."), flush=True)
         else:
             state["next"] = float("inf")   # no reading (psutil missing): nothing to decide on
 
@@ -5513,6 +5504,7 @@ def refuse_for_split(engine, req: dict) -> None:
     inkling_kind.refuse(engine, req)
     ling32_kind.refuse(engine, req)
     nemochonk_kind.refuse(engine, req)
+    cascade3_kind.refuse(engine, req)
     muse_kind.refuse(engine, req)
     dsv41_kind.refuse(engine, req)
     if not getattr(engine, "split_engine", False):
@@ -6106,6 +6098,8 @@ class Service:
     def has_vision(self) -> bool:
         """Whether this server can read images: either a separate vision encoder (Flash-Next)
         or an in-process Hy4-Flash / Inkling-2-Mini / Ling-3.2-Air / Qwen4 (strata-q4-lite) engine that reported `images=1`."""
+        if isinstance(getattr(self, "engine", None), RemoteEngine):
+            return self.engine.images               # --engine remote: what the engine host's /health said of its model
         if self.vision is not None:
             # A Strata engine started without --vision refuses every picture ("this engine was started without
             # --vision"): a start rule can take the switch out after the reader was made from the config's "vision"
@@ -7029,6 +7023,8 @@ class Service:
             "concurrency": {"serving": max(1, int(getattr(self.engine, "batch", 0) or 0)),
                             "requested": getattr(self, "requested_slots", max(1, int(getattr(self.engine, "batch", 0) or 0)))},
             "dialects": ["/v1/chat/completions", "/v1/completions", "/v1/messages", "/v1/responses"],
+            # --engine remote: the three routes this front-end delegates; raw /v1/completions is refused there (_post)
+            **({"dialects": [remote_api.OPENAI_, remote_api.ANTHROPIC_, remote_api.RESPONSES_]} if remote_api.is_remote(self) else {}),
             "vision": {"enabled": images, "available": images, "error": None},
             "image_generation": self.images.status() if self.images is not None else {"enabled": False},
             "activity": {"requests": totals["requests"] + running,
@@ -7269,6 +7265,10 @@ class Service:
                 if why is not None:
                     print(f"[strata] a picture a tool returned was left out of the prompt: {why}", flush=True)
                     content[n] = {"type": "text", "text": f"[image omitted: {why}]"}
+            if getattr(self, "cascade3", False) and not images_of([m]):
+                # Cascade-3's template writes a tool message's content as it is, so a list would reach the model as Python
+                # text.  Only here: another family's template may write something around every part of the list.
+                m["content"] = _text_of(content)
         return fetched
 
     def forget_prompt(self, ids):
@@ -9833,7 +9833,7 @@ def make_handler(svc: Service):
                     reachable = health is not None
                     self._json(200, {"status": "ok" if reachable else "degraded",
                                      "max_context": svc.reported_ctx() if reachable else None,
-                                     "model": svc.model, "family": svc.family,
+                                     "model": svc.model, "family": svc.engine.family,
                                      "images": svc.has_vision(), "api_key": bool(svc.api_key),
                                      "image_generation": False,
                                      "loaded": svc.loaded(), "service": "strata",
@@ -9985,6 +9985,16 @@ def make_handler(svc: Service):
                                            "message": f"this front-end delegates the engine at "
                                                       f"{svc.engine.redacted_url()}; this control belongs to the "
                                                       "engine host"}})
+                return
+            if remote_api.is_remote(svc) and path == "/v1/completions":
+                # Raw completions are not delegated: the route would tokenize with this front-end's own tokenizer and
+                # call an engine it does not have.  A 400, as the logprobs refusal on the delegated chat route, not the
+                # controls' 503 above: a client retries a 503, and this call never works here.  Answered before the
+                # admission count and the monitor record, so a refused call leaves no trace in either.
+                message = ("this front-end delegates /v1/chat/completions, /v1/messages and /v1/responses to the engine "
+                           f"at {svc.engine.redacted_url()}; send a raw /v1/completions request to the engine host itself")
+                print(f"[strata] 400 invalid request: {message}", flush=True)
+                self._json(400, {"error": {"type": "invalid_request_error", "message": message}})
                 return
             if path == "/settings":
                 self._settings()
@@ -12161,7 +12171,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         for flag in ("--gpu", "--parallel", "--batch-groups", "--replicas", "--split-serve", "--lazy",
                      "--idle-unload", "--min-free-vram-mib", "--before-load", "--slot-save-path",
                      "--batch-telemetry", "--no-batch-telemetry", "--script", "--script-cycle",
-                     "--script-delay", "--tokenizer"):
+                     "--script-delay", "--tokenizer", "--opencc"):
             if flag in used_flags:
                 ap.error(f"--engine remote delegates the engine: {flag} belongs to the engine host")
     from strata_control import retired
@@ -12463,6 +12473,14 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             opencc_spec = (ROOT / "serve/server_parts/opencc.txt").read_text(encoding="utf-8").strip()
         except OSError:
             pass
+    if a.engine == "remote" and opencc_spec and opencc_spec.lower() not in ("off", "none", "false", "0"):   # (the off words of the check below)
+        # The delegated routes never pass through this server's filter (Service._run_opencc), so it is not built and
+        # no banner says it is on.  The --opencc flag is refused above with the engine host's other flags; a config
+        # key, $STRATA_OPENCC or opencc.txt set for a local start must not stop the front-end (that list refuses no
+        # config key), so they get this one line instead.
+        print(f"[strata] OpenCC output filter ({opencc_spec}) is not applied: this front-end delegates generation, "
+              "so the filter belongs to the engine host", flush=True)
+        opencc_spec = ""
     if opencc_spec and opencc_spec.lower() not in ("off", "none", "false", "0"):
         try:
             svc.opencc = open_converter(opencc_spec)

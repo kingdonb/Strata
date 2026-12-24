@@ -400,6 +400,8 @@ def footprint(cfg: dict, config: Path | None = None) -> Footprint:
             fp.mmproj = Path(v)
         fp.pictures_wanted = True
     fp.data_dir = data_dir_of(fp)
+    if fp.weights and fp.weights[0].suffix.lower() == ".c3q":      # kingdonb fork: Cascade-3's --pack is the model file, the person's own in any folder; Strata's folder is the one with its tokenizer
+        fp.pack, fp.data_dir = None, data_dir_of(Footprint(weights=[Path(cfg.get("tokenizer_dir") or fp.weights[0])]))
     return fp
 
 

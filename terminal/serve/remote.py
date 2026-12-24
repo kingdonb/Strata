@@ -12,12 +12,20 @@ parsing and tool-call parsing and answers with structured deltas:
   POST /v1/responses         -> upstream /v1/responses
   GET  /health /props /v1/models /slots -> the same upstream routes
 
+Not delegated: POST /v1/completions (raw text completions).  The front-end has no engine for a raw
+prompt, and the model's tokenizer is the upstream's, so server.py answers 400 and says to send the
+request to the engine host; /v1/status lists the three routes above only.  The OpenCC output filter
+(--opencc) is the engine host's as well: the delegated text never passes through this server's
+filter, so the flag is refused at start, and a config key or $STRATA_OPENCC only gets a start line
+that says the filter is not applied.
+
 Each upstream round is streamed (even for a non-streaming client: a cancelled read is a cancelled
 generation, and the upstream's own disconnect watch turns the closed connection into an engine
 cancel).  The upstream's deltas are mapped into the event protocol the local pipeline yields
 (serve.frontend.Event), so the route handlers and chunk builders are shared with the local engines.
 Nothing is answered locally when the upstream cannot be reached: every delegated route fails with
-the dialect's error shape, and the status surfaces report the outage instead of guessing.
+the dialect's error shape, and the status surfaces report the outage instead of guessing.  An answer
+whose stream closes without its end marker is the same failure, never a finished answer.
 """
 from __future__ import annotations
 
@@ -41,6 +49,8 @@ PING_S = 15.0                # an SSE keep-alive while the upstream sends nothin
 OPENAI_ = "/v1/chat/completions"
 ANTHROPIC_ = "/v1/messages"
 RESPONSES_ = "/v1/responses"
+# the upstream's tool-call markers -> the names the chunk builders read in "done"
+MARKERS = {"strata_rejected_tool_calls": "rejected_tool_calls", "strata_unread_tool_markup": "unread_tool_markup"}
 
 
 def is_remote(svc) -> bool:
@@ -65,7 +75,8 @@ class UpstreamError(RuntimeError):
 
 
 class UpstreamUnreachable(UpstreamError):
-    """The upstream could not be reached (refused, reset, timed out): a 503, never a local fallback."""
+    """The upstream could not be reached or did not finish its answer (refused, reset, timed out, closed): a 503,
+    never a local fallback."""
 
 
 class UpstreamStatus(UpstreamError):
@@ -312,6 +323,13 @@ class _UpstreamStream:
                                           f"mid-stream ({type(data).__name__})")
             yield (name, data)
 
+    def cut(self) -> UpstreamUnreachable:
+        """The error for a stream that closed without its end marker.  The upstream ends every stream by closing the
+        connection, so one whose process was killed looks like a normal end here; openai_chunks has the same rule for
+        a local engine (#3961)."""
+        return UpstreamUnreachable(f"the engine at {self.engine.redacted_url()} ended the request without a finish "
+                                   "reason: the answer is not complete")
+
     def close(self) -> None:
         if self._closed:
             return
@@ -355,12 +373,18 @@ def _finish_of(finish: str | None, cancel: threading.Event) -> str:
     return "stop" if finish in (None, "tool_calls", "function_call") else (finish or "stop")
 
 
-def _tool_arguments(text: str) -> dict:
+def _tool_arguments(text: str) -> dict | None:
+    """A call's arguments, or None when the text is not a JSON object: a call that is not whole, never one with no
+    arguments."""
     try:
         parsed = json.loads(text) if text.strip() else {}
     except ValueError:
-        return {}                                       # the upstream validated the call; never invent one
-    return parsed if isinstance(parsed, dict) else {}
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _markers(source: dict) -> dict:
+    return {name: source[key] for key, name in MARKERS.items() if source.get(key)}
 
 
 def accounted(svc, run, cancel: threading.Event):
@@ -427,8 +451,8 @@ def remote_openai(svc, req: dict, tools, mcp_names, cancel: threading.Event):
     hub = svc.mcp
     max_rounds = int(hub.settings["max_rounds"]) if (mcp_names and hub) else 1
     messages = list(req.get("messages") or [])
-    total_ct, last_pt, reasoning_tokens = 0, 0, 0
-    timings, flags = None, {}
+    total_ct, last_pt, reasoning_tokens, reused = 0, 0, 0, 0
+    timings = None
     rounds, finalizing = 0, False
     while True:
         body = _upstream_body(req, "openai", messages=messages, tools=None if finalizing else tools)
@@ -446,18 +470,18 @@ def remote_openai(svc, req: dict, tools, mcp_names, cancel: threading.Event):
             total_ct += int(outcome.usage.get("completion_tokens") or 0)
             reasoning_tokens = int((outcome.usage.get("completion_tokens_details") or {})
                                    .get("reasoning_tokens") or 0)
+            reused = int((outcome.usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
         timings = outcome.timings or timings
-        flags.update(outcome.flags)
-        run_them = bool(outcome.mcp_calls) and not outcome.own_calls and not finalizing \
-            and outcome.finish in (None, "stop", "tool_calls", "function_call") and not cancel.is_set()
+        run_them = bool(outcome.mcp_calls) and not outcome.own_calls and not finalizing and not cancel.is_set()
+        for c in outcome.unfinished + ([] if run_them else outcome.mcp_calls):
+            # announced, never run: close them in the client's view
+            yield "mcp", {"event": "result", "id": c.id, "ok": False, "skipped": True, "text": "not run",
+                          "chars": 0, "truncated": False, "ms": 0}
         if not run_them:
-            for c in outcome.mcp_calls:                 # announced, never run: close them in the client's view
-                yield "mcp", {"event": "result", "id": c.id, "ok": False, "skipped": True, "text": "not run",
-                              "chars": 0, "truncated": False, "ms": 0}
             done = {"finish": _finish_of(outcome.finish, cancel), "completion_tokens": total_ct,
-                    "prompt_tokens": last_pt, "reasoning_tokens": reasoning_tokens}
+                    "prompt_tokens": last_pt, "reasoning_tokens": reasoning_tokens, "reused": reused}
             done.update({"timings": timings} if timings else {})
-            done.update(flags)
+            done.update(outcome.flags)                  # the last round's, as run_with_mcp's done
             yield "done", done
             return
         rounds += 1
@@ -516,10 +540,10 @@ def remote_openai(svc, req: dict, tools, mcp_names, cancel: threading.Event):
 
 
 class _RoundOutcome:
-    """What one upstream round said, for the orchestrator's loop."""
+    """What one upstream round said, for the orchestrator's loop (`unfinished`: MCP calls that must not run)."""
 
     def __init__(self, finish=None, usage=None, timings=None, flags=None, mcp_calls=None, own_calls=None,
-                 text="", reasoning=""):
+                 text="", reasoning="", unfinished=None):
         self.finish = finish
         self.usage = usage
         self.timings = timings
@@ -528,13 +552,14 @@ class _RoundOutcome:
         self.own_calls = own_calls or []
         self.text = text
         self.reasoning = reasoning
+        self.unfinished = unfinished or []
 
 
 def _openai_round(stream: _UpstreamStream, cancel: threading.Event, mcp_names):
     """One upstream chat-completions round: its deltas as events, its tool calls collected by index.
     Returns a _RoundOutcome."""
     streamed = {}                                   # upstream index -> {"call", "args", "mcp"}
-    mcp_calls, own_calls = [], []
+    mcp_calls, own_calls, unfinished = [], [], []
     text, reasoning = [], []
     finish, usage, timings = None, None, None
     flags = {}
@@ -556,9 +581,7 @@ def _openai_round(stream: _UpstreamStream, cancel: threading.Event, mcp_names):
             usage = chunk["usage"]
         if chunk.get("timings"):
             timings = chunk["timings"]
-        for key in ("strata_rejected_tool_calls", "strata_unread_tool_markup"):
-            if chunk.get(key):
-                flags[key] = chunk[key]
+        flags.update(_markers(chunk))
         choices = chunk.get("choices") or []
         if not choices:
             continue
@@ -591,16 +614,22 @@ def _openai_round(stream: _UpstreamStream, cancel: threading.Event, mcp_names):
                 slot["args"] += piece
                 if not slot["mcp"]:                 # the front-end runs the MCP calls; their pieces are not streamed
                     yield "event", Event("tool_args", text=piece, call=slot["call"])
+    if finish is None and not cancel.is_set():
+        raise stream.cut()
+    # the upstream says "tool_calls" only when every call it streamed is whole (#211): after any other finish the
+    # output may have ended inside one, so none is handed on as finished and none is run
+    whole = finish in ("tool_calls", "function_call")
     for index in sorted(streamed, key=lambda x: (x is None, x)):
         slot = streamed[index]
-        call = ToolCall(name=slot["call"].name, arguments=_tool_arguments(slot["args"]), id=slot["call"].id)
+        arguments = _tool_arguments(slot["args"]) if whole else None
+        call = ToolCall(name=slot["call"].name, arguments=arguments or {}, id=slot["call"].id)
         if slot["mcp"]:
-            mcp_calls.append(call)
-        else:
+            (unfinished if arguments is None else mcp_calls).append(call)
+        elif arguments is not None:
             own_calls.append(call)
             yield "event", Event("tool_call", call=call)
     return _RoundOutcome(finish, usage, timings, flags, mcp_calls, own_calls,
-                         "".join(text), "".join(reasoning))
+                         "".join(text), "".join(reasoning), unfinished)
 
 
 def remote_anthropic(svc, req: dict, cancel: threading.Event):
@@ -615,21 +644,22 @@ def remote_anthropic(svc, req: dict, cancel: threading.Event):
         outcome = yield from _anthropic_round(stream, cancel)
     finally:
         stream.close()
-    yield "done", {"finish": _finish_of(outcome.finish, cancel),
+    yield "done", {"finish": _finish_of(outcome.finish, cancel), **outcome.extra,
                    "prompt_tokens": outcome.input_tokens, "completion_tokens": outcome.output_tokens}
 
 
 class _AnthropicOutcome:
-    def __init__(self, finish=None, input_tokens=0, output_tokens=0):
+    def __init__(self, finish=None, input_tokens=0, output_tokens=0, extra=None):
         self.finish = finish
         self.input_tokens = input_tokens
         self.output_tokens = output_tokens
+        self.extra = extra or {}                        # for "done": reused, stop_sequence, the tool-call markers
 
 
 def _anthropic_round(stream: _UpstreamStream, cancel: threading.Event):
     """One upstream /v1/messages round: its typed blocks as events.  Returns an _AnthropicOutcome."""
     blocks = {}                                     # index -> {"kind", "id", "name", "args"}
-    input_tokens, output_tokens, stop_reason = 0, 0, None
+    input_tokens, output_tokens, stop_reason, extra = 0, 0, None, {}
     for name, data in stream.events(cancel):
         if data is None:                                # ("ping", None): a keep-alive for the chunk layer
             yield "ping", None
@@ -664,25 +694,30 @@ def _anthropic_round(stream: _UpstreamStream, cancel: threading.Event):
                 entry["args"] += delta["partial_json"]
                 yield "event", Event("tool_args", text=delta["partial_json"],
                                      call=ToolCall(name=entry["name"], arguments={}, id=entry["id"]))
-        elif kind == "content_block_stop":
-            entry = blocks.get(ev.get("index"))
-            if entry and entry["kind"] == "tool_use":
-                yield "event", Event("tool_call", call=ToolCall(name=entry["name"],
-                                                                arguments=_tool_arguments(entry["args"]),
-                                                                id=entry["id"]))
         elif kind == "message_delta":
-            stop_reason = (ev.get("delta") or {}).get("stop_reason") or stop_reason
-            output_tokens = int((ev.get("usage") or {}).get("output_tokens") or output_tokens)
+            delta, usage = ev.get("delta") or {}, ev.get("usage") or {}
+            stop_reason = delta.get("stop_reason") or stop_reason
+            output_tokens = int(usage.get("output_tokens") or output_tokens)
+            extra = {"reused": int(usage.get("cache_read_input_tokens") or 0),
+                     "stop_sequence": delta.get("stop_sequence"), **_markers(ev)}
         elif kind == "error":
             err = ev.get("error") or {}
             raise UpstreamStatus(502, None, str(err.get("message") or "the engine reported an error"))
         elif kind == "message_stop":
             break
+    if stop_reason is None and not cancel.is_set():
+        raise stream.cut()
+    if stop_reason == "tool_use":                       # as in _openai_round (a cut call gets its block closed too)
+        for entry in blocks.values():
+            arguments = _tool_arguments(entry["args"]) if entry["kind"] == "tool_use" else None
+            if arguments is not None:
+                yield "event", Event("tool_call", call=ToolCall(name=entry["name"], arguments=arguments,
+                                                                id=entry["id"]))
     # the local protocol's vocabulary (anthropic_events maps it to Anthropic's stop_reason):
     # end_turn and its cousins are a normal stop, tool_use ends the turn with the call events out
     finish = {"end_turn": "stop", "stop_sequence": "stop", "max_tokens": "length", "tool_use": "stop",
               "pause_turn": "stop", "refusal": "stop"}.get(stop_reason, "stop")
-    return _AnthropicOutcome(finish, input_tokens, output_tokens)
+    return _AnthropicOutcome(finish, input_tokens, output_tokens, extra)
 
 
 def remote_responses(svc, req: dict, cancel: threading.Event):
@@ -694,10 +729,10 @@ def remote_responses(svc, req: dict, cancel: threading.Event):
                                   + (f" ({engine.last_error})" if engine.last_error else ""))
     stream = _UpstreamStream(engine, RESPONSES_, _upstream_body(req, "responses"), engine.silence_s).start()
     try:
-        finish, usage = yield from _responses_round(stream, cancel)
+        finish, usage, flags = yield from _responses_round(stream, cancel)
     finally:
         stream.close()
-    done = {"finish": _finish_of(finish, cancel), "prompt_tokens": 0, "completion_tokens": 0}
+    done = {"finish": _finish_of(finish, cancel), "prompt_tokens": 0, "completion_tokens": 0, **flags}
     if isinstance(usage, dict):
         done["prompt_tokens"] = int(usage.get("input_tokens") or 0)
         done["completion_tokens"] = int(usage.get("output_tokens") or 0)
@@ -707,9 +742,10 @@ def remote_responses(svc, req: dict, cancel: threading.Event):
 
 
 def _responses_round(stream: _UpstreamStream, cancel: threading.Event):
-    """One upstream /v1/responses round: its deltas as events.  Returns (finish, usage dict or None)."""
+    """One upstream /v1/responses round: its deltas as events.  Returns (finish, usage dict or None, the tool-call
+    markers)."""
     items = {}                                      # output index -> {"kind", "id", "name", "args"}
-    usage, finish = None, None
+    usage, finish, flags = None, None, {}
     for name, data in stream.events(cancel):
         if data is None:                                # ("ping", None): a keep-alive for the chunk layer
             yield "ping", None
@@ -738,18 +774,23 @@ def _responses_round(stream: _UpstreamStream, cancel: threading.Event):
             yield "event", Event("reasoning", ev["delta"])
         elif kind == "response.output_item.done":
             item = ev.get("item") or {}
-            if item.get("type") == "function_call":
+            # a call the output ended inside is closed as well, with the status "incomplete" (#211)
+            whole = item.get("type") == "function_call" and item.get("status") == "completed"
+            arguments = _tool_arguments(item.get("arguments") or "") if whole else None
+            if arguments is not None:
                 call_id = item.get("call_id") or item.get("id")
-                yield "event", Event("tool_call", call=ToolCall(name=item.get("name") or "",
-                                                                arguments=_tool_arguments(item.get("arguments") or ""),
+                yield "event", Event("tool_call", call=ToolCall(name=item.get("name") or "", arguments=arguments,
                                                                 id=call_id))
         elif kind in ("response.completed", "response.incomplete"):
-            usage = (ev.get("response") or {}).get("usage") or usage
+            response = ev.get("response") or {}
+            usage, flags = response.get("usage") or usage, _markers(response)
             finish = "length" if kind == "response.incomplete" else "stop"
         elif kind == "response.failed":
             err = ((ev.get("response") or {}).get("error") or {})
             raise UpstreamStatus(502, None, str(err.get("message") or "the engine failed the response"))
-    return finish, usage
+    if finish is None and not cancel.is_set():
+        raise stream.cut()
+    return finish, usage, flags
 
 
 def count_tokens(engine: RemoteEngine, req: dict) -> int:

@@ -68,6 +68,7 @@ class CorpusError(ProfileError):
 
 _NON_QWEN_FAMILIES = (
     ("nemochonk", "NemoChonk"),
+    ("cascade3", "Cascade-3"),
     ("inkling", "Inkling"),
     ("ling-3.2", "Ling-3.2"),
     ("ling32", "Ling-3.2"),
