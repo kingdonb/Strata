@@ -117,7 +117,10 @@ most have no full-size slot for the RTX 5060 Ti. It is a second machine, not an 
 - **How much the link is worth in tokens per second.** On `chudmax` today NemoChonk Compact decodes at
   about 45 tok/s and prefills at about 1,100 to 1,230 tok/s
   ([the benchmark record](../benchmarks/2026-12-23-nemochonk-compact-rtx5060ti.md)). Nobody has measured
-  the same card on a generation 5 link.
+  the same card on a generation 5 link. Added on 2026-12-24: while NemoChonk reads a long prompt, today's
+  slot is busy at about 88% of its best the whole time
+  ([second record](../benchmarks/2026-12-24-nemochonk-compact-rtx5060ti-0193.md)), so the slot is what
+  holds reading up on this machine.
 - **Whether to wait.** AMD's next desktop processors fit the same boards, so a board bought now is not
   wasted. The processor is the part most likely to be cheaper or better later.
 - **Prices move.** The Ryzen 9 9900X changed by $60 at one store within a week this month.
