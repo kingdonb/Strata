@@ -273,7 +273,10 @@ class Refusals(unittest.TestCase):
                 self.server.refuse_for_split(engine, req)                     # the chat route's check, on the body as sent
                 self.server.check_request_sampling(req)
                 sampling = {**self.server.model_card_sampling(c3k.ARCH, True), **req}      # Service._run's merge
-                self.assertEqual(list(engine.generate([1, 2, 3], 8, sampling, threading.Event())), [7])
+                with mock.patch.object(c3k.secrets, "randbelow", return_value=76):      # a client that names no seed gets a new one
+                    self.assertEqual(list(engine.generate([1, 2, 3], 8, sampling, threading.Event())), [7])
+                if "seed=" not in keys:
+                    keys += " seed=77"
                 self.assertEqual(engine.proc.stdin.getvalue(), f"GEN 8{keys} 1,2,3\n")
 
 
@@ -298,10 +301,26 @@ def test_card_sampling_is_the_default_and_the_config_wins():
     for thinking in (True, False):
         card = model_card_sampling(c3k.ARCH, thinking)
         assert card == {"temperature": 1.0, "top_p": 0.95}
-        assert c3k.sampling_keys(card) == " temperature=1 top_p=0.95"
+        assert c3k.sampling_keys({**card, "seed": 5}) == " temperature=1 top_p=0.95 seed=5"
         # Service._run's merge: a person who wants the 0.6 of the releases before keeps it with this block
         block = sampling_defaults_from_config({"sampling": {"temperature": 0.6}})
-        assert c3k.sampling_keys({**card, **block}) == " temperature=0.6 top_p=0.95"
+        assert c3k.sampling_keys({**card, **block, "seed": 5}) == " temperature=0.6 top_p=0.95 seed=5"
+
+
+def test_a_sampled_request_without_a_seed_gets_a_new_one():
+    # the engine's own default is a fixed 42 (c3_serve_proto.hpp): "regenerate" gave the same answer again
+    card = {"temperature": 1.0, "top_p": 0.95}
+    for named in ({}, {"seed": None}, {"seed": 0}, {"seed": -1}):          # check_request_sampling: a seed <= 0 is unset
+        seeds = set()
+        for _ in range(8):
+            head, _, seed = c3k.sampling_keys({**card, **named}).rpartition(" seed=")
+            assert head == " temperature=1 top_p=0.95", named
+            assert 0 < int(seed) < 2 ** 31, named
+            seeds.add(seed)
+        assert len(seeds) > 1, named
+    assert c3k.sampling_keys({**card, "seed": 42}) == " temperature=1 top_p=0.95 seed=42"
+    for greedy in ({}, {"temperature": 0}, {"temperature": 0, "seed": -1}):      # nothing is drawn, so no seed is sent
+        assert c3k.sampling_keys(greedy) == ""
 
 
 def test_family_string():

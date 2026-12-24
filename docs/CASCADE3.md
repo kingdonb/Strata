@@ -286,7 +286,8 @@ the config's arguments without it - a config that stores the flag does not get i
 The engine samples with `temperature`, `top_p`, `top_k` and `seed` only, so `logprobs`, a `min_p` above 0 and a
 repetition, frequency or presence penalty are refused with an error that names the option, whether the request or
 the run config's `sampling` block asks for it; a value that changes nothing (`min_p` 0, a penalty of 0,
-`repetition_penalty` 1) passes.
+`repetition_penalty` 1) passes. A request that samples and names no seed (or 0, or -1) gets a new one from the server,
+so the same question can get another answer. For the same answer again, send a seed above 0 or temperature 0.
 
 When a request resumes from the prefix cache (a ring or host-snapshot hit), the engine also prints the family's
 `RESUME <n>` line on stdout before its first `PP`/`T` line (`n`: the prompt tokens the cache already held; a
