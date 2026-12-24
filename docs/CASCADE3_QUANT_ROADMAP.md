@@ -90,6 +90,7 @@ error divided by the size of the weights.
 | Smaller experts against the shipped pack | 3.5 bits: top-1 71.9 to 82.8%. 2.5 bits: 53.1 to 57.8% (sandbox, CPU, 256 positions) |
 | 8-bit trunk (Q8G32) against the shipped pack | 17.59 GiB, mean KL 0.0186, top-1 96.6% (sandbox, CPU, 384 positions). The GPU half is on hold ([session log](chudmax-sessions/2026-12-23.md)) |
 | **The shipped pack against the BF16 model** | mean KL 0.0670, median 0.0401, p99 0.430, top-1 88.8% (chudmax, CPU, 384 positions; [step 0](#the-order-of-work)) |
+| **The pack with the 8-bit trunk against the BF16 model** | mean KL 0.0680, median 0.0374, p99 0.437, top-1 88.8% (the same test): no difference to the shipped pack that this test can see, and 1.92 GiB smaller |
 | How it rounds | Each group of 32 weights gets one scale: its largest weight divided by 7. No calibration data. The 16th code, -8, is never written (by reading the code) |
 
 How small the experts must be to fit all 2,944 on the card (arithmetic, from two measured pools: 9.33 GiB in the sandbox
@@ -151,6 +152,11 @@ files. The pack keeps the trunk in BF16, so all of the difference comes from the
   (378 next tokens). Both name the real next token first in 44.4% of the cases.
 - **Where they name a different first token, BF16 itself was nearly undecided.** At those 43 positions its first token
   led the second by 0.027 (median, as a share of all probability). At the other 341 it led by 0.252.
+- **The 8-bit trunk (Q8G32) costs nothing that this test can see.** The pack with it (17.59 GiB, sha256 `d4dab649…a0f`,
+  built on chudmax in 7 min 46 s) went through the same test: mean KL 0.0680 against 0.0670 for the shipped pack, a ratio
+  of 1.02 (95% range 0.95 to 1.09, bootstrap over positions). Top-1 88.8%, the same. The loss on the real next token is
+  2.844, between BF16 and the shipped pack. Compared with each other, the two packs give the sandbox's numbers of
+  2026-12-23 again, to the last printed digit.
 - The six prompts are the first 64 tokens of short texts. That is little context, so the model is often unsure. Long
   prompts and whole answers were not compared.
 
