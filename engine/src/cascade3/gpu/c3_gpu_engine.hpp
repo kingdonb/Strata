@@ -1007,6 +1007,10 @@ private:
 
     // One cudaMalloc tracked into vram_bytes_; a 0-byte request lands as nullptr.
     cudaError_t alloc_dev_(void** dst, size_t bytes);
+    // The growth path's alloc: alloc_dev_ plus the sticky last-error consumed on failure
+    // (the error is this call's own; every caller checks rc).  The growth's allocations
+    // all run through this, so a failed attempt cannot poison the next healthy launch.
+    cudaError_t alloc_dev_clean_(void** dst, size_t bytes);
     // The growth path's inverse: frees a tracked allocation (vram_bytes_ follows).
     void free_dev_(void** dst, size_t bytes);
 
@@ -1015,6 +1019,11 @@ private:
     // stream; past the CEILING it is today's full-slot error.  Static engines (elastic off)
     // run tier == ceiling and the gate only ever errors.
     cudaError_t ensure_kv_capacity_(int slot, int need, cudaStream_t stream);
+    // The growth's step 2: the written prefixes move plane-by-plane D2D on the caller's
+    // stream (the test-only hook may fail the first memcpy instead, the planted way).
+    // The caller takes the shared unwind/rebuild exit on any failure.
+    cudaError_t run_copy_walk_(cudaStream_t stream, int old_tier, int new_tier,
+                               __nv_bfloat16* new_bf16, uint8_t* new_data, uint16_t* new_scale);
 
     // decode_step and decode_step_sample_gpu's shared body: the whole trunk, then the
     // tail the mode names.  The public wrappers keep every existing signature and
