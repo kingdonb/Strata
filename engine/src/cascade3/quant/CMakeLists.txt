@@ -62,6 +62,21 @@ target_compile_options(c3_qg64a_test PRIVATE
     $<$<CXX_COMPILER_ID:MSVC>:/W4>)
 add_test(NAME c3_qg64a_test COMMAND c3_qg64a_test)
 
+add_executable(c3_pack_stats_test c3_pack_stats_test.cpp)
+target_include_directories(c3_pack_stats_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(c3_pack_stats_test PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
+    $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+# argv[1] = the built tool: the test then also drives the command line (exit codes, the
+# one-line stderr reasons, an unwritable --tsv). No tool path, no CLI subtests.
+add_test(NAME c3_pack_stats_test COMMAND c3_pack_stats_test $<TARGET_FILE:c3_pack_stats>)
+
+add_executable(c3_pack_stats c3_pack_stats.cpp)
+target_include_directories(c3_pack_stats PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(c3_pack_stats PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
+    $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+
 add_executable(c3_quantize c3_quantize.cpp)
 target_include_directories(c3_quantize PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(c3_quantize PRIVATE
@@ -106,5 +121,6 @@ endif()
 
 if(C3_QUANT_STANDALONE)
     message(STATUS "c3_quant: CPU unit tests registered (c3_q4g32_test, c3_q4g32_expert_test, "
-                   "c3_q8g32_test, c3_qg64a_test, c3_quantize_align_test), pack builder (c3_quantize); CUDA GEMV: ${_c3_quant_cuda}")
+                   "c3_q8g32_test, c3_qg64a_test, c3_pack_stats_test, c3_quantize_align_test), "
+                   "pack builder (c3_quantize), pack statistics (c3_pack_stats); CUDA GEMV: ${_c3_quant_cuda}")
 endif()
