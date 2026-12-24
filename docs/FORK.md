@@ -210,8 +210,10 @@ job, in this order:
    are left out. The step uses the Node of GitHub's image and no `setup-node`: the image's list names Node 22.23.5
    (image `20261129.29.1`). It also fails when a folder it names has no file left, so a moved folder cannot empty
    the step unseen.
+   Then `node --test` runs the test of the app's approval gate for the Strata tools (`gate-strata-tools.test.mjs`).
 4. The fork's own test files: Cascade-3 control and serving, the remote front-end (`test_remote.py`), the Wolf
-   train, the fork's run configs, the Cascade-3 reference and compare tools, and the web page's tool rows and
+   train, the fork's run configs, the Qwen3.6 setup on a Mac (`test_setup_mac_q36.py`, no Mac needed), what a chat may do
+   with the Strata tools (`test_strata_mcp_host.py`), the Cascade-3 reference and compare tools, and the web page's tool rows and
    per-round thinking (`test_web_tool_rows.py`, `test_web_thinking_rounds.py`, `test_web_follow.py`). From
    `test_frontend.py` it runs the fork's two classes, `PerRoundThinkingIsCarriedOntoTheRedesign` and
    `TruncateHistoryThinkingBridge`; the other classes are upstream's and are not run.
