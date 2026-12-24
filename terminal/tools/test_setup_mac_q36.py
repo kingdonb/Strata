@@ -2,9 +2,10 @@
 
     python tools/test_setup_mac_q36.py
 
-No Mac, no GPU, no download: the pure parts (the command-line test, the file search, the run config) and the hand-over
-from metal/setup_mac.py.
+No Mac, no GPU, no download: the pure parts (the command-line test, the file search, the run config), the hand-over
+from metal/setup_mac.py, and the names both files take from setup.py.
 """
+import ast
 import importlib.util
 import sys
 import tempfile
@@ -120,6 +121,39 @@ class Config(unittest.TestCase):
             choices = S.choices_from_config(path)
             # (the size is not one of setup.py's own for this family, so it reads back as None: on a Mac the Qwen3.6 flow takes its default)
             self.assertEqual((choices["family"], choices["model"], choices["context"]), ("qwen36", None, 32768))
+
+
+def syntax_tree(path):
+    return ast.parse(path.read_text(encoding="utf-8"), str(path))
+
+
+def top_level_names(tree):
+    """The names a module binds at its top level, also inside an if / try / with / for there."""
+    names, todo = set(), list(tree.body)
+    while todo:
+        node = todo.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names.update((a.asname or a.name).split(".")[0] for a in node.names)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            names.add(node.id)
+        elif not isinstance(node, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            todo.extend(ast.iter_child_nodes(node))
+    return names
+
+
+class NamesFromSetup(unittest.TestCase):
+    """Upstream owns setup.py and removes names from it (gguf_py_env went in v0.2.24, and step 6 here still called it). Read from the source; nothing runs."""
+
+    def test_every_setup_name_the_mac_scripts_use_is_in_setup_py(self):
+        have = top_level_names(syntax_tree(ROOT / "setup.py"))
+        for name in ("setup_mac_q36.py", "setup_mac.py"):
+            with self.subTest(script=name):
+                used = {n.attr for n in ast.walk(syntax_tree(ROOT.parent / "engine" / "metal" / name))
+                        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "S"}      # both say `import setup as S`
+                self.assertIn("run", used)
+                self.assertEqual(sorted(used - have), [])
 
 
 if __name__ == "__main__":
