@@ -131,6 +131,18 @@ struct Fixture {
             return false;
         }
         engine.set_kv_pos(0, 10000);
+        // The fixture's own sanity: the 10K round-trip is byte-identical at the first tier
+        // (the growth cases below then compare the FULL 20K prefix - a shorter comparison
+        // would read each plane's first 10K tokens, which are NOT a byte prefix of the
+        // snapshot: the plane chunks live at p * chunk(kv_pos) offsets, so a 20K restore
+        // followed by a 10K save legitimately differs from the 10K snapshot past plane 0).
+        std::vector<uint8_t> rt(c3_host_snap_kv_bytes(10000, C3KvDtype::BF16));
+        if (engine.save_slot_kv_prefix(0, rt.data(), 10000, g_stream) != cudaSuccess ||
+            cudaStreamSynchronize(g_stream) != cudaSuccess ||
+            std::memcmp(rt.data(), snap10.data(), snap10.size()) != 0) {
+            std::fprintf(stderr, "FAIL: the fixture's 10K round-trip is not byte-identical\n");
+            return false;
+        }
         expert_bytes =
             c3_gpu_routed_expert_bytes_q4g32(C3AttnDims::kDModel, C3MoeDims::kMoeIntermediate);
         pool_bytes = (size_t)resident_slots * expert_bytes;
@@ -179,11 +191,11 @@ int main() {
         check(fx.engine.test_planted_peek() == fx.engine.test_planted_rc(),
               "case 0: the planted alloc really left the sticky error");
         check_no_sticky(fx.engine, "case 0: NO sticky error rides after the growth", true);
-        std::vector<uint8_t> back(fx.snap10.size());
-        check(fx.engine.save_slot_kv_prefix(0, back.data(), 10000, g_stream) == cudaSuccess,
+        std::vector<uint8_t> back(fx.snap20.size());
+        check(fx.engine.save_slot_kv_prefix(0, back.data(), 20000, g_stream) == cudaSuccess,
               "case 0: the prefix saves back cleanly");
-        check(std::memcmp(back.data(), fx.snap10.data(), fx.snap10.size()) == 0,
-              "case 0: the 10K prefix survived the growth byte-for-byte");
+        check(std::memcmp(back.data(), fx.snap20.data(), fx.snap20.size()) == 0,
+              "case 0: the 20K prefix survived the growth byte-for-byte");
         fx.engine.destroy();
     }
 
@@ -207,11 +219,11 @@ int main() {
         check(fx.engine.test_planted_peek() == fx.engine.test_planted_rc(),
               "case 1: the planted alloc really left the sticky error");
         check_no_sticky(fx.engine, "case 1: NO sticky error rides after the fallback", true);
-        std::vector<uint8_t> back(fx.snap10.size());
-        check(fx.engine.save_slot_kv_prefix(0, back.data(), 10000, g_stream) == cudaSuccess,
+        std::vector<uint8_t> back(fx.snap20.size());
+        check(fx.engine.save_slot_kv_prefix(0, back.data(), 20000, g_stream) == cudaSuccess,
               "case 1: the prefix saves back cleanly");
-        check(std::memcmp(back.data(), fx.snap10.data(), fx.snap10.size()) == 0,
-              "case 1: the 10K prefix survived the release-and-retry growth byte-for-byte");
+        check(std::memcmp(back.data(), fx.snap20.data(), fx.snap20.size()) == 0,
+              "case 1: the 20K prefix survived the release-and-retry growth byte-for-byte");
         fx.engine.destroy();
     }
 
