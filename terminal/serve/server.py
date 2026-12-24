@@ -7205,6 +7205,58 @@ class Service:
             raise ValueError("the prompt and its images do not match")
         return out, encoded
 
+    def count_prompt_images(self, messages, ids, cancel=None, fetched=None):
+        """The prompt ids the count routes (POST /tokenize, POST /v1/messages/count_tokens) report for `messages`:
+        every picture's tokens on the roads of prepare() where the server knows the count without running the
+        engine (the separate reader road with the count_only fast path, NemoChonk's ncx/ncsy serve-side grid, the
+        DSI picture builders' spans), and the placeholders where only the engine knows it (Hy4-Flash .strata
+        builds, Inkling-2-Mini, Ling-3.2-Air, the NemoChonk community engine, Muse Glimmer).  A request the chat
+        would refuse for pictures is refused here with the chat's own reason.  Nothing a count may not do: no
+        files left behind, no embeddings state touched, no prompt stored."""
+        images = images_of(messages)
+        if not images:
+            return ids
+        if self.hy4 or self.inkling or self.ling32 or self.nemochonk or \
+                (self.muse and not isinstance(self.vision, MuseVision)):        # _prepare's in-process road: the engine reads pictures directly
+            info = getattr(self.engine, "info", None) or {}
+            kind_mod = inkling_kind if self.inkling else ling32_kind if self.ling32 else \
+                nemochonk_kind if self.nemochonk else muse_kind if self.muse else hy4_kind
+            if not self.loaded() and "images" not in info:
+                return ids                 # no engine has started: whether the model reads pictures is not known yet
+            if info.get("images") != 1:
+                raise ValueError(kind_mod.NO_IMAGES_REPLY)                 # the chat's own refusal (_prepare's gate)
+            if self.offline and any(src.startswith(("http://", "https://")) for src in images):
+                raise ValueError("offline mode cannot download an image URL; send a data: image instead")
+            if self.nemochonk and nemochonk_images.expands_in_serve(info):
+                paths = nemochonk_kind.write_images(                       # the same files _prepare writes the engine
+                    images, lambda s: fetched[s] if fetched is not None and s in fetched else Vision.load(s),
+                    Vision.normalize, cancel)
+                try:
+                    return nemochonk_images.expand(ids, paths)             # every grid cell's [IMG] with [IMG_BREAK] / [IMG_END]
+                finally:
+                    for p in paths:
+                        Path(p).unlink(missing_ok=True)                    # a count leaves no files behind
+            return ids                 # the engine expands the placeholders itself: only it knows the count
+        if self.offline and any(src.startswith(("http://", "https://")) for src in images):
+            raise ValueError("offline mode cannot download an image URL; send a data: image instead")
+        if isinstance(self.vision, (Hy4FlashPictures, ds_pictures.DsPictures)):
+            images = self._fetch_images(images, fetched, cancel)
+            marks = [i for i, t in enumerate(ids) if t == self.vision.image_token]
+            if len(marks) != len(images):
+                raise ValueError("the prompt and its images do not match")
+            out, last = [], 0
+            for pos, src in zip(marks, images):                    # the spans build() writes into the DSI1 file, without the file
+                w, h, _ = self.vision.prepare(src if isinstance(src, bytes) else Vision.load(src))
+                n = self.vision.span(w, h) if isinstance(self.vision, Hy4FlashPictures) \
+                    else ds_pictures.span_length(w, h, self.vision.patch, self.vision.merge)
+                out += ids[last:pos] + [self.vision.image_token] * n
+                last = pos + 1
+            return out + ids[last:]
+        if isinstance(self.vision, MuseVision):
+            return ids                     # left as today: the count needs the reader's rows and muse's own markers
+        ids, _ = self.expand_image_tokens(images, ids, cancel=cancel, fetched=fetched, count_only=True)
+        return ids
+
     @contextlib.contextmanager
     def _turn(self, cancel=None):
         """The engine's single turn (self.fifo) for an image encode.  #1999: a client that leaves while this request
@@ -7270,6 +7322,28 @@ class Service:
                 # text.  Only here: another family's template may write something around every part of the list.
                 m["content"] = _text_of(content)
         return fetched
+
+    def count_tool_image_notes(self, messages, cancel=None):
+        """The fetched map a count starts from (see _note_unreadable_tool_images): a picture a tool returned that
+        this server cannot read becomes the note the chat's prompt carries, so the count of a resent history is
+        the prompt's.  A count never waits for a running answer for a picture it can judge without the engine:
+        when every tool picture is already in the reader's cache it was read once, so it is readable, and the
+        note pass's encode probe (an engine FIFO turn even for a cached picture) is skipped."""
+        sources = [part["source"] for m in messages if m.get("role") == "tool" and isinstance(m.get("content"), list)
+                   for part in m["content"] if isinstance(part, dict) and part.get("type") == "image"]
+        if not sources:
+            return {}
+        if not self.loaded() and "images" not in (getattr(self.engine, "info", None) or {}):
+            return {}                    # no engine has started: whether the pictures are readable is not known yet
+        if not self.has_vision():
+            return self._note_unreadable_tool_images(messages, cancel)   # runs nothing: every picture becomes its note at once
+        all_cached = getattr(self.vision, "all_cached", None)
+        if all_cached is not None:
+            lock = getattr(self.vision, "lock", None)
+            with lock if lock is not None else contextlib.nullcontext():
+                if all_cached(sources):
+                    return {}
+        return self._note_unreadable_tool_images(messages, cancel)
 
     def forget_prompt(self, ids):
         if self.prompts is not None:
@@ -11131,6 +11205,7 @@ def make_handler(svc: Service):
                 req = svc.with_shared(req, "openai")
                 messages, tools, kw = openai_to_messages(req)
                 require_messages(messages)
+                self._no_local_images(messages)               # as the chat route: no file read for a page of another origin
                 if req.get("strata_mcp") is True and svc.mcp is not None:
                     raise ValueError("strata_mcp is not counted: the MCP tools a chat request adds are not part of this "
                                      "count; send the request without it")
@@ -11141,12 +11216,11 @@ def make_handler(svc: Service):
                 if validator is not None and req.get("strata_mcp"):
                     raise ValueError("structured response_format with MCP is not supported")   # as the chat route says it
                 kw["add_generation_prompt"] = bool(req.get("add_generation_prompt", True))
+                fetched = svc.count_tool_image_notes(messages)     # before the prompt is rendered: a noted picture's marker must not be in the ids
                 ids = svc.encode_prompt(messages, tools, kw, store=False)
                 if force and kw.get("enable_thinking", True) is False:
                     ids = ids + svc.tok.encode(force, parse_special=True)
-                images = images_of(messages)
-                if images:
-                    ids, _ = svc.expand_image_tokens(images, ids, count_only=True)
+                ids = svc.count_prompt_images(messages, ids, fetched=fetched)
             self._json(200, {"count": len(ids), "tokens": ids,
                              "max_model_len": svc.reported_ctx(), "token_strs": None})
 
@@ -11171,6 +11245,7 @@ def make_handler(svc: Service):
             read for the same request, rendered and tokenized - the model does not run."""
             req = svc.with_shared(req, "anthropic")
             messages, tools, kw = anthropic_to_messages(req, svc.anthropic_think_unasked)
+            self._no_local_images(messages)                   # the count opens pictures from here on: a page of another origin names no file
             stop_strings(req)                                 # the same 400 as the request itself would get
             check_request_sampling(req)                       # ... likewise a sampling field of the wrong type
             if remote_api.is_remote(svc):
@@ -11182,7 +11257,14 @@ def make_handler(svc: Service):
                     return
                 self._json(200, {"input_tokens": count})
                 return
-            self._json(200, {"input_tokens": len(svc.encode_prompt(messages, tools, kw, store=False))})
+            if not svc.loaded() and "images" not in (getattr(svc.engine, "info", None) or {}):
+                # no engine has started (a count never loads a model): the picture roads are not known yet, so the
+                # answer is what a count said before pictures were counted
+                self._json(200, {"input_tokens": len(svc.encode_prompt(messages, tools, kw, store=False))})
+                return
+            fetched = svc.count_tool_image_notes(messages)    # a tool picture the server cannot read is its note, as the chat's prompt carries
+            ids = svc.encode_prompt(messages, tools, kw, store=False)
+            self._json(200, {"input_tokens": len(svc.count_prompt_images(messages, ids, fetched=fetched))})
 
         def _anthropic(self, req):
             svc.load()
