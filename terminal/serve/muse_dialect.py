@@ -2,8 +2,8 @@
 
 The generation prompt ends at `<|start|>assistant`, so the reply starts in a channel header of its own:
 
-     to=self<|message|>reasoning<|eom|> to=user<|message|>answer<|eot|>
-     to=self<|message|>reasoning<|eom|> to=commentary<|message|>body<|eom|> to=NAME<|message|><atem:function_calls>...</atem:function_calls><|eot|>
+     to=self<|message|>reasoning<|eom|><|start|>assistant to=user<|message|>answer<|eot|>
+     to=self<|message|>reasoning<|eom|><|start|>assistant to=commentary<|message|>body<|eom|><|start|>assistant to=NAME<|message|><atem:function_calls>...</atem:function_calls><|eot|>
 
 `to=self` is the reasoning channel, `to=user` / `to=commentary` are the answer, any other recipient is a tool call whose name is the recipient.  A turn's end is `<|eot|>` (the tokenizer's eot
 token, a stop for serve); `<|eom|>` is one channel's end and the next channel follows.  A tool call is Meta's own ATEM spelling, `<atem:invoke name="F"><atem:parameter name="K">V</atem:parameter></atem:invoke>`
@@ -72,8 +72,9 @@ EFFORT = {"none": "low", "off": "low", "minimal": "low", "disabled": "low", "fal
           "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh",
           "max": "xhigh", "maximum": "xhigh"}
 OFF_KWARGS = {"reasoning_effort": "low"}
-# What closes the reasoning channel and opens the answer channel when its budget is spent.
-WRAP_UP = EOM + LEAD + "user" + MSG
+# What closes the reasoning channel and opens the answer channel when its budget is spent, as the model and the template
+# write it: spelled otherwise, the next prompt of the chat differs here from what the engine holds (a long answer after it, and all is read again).
+WRAP_UP = EOM + _START + LEAD + "user" + MSG
 WRAP_UP_SHORT = WRAP_UP
 
 
