@@ -248,11 +248,12 @@ usual case, a permanent runner is the next step; it is not set up today.
 miss: `test_fork_wolf_e2e.py` had failed since the v0.2.38 sync, and the Wolf workflow runs that file with
 `continue-on-error`, so nothing had shown it. **Not measured:** what it would have caught on earlier pull requests.
 
-Steps 2 and 3 were run on an Apple M2 with the steps' own text, not yet on GitHub. Step 2 compiled 2,196 files in 3.2
-to 4.0 seconds (Python 3.12.13, four runs). On the files of `80d52c66f` it failed and named
-`terminal/strata_cli/launch/catalog.py`, line 715, `'(' was never closed`. Step 3 checked 186 files in 11 seconds
-(Node 26.15.1, two runs). **Not measured:** either step on GitHub's runner, step 3 with the image's Node 22, and the
-three added tests under pytest.
+Steps 2 and 3 were run on an Apple M2 with the steps' own text, not yet on GitHub. Step 2 compiled 2,197 files in 3.3
+to 4.5 seconds (Python 3.12.13, five runs). On the files of `80d52c66f` it failed and named
+`terminal/strata_cli/launch/catalog.py`, line 715, `'(' was never closed`. Step 3 checked 186 files in 5.3 seconds
+with Node 22.23.5 (two runs; the official macOS arm64 build of the version the image carries) and in 12.0 to 12.7
+seconds with Node 26.15.1 (two runs). **Not measured:** either step on GitHub's runner, and the three added tests
+under pytest.
 
 ## Releasing from the fork
 
