@@ -1,5 +1,6 @@
 // q36_prefix_plan.hpp - the serve loop's prefix-cache decision, pure host logic (std-only, no Metal):
-// match_len + plan_prefix + the checkpoint chain's bookkeeping.  Unit-tested by metal/tests/prefix_plan_test.cpp
+// match_len + plan_prefix + the checkpoint chain's bookkeeping, and the prompt read's loop (read_prompt), which
+// ends early on a STOP.  Unit-tested by metal/tests/prefix_plan_test.cpp
 // with a plain g++ build (the metal tree is macOS-only by CMake, so this header must not include mtl_rt.h).
 //
 // The state model behind the decision (q36_metal.cpp run(), serve loop): the KV cache is position-indexed, so
@@ -76,6 +77,28 @@ PrefixPlan plan_prefix(const std::vector<int>& live, const Chain& chain, const s
     }
     plan.full_reset = plan.restore_idx < 0;
     return plan;
+}
+
+// The prompt read: ids[from, end) in chunks of up to `chunk` tokens (0: none) while more than the last token is
+// left, then token by token.  stop() is asked before every step, so a STOP ends the read after the running step.
+// Returns the position reached (ids.size(): the whole prompt), and `live` becomes ids up to there: what the model
+// has read, stopped or not, so the next request plans from the state as it is.  A stopped read has no next-token
+// logits: the caller samples nothing and pushes no checkpoint.
+template <typename Stop, typename ReadChunk, typename ReadToken>
+size_t read_prompt(const std::vector<int>& ids, size_t from, int chunk, std::vector<int>& live, Stop stop,
+                   ReadChunk read_chunk, ReadToken read_token) {
+    size_t pi = from;
+    if (chunk > 0 && ids.size() >= 2) {
+        const size_t last = ids.size() - 1;   // the last prompt token runs as a decode window
+        while (pi < last && !stop()) {
+            const int nt = (int) std::min<size_t>((size_t) chunk, last - pi);
+            read_chunk(pi, nt);
+            pi += (size_t) nt;
+        }
+    }
+    for (; pi < ids.size() && !stop(); ++pi) read_token(pi);
+    live.assign(ids.begin(), ids.begin() + (std::ptrdiff_t) pi);
+    return pi;
 }
 
 // Append this request's prompt end as the session's newest checkpoint; returns the snapshot slot the caller

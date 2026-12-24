@@ -2548,23 +2548,29 @@ int run(int argc, char** argv) {
                             ms > 0.0 ? 1000.0 * (double) done_fresh / ms : 0.0);
                 std::fflush(stdout);
             };
-            size_t pi = eval_start;
-            if (prefill_chunk > 0 && ids.size() >= 2) {
-                const size_t last = ids.size() - 1;   // the last prompt token runs as a decode window
-                while (pi < last) {
-                    const int nt = (int) std::min<size_t>((size_t) prefill_chunk, last - pi);
+            const size_t read_to = read_prompt(
+                ids, eval_start, prefill_chunk, live_tokens, [&] { return stop_flag.load(); },
+                [&](size_t pi, int nt) {
                     forward_prompt_chunk(cx, pipes, m, s, ids.data() + pi, nt, s.pos, nullptr, nullptr, sk_force);
                     s.pos += nt;
-                    pi += nt;
-                    pp_line(pi - eval_start);   // one line per chunk: the percent steps, the read beats the watchdog
-                }
-            }
-            for (; pi < ids.size(); ++pi) {
-                forward_token(cx, pipes, m, s, ids[pi], ids_host, sk_force, true);
-                if ((pi + 1 - eval_start) % 512 == 0) pp_line(pi + 1 - eval_start);   // the token-by-token path beats too
-            }
-            live_tokens = ids;
+                    // one line per chunk: the percent steps, the read beats the watchdog
+                    pp_line(pi + (size_t) nt - eval_start);
+                },
+                [&](size_t pi) {
+                    forward_token(cx, pipes, m, s, ids[pi], ids_host, sk_force, true);
+                    if ((pi + 1 - eval_start) % 512 == 0) pp_line(pi + 1 - eval_start);   // the token-by-token path beats too
+                });
             const double prompt_ms = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_prompt0).count() * 1000.0;
+            if (read_to < ids.size()) {
+                // STOP while the prompt was read (the CUDA q36 engine's answer: no token, `cancel`, the tokens actually
+                // read).  live_tokens and s.pos end at read_to, and a next request that continues them reads on from
+                // there.  A chunk leaves s.logits and s.hlast as they were, so nothing is sampled and no checkpoint
+                // is saved here.
+                std::printf("DONE 0 %zu %.1f 0.0 cancel 0 0 %zu 0 0 0 0 0.0 %zu 0\n",
+                            ids.size(), prompt_ms, eval_start, read_to - eval_start);
+                std::fflush(stdout);
+                continue;
+            }
             if (mtp_d > 0 && !(plan.restore_idx >= 0 && eval_start == ids.size()))
                 // the draft chain's seed: this request's last prompt row's normed hidden.  A restored request
                 // that read nothing keeps the checkpoint's seed - it is already this prompt's last row's
