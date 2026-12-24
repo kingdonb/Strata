@@ -221,6 +221,18 @@ usual case, a permanent runner is the next step; it is not set up today.
 miss: `test_fork_wolf_e2e.py` had failed since the v0.2.38 sync, and the Wolf workflow runs that file with
 `continue-on-error`, so nothing had shown it. **Not measured:** what it would have caught on earlier pull requests.
 
+**Measured: how long the serve suite takes** (owner, 2026-12-23, commit `6286538a8`, Helix sandbox, 12 cores,
+Python 3.13.7, one file at a time, `timeout 300 pytest -q -p no:cacheprovider -x <file>` from `terminal/`):
+the 292 files of `terminal/serve/` sum to **1500 s (about 25 minutes)**. That is the whole length of the wait that
+looked like a hang after the v0.2.40 sync — the suite is long, not stuck; a `pytest terminal/serve` step prints
+nothing until it ends. 285 files pass in under 60 s each (with this PR's two web-pin fixes, 287 of 292 pass at all).
+The ones that do not fit 60 s: `test_stream_ownership.py` (190 s) and `test_server.py` (150 s) pass;
+`test_vision_workdir.py` times out — its stand-in reader takes a plain `threading.Lock()` where the real reader takes
+an `RLock`, and it deadlocks the same way on upstream's own tree; and four files fail on upstream's tree as well
+(`test_dsv41_1214.py`, `test_expert_heat.py`, `test_monitor.py`, `test_vision_elastic_http.py`). The fork's own four
+`test_fork_*.py` files take 0.2 s / 63 s / 42 s / 75 s here (the Wolf files take minutes on GitHub's runner, so the
+Fork check gives them room). These are candidates for the Fork check, not a change to it.
+
 ## Releasing from the fork
 
 Upstream has no release workflow. It builds on build boxes without a key and signs on one release PC
