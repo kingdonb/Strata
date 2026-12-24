@@ -268,9 +268,9 @@ A disabled workflow cannot be started by hand, which is why it is enabled first.
 new file name starts enabled: after a sync, look at `gh workflow list --all` and disable what the fork does not need.
 
 **Mac builds stay on Macs** (owner, 2026-12-22). The macOS Control package is built on a Mac, in the release
-workflow, so that the Wolf train's package is built and signed by the workflow with nobody at a keyboard. When
-GitHub's Mac runners are busy, the owner's Mac takes the job ([MAC_RUNNER.md](MAC_RUNNER.md)). If that becomes the
-usual case, a permanent runner is the next step; it is not set up today.
+workflow, so that the Wolf train's package is built and signed by the workflow. Since 2026-12-24 our own Mac takes the
+job in every release, as the `strata-runner` user, and somebody starts the runner for it
+([MAC_RUNNER.md](MAC_RUNNER.md)). A permanent runner is not set up.
 
 **Measured:** on its own pull request (#163, commit `a12d62868`, GitHub's `ubuntu-24.04`) Fork check took 349 seconds:
 0 cleanroom problems, 292 Python tests passed and 1 skipped, 14 of 14 Cascade-3 CTest. Its first run found a real
@@ -336,8 +336,8 @@ The steps of a release `vX-mbp.rtx.N`:
 1. Push the commit to a branch named `fork-release/...`, or run the "Fork release build" workflow by hand. It bakes,
    builds the Terminal for Linux x86_64 and macOS arm64, smoke-tests it and packs it as the feed's Control package.
    Download the two `fork-control-*` artifacts into one new, empty folder `RELEASE` (`control/`, `install.sh`, `install.ps1`).
-   This is the only job the fork runs on a Mac; when GitHub's Mac runners are busy, run it on the owner's Mac
-   ([MAC_RUNNER.md](MAC_RUNNER.md)).
+   This is the only job the fork runs on a Mac. We run it on our own Mac: start the workflow by hand with
+   `mac_runner` set to `self` ([MAC_RUNNER.md](MAC_RUNNER.md)).
 2. Download upstream's `strata-feed.json` and `strata-feed.json.sig` of the same version, then:
 
    ```
