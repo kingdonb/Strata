@@ -109,6 +109,7 @@ jobs:
             terminal/serve/test_web_follow.py \
             terminal/serve/test_frontend.py::PerRoundThinkingIsCarriedOntoTheRedesign \
             terminal/serve/test_frontend.py::TruncateHistoryThinkingBridge \
+            terminal/serve/test_mcp_result_names.py \
             terminal/serve/test_remote.py \
             terminal/serve/test_server.py::SilentEngine \
             terminal/serve/test_intel_serve_sampling_keys.py \
