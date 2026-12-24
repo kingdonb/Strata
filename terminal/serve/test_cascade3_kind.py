@@ -72,13 +72,13 @@ def test_default_serve_flags():
     assert flags["bos_token_id"] == 1
     assert flags["pad_token_id"] == 0
     assert flags["enable_thinking"] is True
-    assert flags["truncate_history_thinking"] is True
+    assert flags["truncate_history_thinking"] is False        # the template keeps earlier thinking unless it is asked to cut
     assert flags["vision"] is False
     assert flags["drafter"] is False
 
-    override = c3k.default_serve_flags({"enable_thinking": False, "truncate_history_thinking": False})
+    override = c3k.default_serve_flags({"enable_thinking": False, "truncate_history_thinking": True})
     assert override["enable_thinking"] is False
-    assert override["truncate_history_thinking"] is False
+    assert override["truncate_history_thinking"] is True
 
 
 def test_family_string():

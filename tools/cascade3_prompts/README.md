@@ -25,9 +25,10 @@ Each pair is one prompt in two forms:
   tok/s measured on the quality-harness sandbox); the long files are for a
   machine that can afford ~45 minutes per pack.
 
-All six `.ids` files are 250-350 ids and start with BOS (id 1), prepended at
-authoring time — what serving feeds (the model's `add_bos_token` is on). The
-`.txt` is the text without the BOS.
+All six `.ids` files are 250-350 ids and start with BOS (id 1, `<s>`), prepended
+at authoring time. Serving sends no `<s>`: the chat template has none, and the
+model's `tokenizer_config.json` says `add_bos_token` false. The `.txt` is the
+text without the BOS.
 
 ## Which tokenizer made the ids
 
@@ -80,7 +81,7 @@ name = "<name>"
 text = Path(f"tools/cascade3_prompts/{name}.txt").read_text(encoding="utf-8")
 body = tok.encode(text)
 assert tok.decode(body) == text, name       # the authoring-time round-trip check
-ids = [1] + body                            # BOS 1, what serving feeds
+ids = [1] + body                            # BOS 1, added here: serving sends none
 lines = (" ".join(map(str, ids[i:i+16])) for i in range(0, len(ids), 16))
 Path(f"tools/cascade3_prompts/{name}.ids").write_text("\n".join(lines) + "\n", encoding="utf-8")
 Path(f"tools/cascade3_prompts/{name}-short.ids").write_text(

@@ -50,7 +50,7 @@ def convert(
         "vocab_size": size,
         "n_merges": len(merges),
         "special_ids": special,
-        "add_bos_token": True,
+        "add_bos_token": False,      # as in the model's tokenizer_config.json: a chat prompt starts with <|im_start|>, no <s>
         "source": "Nemotron-Labs-Cascade-3-30B-A3B tokenizer.json + chat_template.jinja",
     }
     out = Path(out_dir)
