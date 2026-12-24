@@ -80,8 +80,8 @@ jobs:
             [ "$checked" -gt 0 ] || { failed=$((failed + 1)); echo "::error::No tracked file matches $spec: name the folder it moved to."; }
           done
           [ "$failed" -eq 0 ]
-      - name: The app's approval gate for the Strata tools (node --test)
-        run: node --test app/host/tests/gate-strata-tools.test.mjs
+      - name: The app's approval gate for the Strata tools, and what the direct chat sends to the server (node --test)
+        run: node --test app/host/tests/gate-strata-tools.test.mjs app/host/tests/native-chat.test.mjs
       - name: Python packages for the tests
         run: python -m pip install -r terminal/requirements.txt -r terminal/requirements-dev.txt
       # The three test_web_*.py files and one class of test_frontend.py pin the fork's per-round thinking on the web page.
