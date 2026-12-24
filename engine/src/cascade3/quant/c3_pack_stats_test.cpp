@@ -8,6 +8,8 @@
 
 #include "c3_pack_stats.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -135,7 +137,11 @@ bool records_equal(const C3PackStatsRecord& a, const C3PackStatsRecord& b, std::
            f(a.log2s_max, b.log2s_max, "log2s_max") && f(a.log2s_std, b.log2s_std, "log2s_std") &&
            f(a.var_row, b.var_row, "var_row") && f(a.var_col, b.var_col, "var_col") &&
            f(a.var_resid, b.var_resid, "var_resid") && f(a.h_scale, b.h_scale, "h_scale") &&
-           f(a.alloc_gain, b.alloc_gain, "alloc_gain");
+           f(a.alloc_gain, b.alloc_gain, "alloc_gain") && [&] {
+               if (a.sq == b.sq && a.sq_bad == b.sq_bad) return true;
+               why = "the square sums";
+               return false;
+           }();
 }
 
 // Packs one row of floats (cols a multiple of 32).
@@ -404,6 +410,48 @@ void test_unit_counters() {
     }
 }
 
+// The rule itself, on strengths that lie apart: 12 clean units with 2 different middle values,
+// units just below and exactly on both limits, and different down sums. The median is element 5
+// of 0, 0.9375, 1, 63, 64, 4096, 8192, ...: 4096, so dead is below 1 and weak below 64. Two flagged
+// units (one from each side alone) would count as dead and move the median if they were not left
+// out.
+void test_unit_rule() {
+    std::vector<double> up = {0,  0.46875, 0.5, 15.75, 16, 1024, 2048, 10000, 5000, 40000, 20000, 1e6};
+    std::vector<double> down = {16, 4,     4,   16,    16, 16,   16,   1,     16,   1,     16,    1};
+    std::vector<uint8_t> up_bad(14, 0), down_bad(14, 0);
+    up.insert(up.end(), {0.25, 0.25});
+    down.insert(down.end(), {4, 4});
+    up_bad[12] = 1;
+    down_bad[13] = 1;
+    const C3PackStatsUnits u = c3_pack_stats_unit_counts(up, up_bad, down, down_bad);
+    check_eq(static_cast<long long>(u.units), 14, "rule: units, the flagged ones too");
+    check_eq(static_cast<long long>(u.zero_units), 1, "rule: zero_units");
+    check_eq(static_cast<long long>(u.dead_units), 2, "rule: dead is below the median / 4096");
+    check_eq(static_cast<long long>(u.weak_units), 4, "rule: weak is below the median / 64");
+}
+
+// The sums the rule reads: two rows of [7, 3 x 31] with the scales 1 and 2 (weights 7, 3 and 14, 6).
+void test_square_sums() {
+    std::vector<uint8_t> packed;
+    for (const float s : {1.0f, 2.0f}) {
+        std::vector<float> w(32, 3.0f * s);
+        w[0] = 7.0f * s;
+        pack_row_of(w, packed);
+    }
+    C3PackStatsRecord up, down;
+    C3PackStatsQ4G32 a;
+    a.begin(2, 32, 1);
+    a.add_rows(packed.data(), 2);
+    a.finish(up);
+    a.begin(2, 32, 2);
+    a.add_rows(packed.data(), 2);
+    a.finish(down);
+    check(up.sq == std::vector<double>({328.0, 1312.0}), "sums: up, one per row, with its scale");
+    std::vector<double> want(32, 9.0 + 36.0);
+    want[0] = 49.0 + 196.0;
+    check(down.sq == want, "sums: down, one per column over groups of different scales");
+}
+
 // The Part A review, held for Part B: a group whose scale is not finite is not zero. Its
 // weights add nothing to the square sums, its unit is flagged (it counts in units only), and
 // the median stays finite over the clean units. 64 units x 64 inputs: up row 9 holds a zero
@@ -495,6 +543,38 @@ void test_units_badscale() {
 
 // ---- reviewer 1: the accumulator agrees with itself across batch boundaries ----
 
+// The same rows in one read and in two, for a plain tensor, an up and a down matrix: the same
+// record, square sums and flags included.
+template <class Acc>
+void split_check(const std::string& what, const std::vector<uint8_t>& data, uint64_t row_bytes,
+                 uint64_t rows, uint64_t cols) {
+    for (const uint8_t role : {uint8_t{0}, uint8_t{1}, uint8_t{2}}) {
+        C3PackStatsRecord whole;
+        Acc one;
+        one.begin(rows, cols, role);
+        one.add_rows(data.data(), rows);
+        one.finish(whole);
+        const size_t flags = static_cast<size_t>(
+            std::count(whole.sq_bad.begin(), whole.sq_bad.end(), uint8_t{1}));
+        check_msg(whole.sq.size() == (role == 0 ? 0 : role == 1 ? rows : cols) &&
+                      (role == 0) == (flags == 0),
+                  what + "role " + std::to_string(role) + ": the sums are there, one flag at least");
+        for (const uint64_t take : {uint64_t{1}, uint64_t{7}, rows - 8}) {
+            Acc acc;
+            acc.begin(rows, cols, role);
+            acc.add_rows(data.data(), take);
+            acc.add_rows(data.data() + take * row_bytes, rows - take);
+            C3PackStatsRecord part;
+            acc.finish(part);
+            std::string why;
+            const bool same = records_equal(whole, part, why);
+            check_msg(same, what + std::to_string(take) + "+" + std::to_string(rows - take) +
+                                " role " + std::to_string(role) +
+                                ": same record in every field (" + why + ")");
+        }
+    }
+}
+
 void test_accumulator_split() {
     const uint64_t rows = 64, cols = 96;
     {  // Q4G32: alternating [7, 0, 3, 0, ...] groups, per-position scales, one all-zero row
@@ -513,23 +593,14 @@ void test_accumulator_split() {
             }
             pack_row_of(w, packed);
         }
+        packed[c3_q4g32_row_bytes(static_cast<int>(cols)) * 10 + kC3Q4GroupBytes] = 0x00;
+        packed[c3_q4g32_row_bytes(static_cast<int>(cols)) * 10 + kC3Q4GroupBytes + 1] = 0x7C;  // +inf
         const C3PackStatsRecord whole = count_q4g32(packed, rows, cols);
-        check(whole.zero_cols >= 48, "split q4: the alternating pattern zeroes half the columns");
+        check_eq(static_cast<long long>(whole.zero_cols), 32,
+                 "split q4 zero_cols: half of 96, without the 32 columns of the broken scale");
         check_eq(static_cast<long long>(whole.zero_rows), 1, "split q4 zero_rows");
         const uint64_t row_bytes = c3_q4g32_row_bytes(static_cast<int>(cols));
-        for (const uint64_t take : {uint64_t{1}, uint64_t{7}, rows - 8}) {
-            C3PackStatsQ4G32 acc;
-            acc.begin(rows, cols);
-            acc.add_rows(packed.data(), take);
-            acc.add_rows(packed.data() + take * row_bytes, rows - take);
-            C3PackStatsRecord part;
-            acc.finish(part);
-            std::string why;
-            check_msg(records_equal(whole, part, why),
-                      "split q4 " + std::to_string(take) + "+" +
-                          std::to_string(rows - take) + ": same record in every field" +
-                          (why.empty() ? "" : " (" + why + ")"));
-        }
+        split_check<C3PackStatsQ4G32>("split q4 ", packed, row_bytes, rows, cols);
     }
     {  // BF16: odd columns zero, one all-zero row, three distinct patterns
         std::vector<uint8_t> data;
@@ -546,19 +617,9 @@ void test_accumulator_split() {
         check_eq(static_cast<long long>(whole.zero_weights), 3120,
                  "split bf16 zero_weights (63 rows x 48 odd zeros + the all-zero row 96)");
         const uint64_t row_bytes = cols * 2u;
-        for (const uint64_t take : {uint64_t{1}, uint64_t{7}, rows - 8}) {
-            C3PackStatsBF16 acc;
-            acc.begin(rows, cols);
-            acc.add_rows(data.data(), take);
-            acc.add_rows(data.data() + take * row_bytes, rows - take);
-            C3PackStatsRecord part;
-            acc.finish(part);
-            std::string why;
-            check_msg(records_equal(whole, part, why),
-                      "split bf16 " + std::to_string(take) + "+" +
-                          std::to_string(rows - take) + ": same record in every field" +
-                          (why.empty() ? "" : " (" + why + ")"));
-        }
+        data[row_bytes * 7] = 0x80;  // one +inf weight, for the flags
+        data[row_bytes * 7 + 1] = 0x7F;
+        split_check<C3PackStatsBF16>("split bf16 ", data, row_bytes, rows, cols);
     }
 }
 
@@ -943,6 +1004,11 @@ void test_router_line() {
     check(dead_list(odd) == "7" && odd.not_finite == 2 && odd.min == -0.5f && odd.max == 3.0f,
           "t11 a NaN is no better expert, an infinite bias is one, neither is in the range");
     check(dead_list(c3_pack_stats_router({})).empty(), "t11 an empty entry");
+    // The router adds in single precision: 0.75 x 2^-23 + 1 rounds up to 1 + 2^-23, which is not
+    // below the others.
+    const float ulp = std::ldexp(1.0f, -23), up1 = 1.0f + ulp;
+    check(dead_list(c3_pack_stats_router({up1, up1, up1, up1, up1, up1, 0.75f * ulp})).empty(),
+          "t11 the limit is rounded as the router rounds it");
 }
 
 void test_repack_bytes() {
@@ -1129,6 +1195,42 @@ void test_blocks() {
     check(c3_pack_stats_blocks({}).empty(), "t13 no experts, no lines");
 }
 
+// Pairs that are not square, as the real ones: 32 units with 64 inputs in BF16, one without
+// output, and 96 units with 64 inputs in Q4G32, 40 without input.
+void test_shapes() {
+    const std::string l = "backbone.layers.6.mixer.";
+    const auto bf16 = [](int rows, int cols, int zero_col) {
+        std::vector<uint8_t> d;
+        for (int r = 0; r < rows; ++r)
+            for (int c = 0; c < cols; ++c) {
+                d.push_back(0x00);
+                d.push_back(c == zero_col ? 0x00 : 0x3F);  // 0 or 0.5
+            }
+        return d;
+    };
+    const auto q4 = [](int rows, int cols, int zero_rows) {
+        std::vector<uint8_t> d;
+        for (int r = 0; r < rows; ++r)
+            pack_row_of(std::vector<float>(static_cast<size_t>(cols), r < zero_rows ? 0.0f : 3.0f), d);
+        return d;
+    };
+    std::string err;
+    const C3PackStatsPack p = walk_pack(
+        pack_of({{l + "shared_experts.up_proj.weight", kC3Q4DtypeBF16, 32, 64, bf16(32, 64, -1)},
+                 {l + "shared_experts.down_proj.weight", kC3Q4DtypeBF16, 64, 32, bf16(64, 32, 5)},
+                 {l + "experts.12.up_proj.weight", kC3Q4DtypeQ4G32, 96, 64, q4(96, 64, 40)},
+                 {l + "experts.12.down_proj.weight", kC3Q4DtypeQ4G32, 64, 96, q4(64, 96, 0)}}),
+        err);
+    check(p.experts.size() == 2, "shapes: two experts");
+    if (p.experts.size() != 2) return;
+    check(unit_text(p.experts[0]) == "32 1 1 1 0", "shapes: the BF16 pair's units");
+    check_eq(static_cast<long long>(p.experts[0].repack_bytes), 64 * 2 + 64 * 2,
+             "shapes: one BF16 unit is a row of 64 and a column of 64");
+    check(unit_text(p.experts[1]) == "96 40 40 40 0", "shapes: the Q4G32 pair's units");
+    check_eq(static_cast<long long>(p.experts[1].repack_bytes), 32 * 2 * 18 + 64 * 18,
+             "shapes: 32 of the 40 units, their rows and one group in each row of down");
+}
+
 void test_unpaired() {
     const std::vector<TestTensor> ts = make_test9_tensors();
     std::string err;
@@ -1149,12 +1251,6 @@ void test_unpaired() {
         check(p.experts.size() == 1 && unit_text(p.experts[0]) == "0 0 0 0 2",
               "unpaired: shapes that do not match count both tensors");
     }
-    {  // the same side twice, then the other side: the first one is alone
-        const C3PackStatsPack p = walk_pack(pack_of({ts[1], ts[1], ts[2]}), err);
-        check(p.experts.size() == 1 && unit_text(p.experts[0]) == "64 0 0 0 1" &&
-                  p.tensors[0].unpaired == 1 && p.tensors[1].unpaired == 0,
-              "unpaired: a name that appears twice");
-    }
     {  // a dtype without counters: an expert record, no unit counters, not unpaired
         std::vector<TestTensor> q8 = {ts[3], ts[4]};
         for (TestTensor& t : q8) {
@@ -1165,6 +1261,9 @@ void test_unpaired() {
         check(p.experts.size() == 1 && p.experts[0].name == "1.shared" &&
                   unit_text(p.experts[0]) == "0 0 0 0 0" && p.experts[0].bytes == 2 * q8[0].data.size(),
               "a Q8G32 shared pair has a record and no unit counters");
+        const C3PackStatsPack lone = walk_pack(pack_of({q8[0]}), err);
+        check(lone.experts.size() == 1 && unit_text(lone.experts[0]) == "0 0 0 0 0",
+              "one Q8G32 side alone: it has no counters, so nothing was to be paired");
         q8[1] = ts[4];
         const C3PackStatsPack m = walk_pack(pack_of(q8), err);
         check(m.experts.size() == 1 && unit_text(m.experts[0]) == "0 0 0 0 0",
@@ -1172,33 +1271,84 @@ void test_unpaired() {
     }
 }
 
-// An entry without data can claim any number of rows or columns. Each of these four would take
-// 34 GB for its sums if the claim were believed.
-void test_claims_without_data() {
-    struct Claim { const char* name; uint8_t dtype; uint32_t rows, cols; };
-    const Claim claims[4] = {
-        {"backbone.layers.1.mixer.shared_experts.up_proj.weight", kC3Q4DtypeBF16, 0xFFFFFFFFu, 0},
-        {"backbone.layers.1.mixer.shared_experts.down_proj.weight", kC3Q4DtypeBF16, 0, 0xFFFFFFFFu},
-        {"backbone.layers.1.mixer.experts.0.up_proj.weight", kC3Q4DtypeQ4G32, 0xFFFFFFFFu, 0},
-        {"backbone.layers.1.mixer.experts.0.down_proj.weight", kC3Q4DtypeQ4G32, 1, 0xFFFFFFFFu}};
+// The table as a broken file can write it: `entries` with their claims, all pointing at the first
+// `data_bytes` bytes behind the table.
+struct Claim {
+    std::string name;
+    uint8_t dtype;
+    uint32_t rows, cols;
+    uint64_t data_bytes;
+};
+
+std::vector<uint8_t> claim_pack(const std::vector<Claim>& claims, size_t data) {
     std::vector<uint8_t> pack;
-    c3_q4g32_pack_header_append(pack, 4);
+    c3_q4g32_pack_header_append(pack, static_cast<uint32_t>(claims.size()));
+    const uint64_t offset = kC3Q4HeaderBytes + claims.size() * kC3Q4EntryBytes;
     for (const Claim& c : claims) {
         std::vector<uint8_t> e(kC3Q4EntryBytes, 0);
-        std::memcpy(e.data(), c.name, std::strlen(c.name));
+        std::memcpy(e.data(), c.name.data(), c.name.size());
         for (int i = 0; i < 4; ++i) {
             e[static_cast<size_t>(128 + i)] = static_cast<uint8_t>(c.rows >> (8 * i));
             e[static_cast<size_t>(132 + i)] = static_cast<uint8_t>(c.cols >> (8 * i));
         }
-        e[136] = 24;  // an offset inside the file; data_bytes stays 0
+        for (int i = 0; i < 8; ++i) {
+            e[static_cast<size_t>(136 + i)] = static_cast<uint8_t>(offset >> (8 * i));
+            e[static_cast<size_t>(144 + i)] = static_cast<uint8_t>(c.data_bytes >> (8 * i));
+        }
         e[152] = c.dtype;
         pack.insert(pack.end(), e.begin(), e.end());
     }
+    pack.resize(pack.size() + data, 0x3F);
+    return pack;
+}
+
+// An entry without data can claim any number of rows or columns. Each of these four would take
+// 34 GB for its sums if the claim were believed.
+void test_claims_without_data() {
+    const std::string s = "backbone.layers.1.mixer.shared_experts.", x = "backbone.layers.1.mixer.experts.0.";
     std::string err;
-    const C3PackStatsPack p = walk_pack(pack, err);
+    const C3PackStatsPack p =
+        walk_pack(claim_pack({{s + "up_proj.weight", kC3Q4DtypeBF16, 0xFFFFFFFFu, 0, 0},
+                              {s + "down_proj.weight", kC3Q4DtypeBF16, 0, 0xFFFFFFFFu, 0},
+                              {x + "up_proj.weight", kC3Q4DtypeQ4G32, 0xFFFFFFFFu, 0, 0},
+                              {x + "down_proj.weight", kC3Q4DtypeQ4G32, 0, 0xFFFFFFE0u, 0}}, 0),
+                  err);
     check_msg(p.tensors.size() == 4 && p.experts.size() == 2, "claims without data are read: " + err);
     for (const C3PackStatsRecord& r : p.experts)
-        check(r.units == 0 && r.repack_bytes == 0, "claims without data have no units");
+        check(unit_text(r) == "0 0 0 0 2" && r.repack_bytes == 0,
+              "claims without data have no units, and both sides count as unpaired");
+}
+
+// Tables that describe no real pack are refused with one line, before anything is counted.
+void test_broken_tables() {
+    const std::string x = "backbone.layers.1.mixer.experts.0.";
+    const auto refused = [](const std::vector<Claim>& claims, size_t data, const char* reason) {
+        std::string err;
+        const C3PackStatsPack p = walk_pack(claim_pack(claims, data), err);
+        check_msg(p.tensors.empty() && err.find(reason) != std::string::npos &&
+                      err.find('\n') == std::string::npos,
+                  std::string("refused: ") + reason + " (got '" + err + "')");
+    };
+    refused({{x + "up_proj.weight", kC3Q4DtypeQ4G32, 1, 0xFFFFFFFFu, 0}}, 0, "groups of 32");
+    refused({{x + "up_proj.weight", kC3Q4DtypeQ4G32, 1, 32, 18},
+             {x + "down_proj.weight", kC3Q4DtypeQ4G32, 1, 32, 18}}, 18, "share bytes");
+    refused({{x + "up_proj.weight", kC3Q4DtypeQ4G32, 0, 32, 0},
+             {x + "up_proj.weight", kC3Q4DtypeQ4G32, 0, 32, 0}}, 0, "appears twice");
+    refused({{x + "up_proj.weight", kC3Q4DtypeQ4G32, 2, 32, 36}}, 18, "does not fit");
+}
+
+// 20,000 blocks with one tensor each: the levels are looked up, not searched (a search took
+// 1.8 seconds here and four times as long for twice as many).
+void test_many_blocks() {
+    std::vector<C3PackStatsRecord> rs(20000);
+    for (size_t i = 0; i < rs.size(); ++i) {
+        rs[i].name = "backbone.layers." + std::to_string(i) + ".mixer.experts.0.up_proj.weight";
+        rs[i].kind = "moe_expert_up";
+        rs[i].tensors = rs[i].unpaired = 1;
+    }
+    const std::string tsv = c3_pack_stats_tsv_text(rs, {});
+    check(unit_text(tsv, "block", "19999") == "0 0 0 0 1", "20,000 blocks: the last one is there");
+    check(unit_text(tsv, "total", "total") == "0 0 0 0 20000", "20,000 blocks: the total");
 }
 
 // ---- the command line (reviewer 7; needs argv[1] = the built c3_pack_stats binary) ----
@@ -1334,6 +1484,8 @@ int main(int argc, char** argv) {
     test_scale_variance();
     test_gaussian_bands();
     test_unit_counters();
+    test_unit_rule();
+    test_square_sums();
     test_units_badscale();
     test_accumulator_split();
     test_tsv_shape();
@@ -1342,8 +1494,11 @@ int main(int argc, char** argv) {
     test_repack_bytes();
     test_expert_levels();
     test_blocks();
+    test_shapes();
     test_unpaired();
     test_claims_without_data();
+    test_broken_tables();
+    test_many_blocks();
     if (argc > 1) test_cli(argv[1]);
     std::printf("c3_pack_stats_test: %d checks, %d failures\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;

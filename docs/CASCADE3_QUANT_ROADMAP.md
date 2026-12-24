@@ -14,11 +14,11 @@ A chart posted on X in December 2026 compares 31 low-bit builds of NemoChonk Nan
 ("EXL3-KFC") ahead for their size, from 21.9 to 38.9 GB. It is the author's own measurement: we have not reproduced it,
 and we found nobody who has. "Dead weight" is a real thing: units inside an expert whose weights are zero or almost
 zero, so they add next to nothing. A third-party scan of a sibling of our base model found 0.303% of the routed units
-dead, about half of them in one early layer. Our own error table for Cascade-3 fits that picture, but we found no count
-of the units in Cascade-3 itself. If the scan carries over, dropping them saves about 0.04 GiB of the 15.39 GiB of
-experts at most (arithmetic). The bigger gain is probably in three other steps: rounding with calibration data, a width
-per expert, and tuning the scales that the format already stores. The chart's author does not say how much each step
-gives, and we have tried none of them on Cascade-3, so we measure first and choose after.
+dead, about half of them in one early layer. Our own count of the shipped Cascade-3 pack, made on 2026-12-24, gives the
+same share (step 1 below). Dropping them saves about 0.04 GiB of the 15.39 GiB of experts at most (arithmetic). The
+bigger gain is probably in three other steps: rounding with calibration data, a width per expert, and tuning the scales
+that the format already stores. The chart's author does not say how much each step gives, and we have tried none of
+them on Cascade-3, so we measure first and choose after.
 
 The goal is a better Cascade-3 pack of our own. The backlog already names the target: every expert on a 16 GB card.
 
@@ -123,7 +123,7 @@ The limits were written down before the tool existed. The third column is the sh
 | --- | --- | --- | --- | --- |
 | D, dead units | 0 | 0.044 GiB (16,600 units, 0.30%) | Dead routed units x 2,856 bytes is 0.15 GiB or more over the whole pack | Follow-up A |
 | Z, many zeros | 13.2% of codes | 13.9% (`up`), 13.7% (`down`) | 16% or more | A layout that skips zeros. Not designed |
-| H, codes carry little | 0.56 bits per weight to save | 0.65 (0.38 in the codes, 0.27 in the scales) | 0.9 or more | A packed file for download and disk only. Not designed |
+| H, codes carry little | 0.56 bits per weight to save | 0.65 (`up`), 0.66 (`down`: 0.39 in the codes, 0.27 in the scales) | 0.9 or more | A packed file for download and disk only. Not designed |
 | O, outliers | 0.6% of groups are stretched by one large weight; 1.4% use 8 codes or fewer | 0.7%; 1.7% (`up`), 1.6% (`down`) | 5% or more; or 10% or more | A way out for the one large weight. Not designed |
 | S, regular scales (`var_resid`: their leftover spread. `h_code`: bits a code carries) | `var_resid` 0.07, `h_code` 3.62 | **`var_resid` 0.08, `h_code` 3.62: it counts** | `var_resid` 0.09 or less, and `h_code` 3.55 to 3.70 | The table format that [CASCADE3.md](CASCADE3.md) calls part 2 |
 | R, uneven router (its bias is a fixed push for or against each expert) | not known | no such expert; the largest spread is 0.080 | An expert that can never be picked, or a bias spread of 0.5 or more in a block | Follow-up C |
@@ -187,8 +187,10 @@ they say about the limits above:
   pack with widths in steps of 32 could free 0.032 GiB. The limit was 0.15 GiB.
 - **The scan's shares are ours too.** 3.61% of the routed units are zero in layer 3, 1.47% in layer 6. In the shared
   experts, which the pack keeps in BF16, no unit is exactly zero, but 1.46% are dead: 16.38% in layer 3, 14.36% in
-  layer 6. So the scan's FP8 file had turned very small numbers into zeros, as expected above.
-- Single blocks do reach a limit: 19.8% of the `up` codes in layer 1 are zero, and 16.7% in layer 3.
+  layer 6. That fits what we expected above: FP8 turns very small numbers into zeros (inference; we did not read the
+  FP8 file).
+- **Single blocks fall outside the limits.** Zero codes: 19.8% of `up` in layer 1, 16.7% of `up` and 16.4% of `down` in
+  layer 3; the limit was 16%. And `h_code` is 3.538 for `up` in layer 1, just below the 3.55 to 3.70 of row S.
 
 **Step 2: the follow-up that the counts point to.**
 

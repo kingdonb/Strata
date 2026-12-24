@@ -600,10 +600,12 @@ with one scale.
 | rows that are all zero | 16,577 | 0 |
 | columns that are all zero | 4,520 | 16,589 |
 
-`alloc_gain` is half the log2 of the mean squared scale, minus the mean log2 of the scale. No code is -8 and no scale is
-broken.
+`alloc_gain` is half the log2 of the mean squared scale, minus the mean log2 of the scale. The spread and variance rows
+are worked out inside each matrix and then averaged; differences between matrices are not in them. No code is -8 and no
+scale is broken.
 
-**By block.** "Scale spread" is the standard deviation of log2(scale), in octaves.
+**By block.** "Scale spread" is the standard deviation of log2(scale) inside one matrix, in octaves, averaged over the
+block's matrices.
 
 | block | zero weights, `up` | `down` | bits in a code, `up` | `down` | levels, `up` | `down` | scale spread, `up` | `down` |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -668,7 +670,8 @@ lose single ones.
 | all | 16,589 | 16,600 | 16,628 | 3.101: 723 | 34,255,872 | 1,247 | 1,249 | 13,407,744 |  |
 
 - 0.30% of the routed units are zero: 3.61% in block 3, 1.47% in block 6. A third-party scan of
-  NVIDIA's FP8 files (`gdevenyi/ffn-neuron-audit`) reports the same shares and the same worst count, 723.
+  a sibling model, Nemotron 3 Nano 30B A3B in FP8 (`gdevenyi/ffn-neuron-audit`), reports the same shares and the same
+  worst count, 723.
 - The routed experts could free 34,255,872 bytes (32.7 MiB, 0.21% of them), the shared pairs 13,407,744 bytes (12.8 MiB,
   1.46% of them).
 - **Nothing of this is freed today.** It would cost: the `down` matrices quantized again from the BF16 files, the quality

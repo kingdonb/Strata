@@ -762,15 +762,20 @@ struct C3PackStatsGroup {
     std::vector<const C3PackStatsRecord*> records;
 };
 
-inline void c3_pack_stats_group_add(std::vector<C3PackStatsGroup>& groups, const std::string& name,
-                                    const C3PackStatsRecord& r) {
-    for (C3PackStatsGroup& g : groups)
-        if (g.name == name) {
-            g.records.push_back(&r);
-            return;
-        }
-    groups.push_back({name, {&r}});
-}
+struct C3PackStatsGroups {
+    std::vector<C3PackStatsGroup> list;
+    std::map<std::string, size_t> at;  // name -> its place in list
+
+    void add(const std::string& name, const C3PackStatsRecord& r) {
+        const auto known = at.emplace(name, list.size());
+        if (known.second) list.push_back({name, {}});
+        list[known.first->second].records.push_back(&r);
+    }
+    const C3PackStatsGroup* find(const std::string& name) const {
+        const auto it = at.find(name);
+        return it == at.end() ? nullptr : &list[it->second];
+    }
+};
 
 // The full table: one header row, then the levels tensor (file order), expert, block_role, block
 // and kind (each in first-seen order) and total. block_role and block hold the routed experts, so
@@ -785,23 +790,23 @@ inline std::string c3_pack_stats_tsv_text(const std::vector<C3PackStatsRecord>& 
         out += cols[i];
     }
     out += '\n';
-    std::vector<C3PackStatsGroup> roles, blocks, kinds, block_experts;
+    C3PackStatsGroups roles, blocks, kinds, block_experts;
     C3PackStatsGroup all{"total", {}}, all_experts{"total", {}}, shared{"moe_shared", {}};
     for (const C3PackStatsRecord& r : tensors) {
         c3_pack_stats_tsv_append_row(out, "tensor", r);
-        c3_pack_stats_group_add(kinds, r.kind, r);
+        kinds.add(r.kind, r);
         all.records.push_back(&r);
         const bool up = r.kind == "moe_expert_up";
         if (!up && r.kind != "moe_expert_down") continue;
         const std::string layer = c3_pack_stats_number_after(r.name, ".layers.");
-        c3_pack_stats_group_add(roles, layer + (up ? ".up" : ".down"), r);
-        c3_pack_stats_group_add(blocks, layer, r);
+        roles.add(layer + (up ? ".up" : ".down"), r);
+        blocks.add(layer, r);
     }
     for (const C3PackStatsRecord& r : experts) {
         c3_pack_stats_tsv_append_row(out, "expert", r);
         all_experts.records.push_back(&r);
         if (r.kind == "moe_shared") shared.records.push_back(&r);
-        else c3_pack_stats_group_add(block_experts, r.name.substr(0, r.name.find('.')), r);
+        else block_experts.add(r.name.substr(0, r.name.find('.')), r);
     }
     // One merged row: the tensors' counters, and the unit counters of the pairs when the level
     // owns pairs.
@@ -818,15 +823,12 @@ inline std::string c3_pack_stats_tsv_text(const std::vector<C3PackStatsRecord>& 
         }
         c3_pack_stats_tsv_append_row(out, level, m);
     };
-    for (const C3PackStatsGroup& g : roles) put("block_role", g, g.records.front()->kind, nullptr);
-    for (const C3PackStatsGroup& g : blocks) {
-        const C3PackStatsGroup* pairs = nullptr;
-        for (const C3PackStatsGroup& e : block_experts)
-            if (e.name == g.name) pairs = &e;
-        put("block", g, "moe_expert", pairs);
-    }
+    for (const C3PackStatsGroup& g : roles.list)
+        put("block_role", g, g.records.front()->kind, nullptr);
+    for (const C3PackStatsGroup& g : blocks.list)
+        put("block", g, "moe_expert", block_experts.find(g.name));
     // a kind row's name cell is the kind name
-    for (const C3PackStatsGroup& g : kinds)
+    for (const C3PackStatsGroup& g : kinds.list)
         put("kind", g, g.name, g.name == shared.name ? &shared : nullptr);
     if (!tensors.empty()) put("total", all, "total", &all_experts);
     return out;
@@ -844,15 +846,11 @@ struct C3PackStatsBlock {
 // pointers go into `experts`. No experts: no entries.
 inline std::vector<C3PackStatsBlock> c3_pack_stats_blocks(
     const std::vector<C3PackStatsRecord>& experts) {
-    std::vector<C3PackStatsGroup> groups;
-    for (const C3PackStatsRecord& r : experts)
-        c3_pack_stats_group_add(groups, r.name.substr(0, r.name.find('.')), r);
-    if (!experts.empty()) {
-        groups.push_back({"total", {}});
-        for (const C3PackStatsRecord& r : experts) groups.back().records.push_back(&r);
-    }
+    C3PackStatsGroups groups;
+    for (const C3PackStatsRecord& r : experts) groups.add(r.name.substr(0, r.name.find('.')), r);
+    for (const C3PackStatsRecord& r : experts) groups.add("total", r);
     std::vector<C3PackStatsBlock> out;
-    for (const C3PackStatsGroup& g : groups) {
+    for (const C3PackStatsGroup& g : groups.list) {
         C3PackStatsBlock b;
         b.layer = g.name;
         std::vector<const C3PackStatsRecord*> routed, shared;
@@ -886,8 +884,7 @@ inline bool c3_pack_stats_read_exact(std::ifstream& f, uint8_t* dst, size_t byte
 inline bool c3_pack_stats_stream_q4g32(std::ifstream& f, const C3Q4PackEntry& e,
                                        C3PackStatsQ4G32& acc, std::vector<uint8_t>& buf,
                                        std::string& err) {
-    // A width the format does not have holds 0 bytes (the parser's footprint rule): nothing to read.
-    const uint64_t gcols = e.cols % kC3Q4GroupSize == 0 ? e.cols / kC3Q4GroupSize : 0;
+    const uint64_t gcols = e.cols / kC3Q4GroupSize;  // a multiple of 32: the table was checked
     const uint64_t row_bytes = gcols * kC3Q4GroupBytes;
     f.seekg(static_cast<std::streamoff>(e.data_offset), std::ios::beg);  // the entry's own offset
     if (!f) {
@@ -999,7 +996,8 @@ struct C3PackStatsPack {
 // Brings the two sides of each expert together, in whatever order the file has them. A side
 // that was not decoded (a dtype without counters) gives its expert no unit counters and is not
 // unpaired. A side whose partner never comes is unpaired, and so are both sides when up's rows
-// and down's columns are not the same number.
+// and down's columns are not the same number or a side holds no data. Names are unique in a pack
+// (read_pack refuses one that is not), so a prefix has one up and one down at most.
 class C3PackStatsPairs {
 public:
     // Call once per tensor of an expert, right after it was counted and put into `tensors`.
@@ -1023,18 +1021,11 @@ public:
             waiting_.emplace(prefix, at);
             return;
         }
-        C3PackStatsRecord& a = tensors[w->second];
-        C3PackStatsRecord& b = tensors[at];
-        if (c3_pack_stats_pair_role(a.name) == role) {  // the same side twice: the first is alone
-            leave_alone(a);
-            w->second = at;
-            return;
-        }
+        C3PackStatsRecord& up = tensors[role == 1 ? at : w->second];
+        C3PackStatsRecord& down = tensors[role == 1 ? w->second : at];
         waiting_.erase(w);
-        C3PackStatsRecord& up = role == 1 ? b : a;
-        C3PackStatsRecord& down = role == 1 ? a : b;
         if (up.counted_rows && down.counted_rows) {
-            if (up.rows != down.cols) {
+            if (up.sq.empty() || up.sq.size() != down.sq.size()) {
                 up.unpaired = down.unpaired = 1;
             } else {
                 const C3PackStatsUnits u =
@@ -1095,9 +1086,54 @@ private:
     std::map<std::string, size_t> waiting_;    // prefix -> the tensor still without its partner
 };
 
-// Reads one .c3q pack: parses the header and the table, checks every entry against the file
-// size (data_offset <= size && data_bytes <= size - data_offset, never the sum - it can
-// overflow), then counts the kept entries. One thread, std::ifstream, whole rows and groups,
+// The table's own consistency, on top of the parser's per-entry checks: every entry lies inside
+// the file, no name appears twice, no two entries share bytes, and a Q4G32 width is a multiple of
+// 32. A table that breaks one of these describes no real pack: with shared bytes a small file
+// could ask for any amount of memory, and with a name twice the pairing would depend on the order.
+inline bool c3_pack_stats_check_table(const std::vector<C3Q4PackEntry>& entries, uint64_t size,
+                                      std::string& err) {
+    std::vector<const C3Q4PackEntry*> by;
+    by.reserve(entries.size());
+    for (const C3Q4PackEntry& e : entries) {
+        // never the sum of the two, it can overflow
+        if (!(e.data_offset <= size && e.data_bytes <= size - e.data_offset)) {
+            err = "entry '" + e.name + "': its data (offset " + std::to_string(e.data_offset) +
+                  ", bytes " + std::to_string(e.data_bytes) + ") does not fit the file's " +
+                  std::to_string(size) + " bytes";
+            return false;
+        }
+        if (e.dtype == kC3Q4DtypeQ4G32 && e.cols % kC3Q4GroupSize != 0) {
+            err = "entry '" + e.name + "': " + std::to_string(e.cols) +
+                  " columns, but Q4G32 packs columns in groups of 32";
+            return false;
+        }
+        by.push_back(&e);
+    }
+    std::sort(by.begin(), by.end(), [](const C3Q4PackEntry* a, const C3Q4PackEntry* b) {
+        return a->name < b->name;
+    });
+    for (size_t i = 1; i < by.size(); ++i)
+        if (by[i]->name == by[i - 1]->name) {
+            err = "the name '" + by[i]->name + "' appears twice in the table";
+            return false;
+        }
+    by.erase(std::remove_if(by.begin(), by.end(),
+                            [](const C3Q4PackEntry* e) { return e->data_bytes == 0; }),
+             by.end());
+    std::sort(by.begin(), by.end(), [](const C3Q4PackEntry* a, const C3Q4PackEntry* b) {
+        return a->data_offset < b->data_offset;
+    });
+    for (size_t i = 1; i < by.size(); ++i)
+        if (by[i]->data_offset - by[i - 1]->data_offset < by[i - 1]->data_bytes) {
+            err = "the entries '" + by[i - 1]->name + "' and '" + by[i]->name +
+                  "' share bytes of the file";
+            return false;
+        }
+    return true;
+}
+
+// Reads one .c3q pack: parses the header and the table, checks the table (above), then counts
+// the kept entries. One thread, std::ifstream, whole rows and groups,
 // at most 4 MiB per read. Returns false with a one-line reason for a bad pack.
 inline bool c3_pack_stats_read_pack(const std::string& path, const C3PackStatsOptions& opt,
                                     C3PackStatsPack& out, std::string& err) {
@@ -1154,16 +1190,8 @@ inline bool c3_pack_stats_read_pack(const std::string& path, const C3PackStatsOp
         done += take;
     }
 
-    // Every entry lies inside the file (checked before anything is counted).
-    for (size_t i = 0; i < entries.size(); ++i) {
-        const C3Q4PackEntry& e = entries[i];
-        if (!(e.data_offset <= size && e.data_bytes <= size - e.data_offset)) {
-            err = "entry '" + e.name + "': its data (offset " + std::to_string(e.data_offset) +
-                  ", bytes " + std::to_string(e.data_bytes) + ") does not fit the file's " +
-                  std::to_string(size) + " bytes";
-            return false;
-        }
-    }
+    // Checked before anything is counted.
+    if (!c3_pack_stats_check_table(entries, size, err)) return false;
 
     out.tensors.reserve(entries.size());
     C3PackStatsPairs pairs;
