@@ -506,5 +506,35 @@ class TestCascade3StandardBench(unittest.TestCase):
                 self.assertNotEqual(bs._non_qwen_family(words, {}, {}), "Cascade-3", key)
 
 
+class TestCascade3DeleteModelFiles(unittest.TestCase):
+    """"Delete model files from disk" and the one 20 GB pack file: Strata's download may go, a person's own copy stays."""
+
+    def plan(self, folder: str, downloaded: bool) -> dict:
+        from strata_control import model_delete, provenance
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        state = mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(root / "state"), "LOCALAPPDATA": str(root / "state")})      # the download record is read here, not in the real state folder
+        state.start()
+        self.addCleanup(state.stop)
+        self.pack = root / folder / F.PACK_FILE
+        self.pack.parent.mkdir(parents=True)
+        self.pack.write_bytes(b"x")
+        if downloaded:
+            provenance.record_download(self.pack)
+        cfg = root / "install" / "strata-cascade3-q4g32.json"
+        cfg.parent.mkdir()
+        cfg.write_text(json.dumps({"arch": F.ARCH, "family": F.FAMILY, "args": FIT.engine_args(str(self.pack), backend="cuda", ctx=4096, slots=1)}), encoding="utf-8")
+        return model_delete.plan_delete(cfg, all_configs=[cfg])
+
+    def test_a_downloaded_pack_can_be_deleted(self):
+        self.assertEqual(self.plan("data/models/cascade-3", True)["disk_files"], [self.pack])
+
+    def test_a_persons_own_pack_in_a_folder_called_models_is_kept(self):
+        plan = self.plan("models/nvidia", False)
+        self.assertEqual((plan["disk_files"], plan["disk_dirs"], plan["can_delete_disk"]), ([], [], False))
+        self.assertIn(self.pack, plan["kept_external"])
+
+
 if __name__ == "__main__":
     unittest.main()
