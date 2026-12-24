@@ -4677,6 +4677,7 @@ def migrate_run_configs(folder) -> list:
         try:
             private_config.copy_keeping_mode(path, path.with_name(path.name + ".bak"))
             tmp = path.with_name(path.name + ".tmp")
+            private_config.create_private(tmp, path, new)   # kingdonb fork
             tmp.write_text(json.dumps(new, indent=1), encoding="utf-8")
             private_config.chmod_for(tmp, path, new)        # kingdonb fork, as write_config
             atomic.replace(tmp, path)
@@ -8272,6 +8273,7 @@ def write_config(path: Path, cfg: dict):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
+    private_config.create_private(tmp, path, cfg)     # kingdonb fork
     tmp.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
     private_config.chmod_for(tmp, path, cfg)          # kingdonb fork: a key stays owner-only, and a rewrite never widens the mode
     atomic.replace(tmp, path)
@@ -13095,7 +13097,9 @@ def qwen4_update_tier(cfg_path: Path, *, fetch=None, free_bytes=None, running=No
     if res.get("updated") and result_cfg and not was_main:                  # q4-lite -> main: the config now names the converted model (written whole, then moved over the old one)
         try:
             tmp = Path(cfg_path).with_name(Path(cfg_path).name + ".new")
+            private_config.create_private(tmp, cfg_path, result_cfg)   # kingdonb fork
             tmp.write_text(json.dumps(result_cfg, indent=2), encoding="utf-8")
+            private_config.chmod_for(tmp, cfg_path, result_cfg)        # kingdonb fork
             os.replace(tmp, cfg_path)
             res["route_changed"] = True
         except OSError as e:
