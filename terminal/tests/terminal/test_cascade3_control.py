@@ -286,5 +286,67 @@ class TestCascade3LaunchWiring(unittest.TestCase):
             self.assertNotIn("env", cfg)
 
 
+class TestCascade3FamilyAlone(unittest.TestCase):
+    """`strata launch --family cascade-3` with no --model (the commands of docs/CASCADE3.md) starts Cascade-3, never the computer's general recommendation."""
+
+    def _launch(self, hw, *flags):
+        import argparse
+        from strata_cli.launch import cmd as C
+        from tests.terminal.launch_support import Home, catalog
+        ap = argparse.ArgumentParser()
+        C.add_parsers(ap.add_subparsers())
+        args = ap.parse_args(["launch", "--family", "cascade-3", *flags])
+        with Home():
+            cat = catalog(hw)
+            s, said = C.settings_from_args(args, cat)
+            s, notes = C.apply_defaults(s, cat)
+        return s, [*said, *notes]
+
+    def test_the_documented_commands_start_cascade3(self):
+        from tests.terminal.launch_support import HW_12
+        for flags, context, kv in (((), 131072, None), (("--context", "256k"), 262144, None),
+                                   (("--context", "512k"), 524288, None), (("--kv", "q8"), 131072, "q8")):
+            with self.subTest(flags=flags):
+                s, notes = self._launch(HW_12, *flags)
+                self.assertEqual((s.family, s.model, s.context, s.kv), (F.FAMILY, F.DEFAULT_BUILD, context, kv))
+                self.assertEqual([n.line() for n in notes if n.level == "error" or "Strata picked" in n.text], [])
+
+    def test_a_computer_without_an_nvidia_card_is_told_and_gets_no_other_model(self):
+        from tests.terminal.launch_support import HW_12
+        mac = {**HW_12, "os": "macOS", "mac": True, "ram_gb": 24.0,
+               "gpus": [{"index": 0, "name": "Apple M2", "vram_gb": 24.0, "unified_gb": 24.0, "usable": True, "vendor": "apple"}]}
+        amd = {**HW_12, "gpus": [{"index": 0, "name": "AMD Radeon RX 9070 XT", "vram_gb": 16.0, "usable": True, "vendor": "amd"}]}
+        for name, hw in (("mac", mac), ("amd", amd), ("no card", {**HW_12, "gpus": []})):
+            with self.subTest(computer=name):
+                s, notes = self._launch(hw)
+                self.assertEqual((s.family, s.model), (F.FAMILY, F.DEFAULT_BUILD))
+                errors = [n.text for n in notes if n.level == "error"]
+                self.assertTrue(errors and "is not offered on this computer" in errors[0], errors)
+                self.assertFalse([n.text for n in notes if "Strata picked" in n.text])
+
+
+class TestCascade3StandardBench(unittest.TestCase):
+    """The standard benchmark's frozen prompts are sized in Qwen tokens: a Cascade-3 run is judged by its own token counts (#10520, as NemoChonk's is)."""
+
+    def test_consistent_token_counts_clear_the_qwen_length_mismatch(self):
+        from strata_cli import bench_standard as bs
+        fam = bs._non_qwen_family(F.TAG + F.DEFAULT_BUILD.lower(), {}, {})      # the name setup writes and the server gives
+        self.assertEqual(fam, "Cascade-3")
+        self.assertEqual(bs._non_qwen_family(None, {"model_path": f"/models/cascade-3/{F.PACK_FILE}"}, None), "Cascade-3")
+        records = [{"id": f"performance-prompt-4k-r{i}", "case_id": "prompt-4k", "tokens": {"input_tokens": n}} for i, n in enumerate((2999, 2999, 3001), 1)]      # made-up counts
+        extras = {r["id"]: {"length_outside_tolerance": True} for r in records}
+        self.assertIn("Cascade-3", bs._apply_family_length_tolerance(records, extras, fam))
+        self.assertFalse(any(extras[r["id"]]["length_outside_tolerance"] for r in records))
+
+    def test_no_other_family_is_taken_for_cascade3(self):
+        import setup as st
+        from strata_cli import bench_standard as bs
+        for table in ("FAMILIES", "OWN_PATH_FAMILIES", "HY4_FAMILIES", "INKLING_FAMILIES", "LING32_FAMILIES", "NEMOCHONK_FAMILIES", "QWEN4_FAMILIES",
+                      "GLIMMER_FAMILIES", "DSV41_FAMILIES"):
+            for key, fam in getattr(st, table).items():
+                words = " ".join(str(x) for x in (key, fam["title"], fam.get("name"), fam.get("tag"), fam.get("arch"), *fam.get("models", ())))
+                self.assertNotEqual(bs._non_qwen_family(words, {}, {}), "Cascade-3", key)
+
+
 if __name__ == "__main__":
     unittest.main()
