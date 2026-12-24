@@ -311,7 +311,7 @@ class HostedTools(unittest.TestCase):
         for name, how in (("strata_remove", "`strata launch`"), ("strata_reset_model", "`strata models reset iq3_s --yes`")):
             refused, words = self.ask(s, name, model="iq3_s", confirm=True)
             self.assertTrue(refused, words)
-            self.assertIn("without asking", words)
+            self.assertIn("cannot tell whether a person agreed", words)
             self.assertIn(how, words)
             refused, words = self.ask(s, name, model="iq3_s")
             self.assertFalse(refused, "the plan still works")

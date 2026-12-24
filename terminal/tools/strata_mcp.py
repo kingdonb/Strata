@@ -3774,7 +3774,7 @@ class Tools:
 
     def check_takes_model(self, name: str, config: Path) -> None:
         """A confirmed delete or reset is refused for a model that a Strata server on this computer runs, and always in a Strata server's own chat: that
-        server runs a tool call without asking a person (serve/server.py run_with_mcp), so `confirm` there is only the model's own word."""
+        server cannot tell whether a person agreed (serve/server.py run_with_mcp asks nobody), so `confirm` there is only the model's own word."""
         s = self.s
         verb = "deleting" if name == "strata_remove" else "resetting"
         own = (s.host or {}).get("config")
@@ -3788,7 +3788,7 @@ class Tools:
             if port:
                 why = f"the Strata server on port {port} runs this model: stop it first"
             elif s.host:
-                why = f"{verb} a model is not done from this chat: its Strata server runs tools without asking the person"
+                why = f"{verb} a model is not done from this chat: the server that runs its tools cannot tell whether a person agreed"
             else:
                 return
         raise ToolError(why + (". " + self.by_hand(name, config) if s.host else ""))
