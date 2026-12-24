@@ -801,9 +801,10 @@ class UnfinishedMcpCall(ScriptedBase):
         self.assertEqual((finishes, self.host.asked), (["stop"], 2))
 
     def test_a_turn_that_ends_inside_the_call(self):
-        for finish in ("stop", "length"):
-            events, finishes, _ = self.answer(chat_call('{"text": "mu', "fake__echo"), chat_chunk({}, finish), "[DONE]")
-            self.assertEqual(self.ran, [])
+        # "" and "{}": cut before the first argument, and a call the host refused; both parse, and neither may run
+        for finish, arguments in (("stop", '{"text": "mu'), ("length", '{"text": "mu'), ("stop", ""), ("stop", "{}")):
+            events, finishes, _ = self.answer(chat_call(arguments, "fake__echo"), chat_chunk({}, finish), "[DONE]")
+            self.assertEqual(self.ran, [], (finish, arguments))
             self.assertEqual([(e["event"], e.get("skipped")) for e in events], [("start", None), ("result", True)])
             self.assertEqual((finishes, self.host.asked), ([finish], 1))
 
