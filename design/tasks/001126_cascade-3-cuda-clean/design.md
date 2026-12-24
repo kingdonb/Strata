@@ -128,6 +128,10 @@ Per the project rules (sections 2-6), reusing ticket 001117's recipe:
 
 ## Learnings for the next agent
 
+- The `nvidia/cuda:13.0.2-devel-ubuntu24.04` image ships NO cmake/ninja: `apt-get update -qq && apt-get install -y -qq cmake ninja-build` inside the container run first (each `docker run` starts fresh; ~40 s).
+- A shorter save after a longer restore is NOT a byte prefix of the shorter snapshot: the snapshot's plane chunks sit at `p * chunk(kv_pos)` offsets, so a 10K save after a 20K restore differs from the 10K snapshot past plane 0 even though everything is correct. Compare full prefixes at the same kv_pos. (Cost one red-run iteration here.)
+- `decode_step` runs the KV gate BEFORE the weights check, so a weightless decode_step reaches the gate's tier-holds early return - the cleanest stale-note probe from a test that attaches no weights.
+- The engine has no public weightless kernel launch: the on-card test's probe for "the next launch is clean" is `cudaPeekAtLastError()` (the invariant the launch helpers' tail reads) plus `preload_expert_vram` (a real stream op).
 - The engine's error contract: the returned error code IS the handled error; whoever caused a CUDA error consumes the sticky last-error. Launch helpers ending in `return cudaGetLastError()` make any unhandled alloc failure surface on the NEXT healthy launch — which is why leftover-error bugs look like unrelated OOM failures.
 - `alloc_dev_`/`free_dev_` (G 2062-2079) are the tracked alloc/free pair (`vram_bytes_` bookkeeping); any new alloc path belongs behind them.
 - The gate (`ensure_kv_capacity_`) is the first thing every entry point runs, so "between steps" is not a quiet point for the stream — the previous step's tail (last block = MoE; no-logits chunks return unsynchronized at G 4425) is usually still in flight.
