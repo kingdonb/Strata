@@ -832,6 +832,16 @@ public:
     void test_fail_miss_copy() { test_fail_miss_copy_ = true; }
     // The CPU-miss pool's join probe (the guard test): true when the workers are joined.
     bool test_cpu_miss_idle() const { return cpu_pool_.idle(); }
+    // The overlap road's direct entry (the guard test calls it with its own routing
+    // staged - no decode step, no trunk weights beyond the MoE shared buffers).
+    cudaError_t test_run_expert_section(int slot, int moe_idx, cudaStream_t stream) {
+        return run_expert_section_(slot, moe_idx, stream);
+    }
+    // The pinned [top_k] routing-ids stage (the gate's D2H copy lands here on a real
+    // decode; the guard test writes the ids it wants directly) and the pinned [d_model]
+    // x_norm row the CPU-miss workers read.
+    int* test_routing_ids() { return h_stage_; }
+    float* test_x_norm() { return h_x_norm_; }
     int test_planted_count() const { return test_fail_planted_count_; }
     cudaError_t test_planted_rc() const { return test_fail_planted_rc_; }
     cudaError_t test_planted_peek() const { return test_fail_planted_peek_; }

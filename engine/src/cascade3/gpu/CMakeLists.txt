@@ -88,6 +88,13 @@ if("CUDA" IN_LIST _c3_gpu_languages)
     add_executable(c3_gpu_oom_fallback_cuda_test c3_gpu_oom_fallback_cuda_test.cu)
     target_link_libraries(c3_gpu_oom_fallback_cuda_test PRIVATE c3_gpu_engine)
     add_test(NAME c3_gpu_oom_fallback_cuda_test COMMAND c3_gpu_oom_fallback_cuda_test)
+    # The CPU-miss join guard's checks: the overlap road called directly with staged
+    # routing, ten planted early returns back-to-back - each must leave the workers
+    # joined when the call returns, and the next call must not race them.  Same
+    # skip-without-a-card shape as the sampler's test.
+    add_executable(c3_gpu_join_guard_cuda_test c3_gpu_join_guard_cuda_test.cu)
+    target_link_libraries(c3_gpu_join_guard_cuda_test PRIVATE c3_gpu_engine)
+    add_test(NAME c3_gpu_join_guard_cuda_test COMMAND c3_gpu_join_guard_cuda_test)
     # The --prefill-parity conv gate's drift probe: the chunked prefill's in_proj GEMM
     # (n tokens) vs the decode path's GEMV (n = 1) on identical in_proj-shaped BF16 inputs,
     # layer-round by layer-round - report-only, the measured table grounds the conv gate's
