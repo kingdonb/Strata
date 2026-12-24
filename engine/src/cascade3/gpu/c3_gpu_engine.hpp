@@ -840,8 +840,13 @@ public:
     void test_fail_miss_copy() { test_fail_miss_copy_ = true; }
     // Arm the host-snapshot restore's KV-copy walk to fail at its first plane copy -
     // the half-restored shape the all-or-nothing wrapper (F4) must recover from.  Self-
-    // disarming; a plain invalid-value keeps the context alive.
+    // disarming; a real invalid copy call, so the last error is left as a real failure leaves
+    // it (the context stays alive).
     void test_fail_restore_kv_copy() { test_fail_restore_kv_copy_ = true; }
+    // Plants the F5 flag as a non-finite row leaves it (the flag's own test).
+    void test_set_logits_nonfinite() {
+        if (h_stage_ != nullptr) h_stage_[C3MoeDims::kTopK + 1] = 1;
+    }
     // The CPU-miss pool's join probe (the guard test): true when the workers are joined.
     bool test_cpu_miss_idle() const { return cpu_pool_.idle(); }
     // The overlap road's direct entry (the guard test calls it with its own routing
@@ -1033,7 +1038,8 @@ public:
     // The F5 flag, read by the caller right after the step's sync: the tail's row carried a
     // non-finite logit (the CPU road's non_finite_logits shape).  Fresh per step: every tail
     // road leaves exactly one value here (the device flag's copy beside the token, the host
-    // scan on the staged-row road, or an explicit clear when no logits ran).
+    // scan on the staged-row road, or an explicit clear when no logits ran; a prefill chunk
+    // clears it on entry).
     bool last_logits_nonfinite() const {
         return h_stage_ != nullptr && h_stage_[C3MoeDims::kTopK + 1] != 0;
     }

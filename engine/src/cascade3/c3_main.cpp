@@ -2879,6 +2879,10 @@ public:
                 // side-request shape, where an unrelated prompt lands on a slot that holds a
                 // long conversation.  Best effort: never fails the request.
                 stash_host_snaps_(req.prompt);
+                // The prune runs before the reset: a miss drops every entry anyway, and a
+                // request that ends between here and the prefill must not leave entries behind
+                // that describe planes the slot no longer holds.
+                prune_ring_(req.prompt);
                 if (!reset_slot_(cur_slot_, err)) return false;
                 std::fprintf(stderr, "[c3] prefix_cache: miss lcp=%zu/%zu tokens\n", lcp,
                              req.prompt.size());
@@ -2926,17 +2930,10 @@ public:
                     }
                 }
             }
-            // After the prefill the slot will have consumed exactly this prompt (a ring or
-            // host hit restores [0, reuse) and the prefill feeds the suffix; a miss prefills
-            // it all), so this is the stream the next request's live stash reads.
-            live_tokens_[static_cast<size_t>(cur_slot_)] = req.prompt;
             // The KV-plane provenance rule (c3_prefix_cache.hpp): this request's prefill
             // rewrites the slot's planes, so only entries that are strict prefixes of the new
-            // prompt stay sound; the hit entry is one of them.  Recycle what goes.
-            std::vector<size_t> pruned;
-            c3_ring_prune(ring, req.prompt, &pruned);
-            for (const size_t tag : pruned)
-                ckpt_pools_[static_cast<size_t>(cur_slot_)].free_pairs.push_back(tag);
+            // prompt stay sound; the hit entry is one of them.
+            prune_ring_(req.prompt);
             // After the prefill the slot will have consumed exactly this prompt (a ring or
             // host hit restores [0, reuse) and the prefill feeds the suffix; a miss prefills
             // it all), so this is the stream the next request's live stash reads.
@@ -2989,7 +2986,7 @@ public:
                     if (!prefill_chunk_(cur_slot_, req.prompt.data() + i, static_cast<int>(take),
                                         tok, err, last, tail_sampled ? &p : nullptr,
                                         static_cast<float>(u)))
-                        return false;
+                        return refuse_prompt_(req.prompt, err);
                     if (tail_sampled) {
                         sampled_in_tail = true;
                         if (tok < 0) {  // exact fallback: the row is staged; the same u answers it
@@ -3018,7 +3015,8 @@ public:
                         return false;
                     }
                     const bool need_logits = (!sampled && (i + 1 == n_prompt));
-                    if (!decode_tok_(cur_slot_, req.prompt[i], tok, err, need_logits)) return false;
+                    if (!decode_tok_(cur_slot_, req.prompt[i], tok, err, need_logits))
+                        return refuse_prompt_(req.prompt, err);
                     if ((i + 1) % c3serve::kC3PrefillChunk == 0) {
                         pp_fire(i + 1);
                         pp_done = i + 1;
@@ -3026,7 +3024,8 @@ public:
                 }
             }
             if (sampled && !sampled_in_tail) {
-                if (!sample_next_(cur_slot_, req.prompt.back(), req, tok, err)) return false;
+                if (!sample_next_(cur_slot_, req.prompt.back(), req, tok, err))
+                    return refuse_prompt_(req.prompt, err);
             }
             if (pp_done != n_prompt) pp_fire(n_prompt);
             if (!save_slot_checkpoint_(req.prompt, err)) return false;
@@ -4453,11 +4452,40 @@ private:
         if (rc != 0) {
             err = "gpu reset_slot: " + std::string(cudaGetErrorString(static_cast<cudaError_t>(rc)));
             if (c3_gpu_fatal_text(err)) c3_die_gpu_fatal(err);
+            slot_dirty_[static_cast<size_t>(slot)] = 1;  // the zeroing may have half-run
             return false;
         }
         // A reset leaves the slot exactly at its bookkeeping (zero state, kv_pos 0): clean.
         slot_dirty_[static_cast<size_t>(slot)] = 0;
         return true;
+    }
+
+    // The way out of a prompt that failed.  A chunk without logits is never looked at, so when
+    // the last row is not finite, the checkpoint taken on the way (or the one the prompt started
+    // from) may hold the state that did it.  A retry would start from it and be refused again,
+    // and the next stash would copy it to the host.  So everything this prompt could start from
+    // goes, and the retry reads from token 0.  Any other error keeps the checkpoints.  Always
+    // returns false, the request's own answer.
+    bool refuse_prompt_(const std::vector<int>& prompt, const std::string& err) {
+        if (err != "non_finite_logits") return false;
+        const size_t slot = static_cast<size_t>(cur_slot_);
+        const size_t n_ring = slot_rings_[slot].entries.size();
+        for (const C3PrefixRingEntry& e : slot_rings_[slot].entries)
+            ckpt_pools_[slot].free_pairs.push_back(e.tag);
+        slot_rings_[slot].entries.clear();
+        const size_t n_host = c3_host_snap_drop_prefixes(host_snaps_, prompt);
+        std::fprintf(stderr, "[c3] prefix_cache: the prompt ended in a non-finite row: %zu "
+                             "checkpoint(s) and %zu host snapshot(s) dropped\n", n_ring, n_host);
+        return false;
+    }
+
+    // Drops the ring entries of the slot that are no strict prefix of the prompt (the KV-plane
+    // provenance rule, c3_prefix_cache.hpp) and hands their buffer pairs back.
+    void prune_ring_(const std::vector<int>& prompt) {
+        const size_t slot = static_cast<size_t>(cur_slot_);
+        std::vector<size_t> pruned;
+        c3_ring_prune(slot_rings_[slot], prompt, &pruned);
+        for (const size_t tag : pruned) ckpt_pools_[slot].free_pairs.push_back(tag);
     }
 
     // ---- the per-slot prompt-prefix checkpoints (device side, the multi-checkpoint ring) ----
@@ -4730,6 +4758,8 @@ private:
             rc = gpu::bridge::c3_gpu_bridge_save_slot_kv_prefix(
                 eng_, cur_slot_, snap.kv.data(), e.ck.kv_pos, stream_);
         if (rc != 0) {
+            cudaGetLastError();  // the copies above are direct calls (see bridge_rc): the stash
+                                 // is only skipped, the next launch must not report its error
             err = std::string("gpu host-snap checkpoint save: ") +
                   cudaGetErrorString(static_cast<cudaError_t>(rc));
             if (c3_gpu_fatal_text(err)) c3_die_gpu_fatal(err);

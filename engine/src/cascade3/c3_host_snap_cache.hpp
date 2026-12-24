@@ -170,6 +170,25 @@ inline size_t c3_host_snap_save(C3HostSnapCache& cache, C3HostSnap&& snap, size_
     return cache.entries.size() - 1;
 }
 
+// Drops every snapshot that the prompt strictly extends - each one the hit test below could hand
+// to it.  For a prompt whose prefill ended in a non-finite row: one of them may hold the state
+// that did it, and the retry must read from token 0.  Returns how many went.
+inline size_t c3_host_snap_drop_prefixes(C3HostSnapCache& cache, const std::vector<int>& prompt) {
+    size_t dropped = 0;
+    for (size_t i = 0; i < cache.entries.size();) {
+        const C3HostSnap& e = cache.entries[i];
+        if (prompt.size() <= e.tokens.size() ||
+            std::memcmp(prompt.data(), e.tokens.data(), e.tokens.size() * sizeof(int)) != 0) {
+            ++i;
+            continue;
+        }
+        cache.bytes -= e.kv.size() + e.conv.size() + e.ssm.size();
+        cache.entries.erase(cache.entries.begin() + static_cast<std::ptrdiff_t>(i));
+        ++dropped;
+    }
+    return dropped;
+}
+
 // The hit test: the LONGEST valid snapshot the prompt strictly extends (the whole token list
 // must match - the snapshot's states belong to exactly that boundary).  On hit, *reuse_len is
 // the matched entry's tokens.size() and the return is its index.  Misses: an empty cache, a

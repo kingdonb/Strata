@@ -92,6 +92,7 @@ int main() {
         std::fprintf(stderr, "FAIL: the engine init: %s\n", err.c_str());
         return 1;
     }
+    check(!engine.last_logits_nonfinite(), "F5: no flag before the first step");
     const int top_k = C3MoeDims::kTopK;
     const int d_model = C3AttnDims::kDModel;
     check(engine.expert_cache().total_experts() >= 10 * top_k,
@@ -238,6 +239,9 @@ int main() {
         check(engine.restore_slot_kv_prefix(0, kv_in.data(), reuse, g_stream) ==
                   cudaErrorInvalidValue,
               "F4 red: the planted KV-copy failure comes back");
+        check(cudaPeekAtLastError() == cudaErrorInvalidValue,
+              "F4 red: the planted failure is a real one, it stays the thread's last error");
+        cudaGetLastError();
         check(engine.save_slot_states_host(0, reinterpret_cast<float*>(conv_back.data()),
                                            reinterpret_cast<float*>(ssm_back.data()),
                                            g_stream) == cudaSuccess,
@@ -266,6 +270,13 @@ int main() {
         for (size_t i = 0; i < conv_b; ++i) all_zero = all_zero && conv_back[i] == 0;
         for (size_t i = 0; i < ssm_b; ++i) all_zero = all_zero && ssm_back[i] == 0;
         check(all_zero, "F4 green: the Mamba-2 pools are re-zeroed (the reset state)");
+        // The planted failure is a real call, so it left a last error.  The caller goes on with
+        // a full prefill: its kernel launches must not report the old error.
+        check(cudaPeekAtLastError() == cudaSuccess, "F4 green: the failed copy's error is taken away");
+        for (int k = 0; k < top_k; ++k) engine.test_routing_ids()[k] = 115 + k;
+        check(engine.test_run_expert_section(0, 0, g_stream) == cudaSuccess &&
+                  cudaStreamSynchronize(g_stream) == cudaSuccess,
+              "F4 green: the next kernel launches succeed");
 
         // A healthy wrapper call restores the snapshot exactly: status 0, the bytes match,
         // kv_pos rewinds to the boundary.
@@ -281,6 +292,18 @@ int main() {
         check(std::memcmp(conv_back.data(), conv_in.data(), conv_b) == 0 &&
                   std::memcmp(ssm_back.data(), ssm_in.data(), ssm_b) == 0,
               "F4: the healthy restore lands the snapshot's exact Mamba-2 bytes");
+    }
+
+    // ---- F5: a prefill chunk never reports an older step's non-finite row ----
+    {
+        const int tok = 1;
+        engine.test_set_logits_nonfinite();
+        check(engine.last_logits_nonfinite(), "F5: the flag is planted");
+        // This engine has no trunk weights, so the chunk itself is refused; the flag must be
+        // clear all the same.
+        check(engine.prefill_chunk(0, &tok, 1, nullptr, false, g_stream) != cudaSuccess,
+              "F5: the chunk without weights is refused");
+        check(!engine.last_logits_nonfinite(), "F5: the chunk cleared the old flag");
     }
 
     cudaStreamDestroy(g_stream);

@@ -417,6 +417,45 @@ void test_live_eligibility() {
           "dirty and over budget: still refused");
 }
 
+// --- 8. a refused prompt drops what it could start from again ---
+
+void test_drop_prefixes() {
+    std::printf("c3_host_snap_cache_test: a refused prompt drops the snapshots it extends\n");
+    const auto snap_of = [](const std::vector<int>& tokens) {
+        C3HostSnap s;
+        s.tokens = tokens;
+        s.kv_pos = static_cast<int>(tokens.size());
+        s.kv.resize(c3_host_snap_kv_bytes(s.kv_pos));
+        s.conv.resize(static_cast<size_t>(plan::MAMBA2_STATE_BYTES_PER_SLOT));  // conv + ssm bytes
+        return s;
+    };
+    C3HostSnapCache cache;
+    const std::vector<std::vector<int>> kept = {{1, 2, 9}, {1, 2, 3, 4, 5}, {1, 2, 3, 4, 5, 6}};
+    const size_t budget = 8ull * 1024ull * 1024ull * 1024ull;
+    (void)c3_host_snap_save(cache, snap_of({1, 2}), budget, 8);
+    for (const auto& t : kept) (void)c3_host_snap_save(cache, snap_of(t), budget, 8);
+    (void)c3_host_snap_save(cache, snap_of({1, 2, 3, 4}), budget, 8);
+    check(cache.entries.size() == 5, "five snapshots saved");
+
+    const std::vector<int> prompt = {1, 2, 3, 4, 5};
+    size_t reuse = 0;
+    check(c3_host_snap_lookup(cache, prompt, reuse) != kC3HostSnapNone && reuse == 4,
+          "before: the prompt would start from the 4-token snapshot");
+    check(c3_host_snap_drop_prefixes(cache, prompt) == 2, "the two snapshots it extends go");
+    check(c3_host_snap_lookup(cache, prompt, reuse) == kC3HostSnapNone,
+          "after: the same prompt finds nothing and reads from token 0");
+    bool same = cache.entries.size() == kept.size();
+    size_t bytes = 0;
+    for (size_t i = 0; same && i < kept.size(); ++i) {
+        same = cache.entries[i].tokens == kept[i];
+        bytes += c3_host_snap_bytes(cache.entries[i].kv_pos);
+    }
+    check(same, "a branch, an equal prompt and a longer one stay, in their order");
+    check(cache.bytes == bytes, "the byte count is what the rest takes");
+    check(c3_host_snap_drop_prefixes(cache, prompt) == 0 && cache.bytes == bytes,
+          "a second call finds nothing to drop");
+}
+
 }  // namespace
 
 int main() {
@@ -428,6 +467,7 @@ int main() {
     test_lookup();
     test_slice_bounds();
     test_live_eligibility();
+    test_drop_prefixes();
     std::printf("c3_host_snap_cache_test: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

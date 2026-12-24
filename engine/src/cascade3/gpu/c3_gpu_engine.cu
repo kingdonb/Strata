@@ -2324,6 +2324,7 @@ cudaError_t C3GpuEngine::init(const C3GpuConfig& cfg, int resident_expert_slots,
         destroy();
         return stage_rc;
     }
+    std::memset(h_stage_, 0, sizeof(int) * (size_t)(E::kTopK + 2));  // no flag before a first step
     pinned_bytes_ += sizeof(int) * (size_t)(E::kTopK + 2);
     // The chunk's pinned stage: the H2D token ids, then (per MoE block) the D2H'd routing
     // ids, the two H2D'd permutation halves, and the prefill hybrid's light-perm tail.
@@ -3224,7 +3225,8 @@ cudaError_t C3GpuEngine::restore_slot_kv_prefix(int slot, const void* src_host, 
     // plane copy, after the Mamba-2 halves have landed - the half-restored shape.
     if (test_fail_restore_kv_copy_) {
         test_fail_restore_kv_copy_ = false;
-        return cudaErrorInvalidValue;
+        // a real failing call: it returns invalid value and leaves it as the last error
+        return cudaMemcpyAsync(nullptr, nullptr, 16, cudaMemcpyHostToDevice, stream);
     }
     const uint8_t* src = static_cast<const uint8_t*>(src_host);
     const size_t chunk = c3_host_snap_plane_chunk_bytes(kv_pos, cfg_.kv_dtype);
@@ -3277,6 +3279,9 @@ int C3GpuEngine::restore_host_snap_slot(int slot, const float* src_conv_host,
         }
     }
     if (first_err != nullptr) *first_err = rc;
+    // The failed call left its error as the thread's last one, and the next kernel launch ends
+    // in cudaGetLastError(): without this the full prefill would fail on the old error.
+    cudaGetLastError();
     const cudaError_t rz = reset_slot(slot, stream);
     return rz == cudaSuccess ? -1 : static_cast<int>(rz);
 }
@@ -4125,6 +4130,9 @@ cudaError_t C3GpuEngine::prefill_chunk(int slot, const int* tokens, int n_tokens
     using A = C3AttnDims;
     using E = C3MoeDims;
     if (!inited_ || stream == nullptr) return cudaErrorInvalidValue;
+    // The F5 flag belongs to this chunk from here on: one without logits (or one that fails)
+    // must not report the last step's row.
+    h_stage_[E::kTopK + 1] = 0;
     if (slot < 0 || slot >= cfg_.n_slots) return cudaErrorInvalidValue;
     if (tokens == nullptr || n_tokens <= 0 || n_tokens > max_chunk_) return cudaErrorInvalidValue;
     if (need_logits && out_last_token == nullptr) return cudaErrorInvalidValue;
