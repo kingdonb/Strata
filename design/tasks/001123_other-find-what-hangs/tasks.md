@@ -46,7 +46,9 @@
 
 ## Deliverables
 
-- [ ] Write docs/FORK.md: short section under "CI in the fork" — date, commit `6286538a8`, Python 3.13.7, machine, total time, how many files pass in under 60 s each, names of the ones that do not. Do not edit `.github/workflows/fork-check.yml`.
-- [ ] Remove the `.scratch/upstream-v0241` worktree; keep `.scratch/serve_hang/` (gitignored) as evidence.
-- [ ] Validation before pushing code: `python tools/check_no_ggml.py --sources` (expect 0 problems); if any repo code changed, also the Fork check's own pytest file list and the Cascade-3 CPU CMake+CTest. No full `tools/check` (guidelines §3).
-- [ ] Merge `origin/main` into the feature branch (merge, not rebase, once pushed), push `feature/001123-measure-serve-test-suite`, and propose the PR titled `[Other] …` with: the sum-vs-1500 s answer first, the full table in a collapsed `<details>` block, per-hang test + stack line + classification, named web_tool_rows/frontend report, failing-file list with upstream comparison, run/not-run lists with exact commands, machine, counts; if nothing hangs, say so plainly with the total wall time.
+- [x] Write docs/FORK.md: short section under "CI in the fork" — date, commit `6286538a8`, Python 3.13.7, machine, total time, how many files pass in under 60 s each, names of the ones that do not. Do not edit `.github/workflows/fork-check.yml`.
+  - Done (docs/FORK.md after the "Measured:" Fork-check paragraph). Not touched: fork-check.yml. The merge of origin/main kept the other engineer's FORK.md paragraphs (PR #185 added the two named web tests to the Fork check — both green here).
+- [x] Remove the `.scratch/upstream-v0241` worktree; keep `.scratch/serve_hang/` (gitignored) as evidence.
+- [x] Validation before pushing code: `check_no_ggml.py --sources` = 0 problems (74 files carry provenance wording); the Fork check's own pytest file list = 317 passed, 1 skipped, 381 subtests in 181 s; Cascade-3 CPU CMake+CTest = build OK, 18/18 in 20.7 s. No full `tools/check` (guidelines §3).
+- [x] Merge `origin/main` into the feature branch (merged 12921ec5f..f0a607099 with a FORK.md conflict resolved keeping both sides), push `feature/001123-measure-serve-test-suite`, propose the PR titled `[Other] …` with: the sum-vs-1500 s answer first, the full table in a collapsed `<details>` block, per-hang test + stack line + classification, named web_tool_rows/frontend report, failing-file list with upstream comparison, run/not-run lists with exact commands, machine, counts; if nothing hangs, say so plainly with the total wall time.
+  - Note: one hang exists (upstream's, proven (b)); two fork-only failures fixed with tests.
