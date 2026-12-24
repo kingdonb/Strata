@@ -22,4 +22,4 @@
   - [x] (6) the `--family nemochonk --model SQ-15` path pinned: the "choose:" hint lists only Ultra, Compact
 - [x] Fail-on-main shown again after the six points: 13 failed on main `12921ec5f` (`.scratch/fail-on-main-2.txt`), 261 passed after (`.scratch/pass-after-2.txt`)
 - [x] `python3 -m py_compile` on changed .py files after each edit; `git status` clean (8 files, no strays); scratch kept untracked under `.scratch/`
-- [~] PR: proposed (`prp_01majwc29ywegngqtday65b9v3`), awaiting approval — title `[Other] keep upstream 0.2.41's Kujirachan CHiPS-Abliterated packs out of the Wolf train (Part A)`, template headings in order, every check with command + machine + count, a plain "Not run" list, all audit findings marked reproduced
+- [~] PR #212 open (proposal approved): CI/Fork check passed (cleanroom, fork py-tests, Cascade-3 CPU build) — awaiting the user's merge on GitHub; Part B (`spt_01majmv91qdmxjvhm4j31ec8vw`) starts when it merges
