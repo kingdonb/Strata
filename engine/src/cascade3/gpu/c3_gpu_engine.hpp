@@ -615,6 +615,11 @@ __global__ void c3_gpu_argmax_partial_kernel(const float* logits, C3GpuArgmaxPar
 __global__ void c3_gpu_argmax_final_kernel(const C3GpuArgmaxPartial* partials, int* out,
                                            int* nf_out, int n_partials);
 
+// The greedy tail's launcher (the partial pass, then the final): *nf_out (nullable) takes
+// the row's non-finite OR - the F5 flag the tail readback copies beside the token.
+cudaError_t c3_gpu_launch_argmax(const float* logits, int n, C3GpuArgmaxPartial* partials,
+                                 int n_blocks, int* out, int* nf_out, cudaStream_t stream);
+
 // ---- the sampled decode's kernels (definitions in c3_gpu_engine.cu) ----
 
 __global__ void c3_gpu_sample_max_final_kernel(const C3GpuArgmaxPartial* partials,

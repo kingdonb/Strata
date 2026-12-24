@@ -286,17 +286,7 @@ cudaError_t c3_gpu_launch_moe_combine(const float* obuf, const float* shared_out
     return cudaGetLastError();
 }
 
-cudaError_t c3_gpu_launch_argmax(const float* logits, int n, C3GpuArgmaxPartial* partials,
-                                 int n_blocks, int* out, int* nf_out, cudaStream_t stream) {
-    if (logits == nullptr || partials == nullptr || out == nullptr || n <= 0 || n_blocks <= 0 ||
-        n_blocks > kC3GpuMaxArgmaxBlocks)
-        return cudaErrorInvalidValue;
-    c3_gpu_argmax_partial_kernel<<<dim3((unsigned)n_blocks), dim3(256), 0, stream>>>(logits, partials, n);
-    C3_GPU_CUDA_CHECK(cudaGetLastError());
-    c3_gpu_argmax_final_kernel<<<dim3(1), dim3((unsigned)n_blocks), 0, stream>>>(
-        partials, out, nf_out, n_blocks);
-    return cudaGetLastError();
-}
+// (The greedy tail's launcher lives beside the kernels below; the header declares it.)
 
 // ---- the chunked prefill's launchers: the same shape rules the step's use ----
 
@@ -761,6 +751,21 @@ __global__ void c3_gpu_argmax_final_kernel(const C3GpuArgmaxPartial* __restrict_
         out[0] = best_i < 0 ? 0 : best_i;
         if (nf_out != nullptr) *nf_out = nf;
     }
+}
+
+// The greedy tail's launcher: the partial pass over the whole row, then the final reduce.
+// *nf_out (nullable) takes the row's non-finite OR - the F5 flag the tail readback copies
+// beside the token, so the host can refuse the row like the CPU road does.
+cudaError_t c3_gpu_launch_argmax(const float* logits, int n, C3GpuArgmaxPartial* partials,
+                                 int n_blocks, int* out, int* nf_out, cudaStream_t stream) {
+    if (logits == nullptr || partials == nullptr || out == nullptr || n <= 0 || n_blocks <= 0 ||
+        n_blocks > kC3GpuMaxArgmaxBlocks)
+        return cudaErrorInvalidValue;
+    c3_gpu_argmax_partial_kernel<<<dim3((unsigned)n_blocks), dim3(256), 0, stream>>>(logits, partials, n);
+    C3_GPU_CUDA_CHECK(cudaGetLastError());
+    c3_gpu_argmax_final_kernel<<<dim3(1), dim3((unsigned)n_blocks), 0, stream>>>(
+        partials, out, nf_out, n_blocks);
+    return cudaGetLastError();
 }
 
 // ---- the sampled decode (temperature / top-k / top-p on the card) ----
