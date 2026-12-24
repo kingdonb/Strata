@@ -64,15 +64,20 @@ Out of scope:
 - Do not regenerate `terminal/data/settings-register.json`.
 - Do not call the result Golden-36: 384 mostly-English positions are a smoke test, top-1 there is
   known to about 2-3 points, and positions within a file are not independent.
-- PR title starts `[Engine]`; `.github/pull_request_template.md` filled verbatim in order with
+- PR title starts `[Benchmark]` (no engine file changes); `.github/pull_request_template.md` filled verbatim in order with
   `n/a — <reason>` where a part does not apply; this ticket linked; under 600 changed lines.
 - Push a branch only; the coordinator opens the pull request.
 
 ## Open Questions
 
-1. The contributing rules ask for a full Golden-36 set for quantization claims, and none exists in
-   the repository for Cascade-3. The ticket says the owner must name the set that stands in for it.
-   The six `-short` files (384 positions, labeled a smoke test) are what this ticket was approved
-   with — is that the accepted named stand-in for this number, or should the owner name a different
-   set (for example the six full `.ids` files, about 4.6x the time) before the number is treated as
-   the quantization zero line?
+None. The reviewer resolved the one open question (2026-12-24): the six `-short` files are
+accepted for this ticket as a smoke test, with that name — they are not a stand-in for Golden-36.
+The owner decides later whether a larger set is worth it; the report gives seconds per position
+for that decision.
+
+Reviewer corrections folded into design.md/tasks.md: checkpoint revision is the full id
+`69f8b672dd1512d2c3025183798d2276ef400c52` (`556a2100e` is an invalid HF revision id; weight
+files identical in every published revision up to 2026-12-23; one docs line corrected to match);
+`--local-dir` downloads; `.venv/bin/python` for the compare; background runs with exit codes in
+logs; a ≥20 GB free-RAM gate before every dump; `[Benchmark]` PR title; teacher dump 30-60 min is
+acceptable, >1 h stops.

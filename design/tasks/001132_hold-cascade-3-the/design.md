@@ -141,6 +141,34 @@ every number with what it was measured on, no "good enough"/"too much".
   they were missing the required `cd` parameter, not a sandbox fault. If a real wedge appears
   during implementation, say so in the report rather than working around it with guesses.
 
+## Implementation corrections (reviewer, approved 2026-12-24)
+
+- **Checkpoint revision:** `556a2100e` does not exist (HF answers "Invalid rev id"). NVIDIA's
+  repository has five commits; the reviewer compared the file lists — all 13 weight files are
+  identical in every revision published up to 2026-12-23 (only README, a figure, tokenizer.json
+  (2026-12-23) and evaluation files differ). Use the FULL id `69f8b672dd1512d2c3025183798d2276ef400c52`
+  (the shipped pack was made from a download of this one; `hf download --revision` takes no short
+  id). Also correct the one docs sentence naming `556a2100e` (Q8G32 section's "pack built from")
+  to name `69f8b672` with that same-revisions note — the only other line the PR changes.
+- **Downloads** use `--local-dir` for both inputs so nothing is stored twice (cache + folder) on a
+  disk with 86 GiB free; fetch only what the engine and `c3_quantize` read:
+  `--include "*.safetensors" "*.json"`.
+- **The compare tool runs with `.venv/bin/python`** (numpy lives in the venv; the system
+  `python3` has none).
+- **Long steps run in the background:** `nohup ... > .scratch/<name>.log 2>&1 &` with the exit
+  code written into the log; a turn can end while they run; never start a second dump before the
+  first has written its exit code.
+- **Free-RAM gate before each dump:** `free -g`, start only with ≥20 GB available (the other task
+  on this sandbox uses the card, the CPU and the RAM). If less is free, wait — do not lower the
+  cache first (the cache ladder is the response to an OOM, not to a busy machine).
+- **Prompt set ruling:** the six `-short` files are accepted for this ticket as a smoke test,
+  with that name. They are NOT a stand-in for Golden-36. The owner decides later whether a larger
+  set is worth it — report seconds per position clearly for that decision.
+- **PR title starts `[Benchmark]`**, not `[Engine]` — no engine file changes.
+- **Teacher dump 30-60 min is acceptable — go on.** More than one hour → stop and report.
+- **PR text is written into the task; the coordinator opens the pull request** (no
+  `propose_pull_request` call).
+
 ## Learnings for future agents
 
 - The dump/compare harness (slice 1, PR #164) is the repo's standard quality harness;
