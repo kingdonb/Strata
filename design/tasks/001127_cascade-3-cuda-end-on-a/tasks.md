@@ -5,26 +5,32 @@ which commit. Keep the whole change under ~600 lines. Results to `.scratch/` as 
 turns are short — tick items as they land.
 
 ## F1 — Fatal road
-- [~] Add `engine/src/cascade3/c3_fatal_gpu.hpp`: `c3_gpu_fatal_text()` (dsv41's keyword
+- [x] Add `engine/src/cascade3/c3_fatal_gpu.hpp`: `c3_gpu_fatal_text()` (dsv41's keyword
       list verbatim), `[[noreturn]] c3_die_gpu_fatal()` (stderr line, stdout
       `ERR fatal GPU error: <reason>`, `std::_Exit(3)`), and the `C3_INJECT_FATAL` /
       `C3_INJECT_FATAL_ONCE` file-scope injection helpers (dsv41's shape)
-- [ ] Wire the fatal check into every GpuEngine failure site in `c3_main.cpp`
+- [x] Wire the fatal check into every GpuEngine failure site in `c3_main.cpp`
       (ring-hit restore, `restore_host_snap_`, `decode_tok_`, `prefill_chunk_`,
       `sample_next_`, `reset_slot_`, `save_slot_checkpoint_`, `take_ckpt_pair_`,
       `save_interior_checkpoint_`, `fill_live_snap_`, `fill_pair_snap_`) — before the
       ordinary error return, OOM text must classify non-fatal
-- [ ] Fire the injection at the top of `GpuEngine::step` (weights-unloaded engines reach it)
-- [ ] CPU test `c3_fatal_gpu_test.cpp`: the decision table (fatal list matches; OOM and
+- [x] Fire the injection at the top of `GpuEngine::step` (weights-unloaded engines reach it)
+- [x] CPU test `c3_fatal_gpu_test.cpp`: the decision table (fatal list matches; OOM and
       ordinary texts do not) + the die helper under fork (both lines, exit 3) + the
       spawned-binary road test (`--serve` without weights, `C3_INJECT_FATAL=1`, GEN →
       the line and exit 3; without the env → plain `ERR`, alive; the ONCE variant across
       a restart); register it in `engine/src/cascade3/CMakeLists.txt` like the others
+      — note: the road part reports SKIP for a CPU-only binary (the standalone configure
+      defaults `STRATA_CASCADE3_CUDA` off); it runs on the CUDA build
 
 ## F2 — CPU-miss worker join
-- [ ] Add the armed scope guard in `run_expert_section_` (arm after `start_async` when
+- [x] Add the armed scope guard in `run_expert_section_` (arm after `start_async` when
       `n_cpu > 0`; destructor waits when armed; the normal path disarms after the
       existing wait); leave the prefill road and the `fail_m` return alone
+
+> Split decision (reviewer's size rule): F1+F2 with their tests is already ~600 lines,
+> so this ships as **PR 1 = F1 + F2** and **PR 2 = F3–F6**. The on-card guard test and
+> the CUDA compile/on-card checks below belong to PR 1.
 
 ## F3 — Dirty-slot stash refusal
 - [ ] Extract the live-stash eligibility rule into `c3_host_snap_cache.hpp`
