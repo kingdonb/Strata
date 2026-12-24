@@ -149,14 +149,16 @@ python3 tools/qwen35/q36_prefix_reuse.py --exe ./build-metal/strata \
 ```
 
 Expected: the tool drives three engine processes itself and prints per-scenario counts + JSON. Base set —
-R1 `reused 0`; R2 (strict extension) `reused = |P|+|G1|`, the T0 delta-only path; R3 (divergence restore)
+R1 `reused 0`; R2 (strict extension) `reused = |P|+|G1|-1`, the T0 delta-only path; R3 (divergence restore)
 `reused = |P|`; R4 (exact re-send) `reused = |P|`, read 0, tokens == R1's; R5 (early divergence)
 `reused 0`; a fresh-process R3 byte-matches the in-session R3 (the restore rebuilds exact state). `--mtp`
 set — the kept tokens still match the fresh full evaluation, and R4 still reproduces R1. RESET A/B
 (`STRATA_Q36M_PREFIX_RESET=1`, the tool's third process) — R3/R4/R5 read fully again (`reused 0`; R2 keeps
-the T0 extension) and its R3 matches the fresh R3 (reset and restore agree on the tokens). R2's `reused`
-count carries the phantom stop token's signature — recorded as the follow-up ticket's evidence, not fixed
-here.
+the T0 extension) and its R3 matches the fresh R3 (reset and restore agree on the tokens). R2's count is one
+below `|P|+|G1|` because a reply's last token is shown but never fed to the model: R2 reads it first. (With
+`--mtp` a reply that ends inside a verify window has fed it, and the count is `|P|+|G1|`.) Older builds
+reported `|P|+|G1|` and skipped that token. This is fixed in the code and not yet confirmed on a loaded
+model: the tool's `R2_*` checks (R2 and its re-send against a full read of the same prompt) are to confirm it.
 Abort: tool missing → skip the T8 tenant, record "not landed"; a count pattern that contradicts the above
 → stop — it is a bug finding, not a measurement to record as pass.
 

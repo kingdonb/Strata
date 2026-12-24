@@ -4,22 +4,26 @@ line gives the counts (f[8] reused = the state position the evaluation resumed f
 actually read):
 
   R1  prompt P                        read all            reused 0
-  R2  P + G1 + suffix                 strict extension    reused |P|+|G1|   (the T0 delta-only path)
+  R2  P + G1 + suffix                 strict extension    reused |P|+|G1|-1 (the T0 delta-only path)
+  R2b R2's prompt again               exact re-send       reused all, read 0 (R2's own checkpoint)
   R3  P + G1[:m] + changed tail       divergence          reused |P|        (the T8-r1 restore)
   R4  P                               exact re-send       reused |P|, read 0 (the re-roll: R4's tokens == R1's)
   R5  P with an early token changed   deep divergence     reused 0          (the fallback full reset)
+  R6  R2's prompt after R5            deep divergence     reused 0          (R2's reference: a full read)
 
 R3 runs again alone on a fresh process: its tokens must match the in-session R3 byte for byte (the restore
 rebuilds exact state).  With --mtp the same set runs on a second process (--mtp 2 --draft-vocab 8192): the kept
 tokens must still match the fresh full evaluation (a draft only proposes; the verify window's main-model pick
 pick decides), and R4 must still reproduce R1 (the empty-tail restore keeps the checkpoint's draft seed).  A
 third process runs the whole set with STRATA_Q36M_PREFIX_RESET=1 - the old behavior's A/B: the divergence rows
-(R3/R4/R5) read fully again (reused 0; R2 keeps the T0 extension), and the A/B's R3 must match the fresh R3
+(R2b/R3-R6) read fully again (reused 0; R2 keeps the T0 extension), and the A/B's R3 must match the fresh R3
 (reset and restore agree on the tokens).
 
-R2's `reused` counts the phantom stop token: live_tokens ends one token past the consumed state (the final
-sampled token is never fed through the model), so a following extension resumes at the phantom's slot.  That
-count signature is the follow-up ticket's evidence; this script only records it.
+R2's `reused` leaves out G1's last token: a reply's last token is shown but never fed to the model, so R2 reads it
+first, then the suffix.  (With --mtp a reply that ends inside a verify window has fed it: |P|+|G1| there.)  Older
+builds counted that token as read: R2 reported |P|+|G1| and the model never saw it.  This is fixed in the code and
+NOT yet confirmed on a loaded model; R2_delta_only, R2_matches_full_read and R2_resend_matches_full_read are that
+confirmation, and an older build fails the first of them.
 
 A behavior measurement, not a benchmark: no tok/s numbers, no claims.  Run it on the Mac in the M2 session."""
 from pathlib import Path
@@ -78,20 +82,27 @@ def run_config(name, env=None, extra_args=None, fresh_check=False, ab=False):
     live = P + r1
     m = max(1, len(r1) // 2)
     tail = divergent_tail(live, len(P) + m, PARITY[2][12:24])
-    req("R2-extension", P + r1 + SUFFIX2)
+    r2 = req("R2-extension", P + r1 + SUFFIX2)
+    r2b = req("R2-resend", P + r1 + SUFFIX2)   # before R3, whose restore drops R2's checkpoint
     r3 = req("R3-restore", P + r1[:m] + tail)
     r4 = req("R4-reroll", P)
     req("R5-deep-divergence", P[:5] + [P[5] ^ 1] + P[6:])
+    r6 = req("R6-full-read", P + r1 + SUFFIX2)
 
+    by = {r["name"]: r for r in rows}
+    fed = [len(P) + len(r1) - 1] + ([len(P) + len(r1)] if "--mtp" in (extra_args or []) else [])
     checks = {
-        "R2_delta_only": rows[1]["reused"] == len(P) + len(r1),
-        "R5_fallback_reset": rows[0]["reused"] == 0 and rows[4]["reused"] == 0,
+        "R2_delta_only": by["R2-extension"]["reused"] in fed,
+        "R2_matches_full_read": by["R6-full-read"]["reused"] == 0 and r2 == r6,
+        "R2_resend_matches_full_read": r2b == r6,
+        "R5_fallback_reset": by["R1-prompt"]["reused"] == 0 and by["R5-deep-divergence"]["reused"] == 0,
         "R4_reproduces_R1": r4 == r1,
     }
     if not ab:   # the restore-behavior checks: meaningless under the A/B flag, which disables the restore
-        checks["R3_restored_at_prompt_end"] = rows[2]["reused"] == len(P) and \
-            rows[2]["read"] == len(P) + len(r1[:m]) + len(tail) - len(P)
-        checks["R4_reroll_free"] = rows[3]["reused"] == len(P) and rows[3]["read"] == 0
+        checks["R2_resend_free"] = by["R2-resend"]["read"] == 0
+        checks["R3_restored_at_prompt_end"] = by["R3-restore"]["reused"] == len(P) and \
+            by["R3-restore"]["read"] == len(P) + len(r1[:m]) + len(tail) - len(P)
+        checks["R4_reroll_free"] = by["R4-reroll"]["reused"] == len(P) and by["R4-reroll"]["read"] == 0
     eng.close()   # sequential: two 35B processes in unified memory swap-thrash (the M2 session's finding)
     if fresh_check:
         eng2 = Eng(a.exe, shlex.split(a.args) + (extra_args or []), env=env, log=(log + ".fresh") if log else None)
@@ -108,7 +119,7 @@ configs.append(run_config("ab-reset", env={"STRATA_Q36M_PREFIX_RESET": "1"}, ab=
 for cfg in configs[-1:]:   # the A/B: the divergence rows read fully again (R2 keeps the T0 extension); its R3
     cfg["checks"]["divergence_rows_fully_read"] = all(r["reused"] == 0 for r in cfg["rows"]
                                                       if r["name"] != "R2-extension")   # must equal the fresh R3
-    cfg["checks"]["R3_matches_plain_fresh"] = cfg["rows"][2]["tokens"] == configs[0]["rows"][2]["tokens"]
+    cfg["checks"]["R3_matches_plain_fresh"] = cfg["rows"][3]["tokens"] == configs[0]["rows"][3]["tokens"]
 
 print("%-10s %-20s %7s %7s %6s %6s  %s" % ("config", "request", "prompt", "reused", "read", "gen", "finish"))
 for cfg in configs:
