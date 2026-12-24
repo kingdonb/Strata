@@ -3066,7 +3066,7 @@ def _selftest_checks(allow_log: bool) -> list:
     def _sizes_ruled():
         """The two sides of the size ruling (docs/WOLF.md, "After an upstream sync"), the self-test's copy of the bake's comparison: the about table,
         the public size lists and the file table of each family module against "sizes" and "sizes_left_out".  In a baked tree the public lists are
-        filtered; the about table and the file table are whole, so they carry the comparison.  The reads are the bake's (fork_release.FAMILY_TABLES)."""
+        filtered, so the names the hooks took off them are added back from their record.  The reads are the bake's (fork_release.FAMILY_TABLES)."""
         try:
             from strata_control import cascade3_family, glimmer_family, inkling_family, nemochonk_family
         except ImportError as exc:
@@ -3085,6 +3085,7 @@ def _selftest_checks(allow_log: bool) -> list:
                 if table is None:
                     return f"{mod.__name__}.{name} is gone; the size ruling has to be looked at again"
                 catalog.update(str(k) for k in table)
+            catalog.update(left_out_sizes().get(fid, ()))        # (what the family hooks took off the public lists at their import)
             offered, left = set(entry["sizes"]), set(entry["sizes_left_out"])
             gone = sorted(offered - catalog)
             if gone:

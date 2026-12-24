@@ -1222,18 +1222,20 @@ class BakeStops(Scratch):
         self.stops(tree, "Acme-Ultra", "inkling-2-mini")
 
     def test_a_size_upstream_no_longer_has_stops_the_bake(self):
-        """A size the policy offers that upstream's module no longer has (Compact taken out of NemoChonk's official builds): the bake stops and names
-        the size and the family."""
+        """A size the policy offers that upstream's module no longer has under that name (NemoChonk's Compact renamed in every table): the bake stops and
+        names the size and the family."""
         tree = self.tree()
         self.edited(tree, "terminal/strata_control/nemochonk_family.py",
-                    [('OFFICIAL_BUILDS = ("Ultra", "Compact")', 'OFFICIAL_BUILDS = ("Ultra",)')])
+                    [('OFFICIAL_BUILDS = ("Ultra", "Compact")', 'OFFICIAL_BUILDS = ("Ultra", "Small")'),
+                     ('    "Compact": "NemoChonk-Nano-95B-A7B-Compact.strata",\n', '    "Small": "NemoChonk-Nano-95B-A7B-Compact.strata",\n'),
+                     ('    "Compact": "the small build', '    "Small": "the small build')])
         self.stops(tree, "Compact", "nemochonk", 'no longer has', 'take it out of "sizes"')
 
     def test_the_size_comparison_reads_the_trees_own_modules_with_another_strata_control_imported(self):
         """The bake reads the family modules in a child process of its own (-I -B): a strata_control already imported in the bake's process -- this
         checkout's, or one a test imported first -- must not answer for the tree that is baked."""
         import strata_control.nemochonk_family                                    # the checkout's own module, now in sys.modules
-        self.assertIs(sys.modules["strata_control.nemochonk_family"].__file__, str(REPO / "terminal" / "strata_control" / "nemochonk_family.py"))
+        self.assertEqual(sys.modules["strata_control.nemochonk_family"].__file__, str(REPO / "terminal" / "strata_control" / "nemochonk_family.py"))
         tree = self.tree()
         self.edited(tree, "terminal/strata_control/glimmer_family.py",
                     [('BUILDS = GSQ_BUILDS + UNSLOTH_PRIMARY_BUILDS + META_BUILDS + KUJIRACHAN_GSQ_BUILDS + KUJIRACHAN_UNSLOTH_PRIMARY_BUILDS\n',
