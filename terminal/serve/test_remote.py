@@ -22,9 +22,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from serve.frontend import CALL_END, CALL_START, THINK_END, ChatTemplate  # noqa: E402
+from serve.frontend import CALL_END, CALL_START, Event, THINK_END, ChatTemplate, ToolCall  # noqa: E402
 from serve.mcp import McpHub  # noqa: E402
-from serve.remote import RemoteEngine, redact  # noqa: E402
+from serve.responses import Assembler, request_tools  # noqa: E402
+from serve.remote import RemoteEngine, _call_name, redact  # noqa: E402
 from serve.server import ByteTokenizer, MockEngine, Service, serve  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -760,6 +761,125 @@ class UnfinishedCall(ScriptedBase):
         self.assertEqual(answer("incomplete", '{"q": "ha'), [("function_call", "incomplete")])
         self.assertEqual(answer("incomplete", "{}"), [("function_call", "incomplete")])
         self.assertEqual(answer("completed", '{"q": "ha'), [("function_call", "incomplete")])
+
+
+class DelegatedCallItems(ScriptedBase):
+    """A custom tool call, a client tool search and a namespaced function reach the front-end's client as a
+    direct client gets them.  The host scripts what the real Assembler writes for the same Service events, so
+    the test cannot drift from the real format; the front's items are compared against that Assembler's own
+    output (the per-Assembler item id excluded: order, call ids and text must match)."""
+
+    def round(self, req, *events):
+        _, names, _ = request_tools(req)
+        asm = Assembler(req, "scripted", 0, names, False)
+        out = asm.start()
+        for ev in events:
+            out += asm.feed(ev)
+        out += asm.finish({"finish": "stop", "completion_tokens": 5, "prompt_tokens": 100})
+        self.host.script(out)
+        body = post(self.base, RESPONSES, {**ASK[RESPONSES], **req})[1]
+        return body, [{k: v for k, v in it.items() if k != "id"} for it in asm.response["output"]]
+
+    def test_a_custom_tool_call(self):
+        req = {"tools": [{"type": "custom", "name": "apply_patch", "description": "Edit files."}]}
+        for text in ("*** Begin Patch\n*** Update File: a.txt\n@@\n-old\n+new\n*** End Patch",
+                     '{"input": "x"}', "[1, 2]"):          # a patch that is valid JSON stays text
+            whole = json.dumps({"input": text}, ensure_ascii=False)
+            call = lambda args, id: ToolCall(name="apply_patch", arguments=args, id=id)
+            events = [Event("tool_start", call=call({}, "call_1")),
+                      Event("tool_args", text=whole[:10], call=call({}, "call_1")),
+                      Event("tool_args", text=whole[10:], call=call({}, "call_1")),   # held: input goes whole, at the end
+                      Event("tool_call", call=call({"input": text}, "call_1"))]
+            body, want = self.round(req, *events)
+            self.assertEqual([{k: v for k, v in it.items() if k != "id"} for it in body["output"]], want)
+            item = body["output"][0]
+            self.assertEqual((item["type"], item["name"], item["status"]),
+                             ("custom_tool_call", "apply_patch", "completed"))
+            self.assertEqual(item["input"], text)          # the text, not an unpacked value
+
+    def test_a_tool_search_call(self):
+        req = {"tools": [{"type": "tool_search", "execution": "client"}]}
+        call = lambda args, id: ToolCall(name="tool_search", arguments=args, id=id)
+        events = [Event("tool_start", call=call({}, "call_2")),
+                  Event("tool_args", text='{"query": ', call=call({}, "call_2")),
+                  Event("tool_args", text='"read a file"}', call=call({}, "call_2")),   # held
+                  Event("tool_call", call=call({"query": "read a file"}, "call_2"))]
+        body, want = self.round(req, *events)
+        self.assertEqual([{k: v for k, v in it.items() if k != "id"} for it in body["output"]], want)
+        item = body["output"][0]
+        self.assertEqual((item["type"], item["execution"], item["status"]),
+                         ("tool_search_call", "client", "completed"))
+        self.assertEqual(item["arguments"], {"query": "read a file"})   # an object, not a JSON string
+
+    def test_a_namespaced_function_call(self):
+        req = {"tools": [{"type": "namespace", "name": "mcp__fs", "description": "Files.",
+                          "tools": [{"type": "function", "name": "read", "description": "Read a file.",
+                                     "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}}]}]}
+        call = lambda args, id: ToolCall(name="mcp__fs.read", arguments=args, id=id)
+        events = [Event("tool_start", call=call({}, "call_3")),
+                  Event("tool_args", text='{"path": ', call=call({}, "call_3")),
+                  Event("tool_args", text='"a.txt"}', call=call({}, "call_3")),
+                  Event("tool_call", call=call({"path": "a.txt"}, "call_3"))]
+        body, want = self.round(req, *events)
+        self.assertEqual([{k: v for k, v in it.items() if k != "id"} for it in body["output"]], want)
+        item = body["output"][0]
+        self.assertEqual((item["type"], item["name"], item["namespace"], item["status"]),
+                         ("function_call", "read", "mcp__fs", "completed"))
+        self.assertEqual(item["arguments"], '{"path": "a.txt"}')
+
+    def test_a_turn_of_text_then_a_custom_call_then_a_function_call(self):
+        req = {"tools": [{"type": "custom", "name": "apply_patch"},
+                         {"type": "function", "name": "own_tool",
+                          "parameters": {"type": "object", "properties": {"q": {"type": "string"}}}}]}
+        call = lambda name, args, id: ToolCall(name=name, arguments=args, id=id)
+        events = [Event("content", "Some words."),
+                  Event("tool_start", call=call("apply_patch", {}, "call_1")),
+                  Event("tool_args", text='{"input": ', call=call("apply_patch", {}, "call_1")),
+                  Event("tool_args", text='"x"}', call=call("apply_patch", {}, "call_1")),   # held
+                  Event("tool_call", call=call("apply_patch", {"input": "x"}, "call_1")),
+                  Event("tool_start", call=call("own_tool", {}, "call_2")),
+                  Event("tool_args", text='{"q": ', call=call("own_tool", {}, "call_2")),
+                  Event("tool_args", text='"ha"}', call=call("own_tool", {}, "call_2")),
+                  Event("tool_call", call=call("own_tool", {"q": "ha"}, "call_2"))]
+        body, want = self.round(req, *events)
+        self.assertEqual([{k: v for k, v in it.items() if k != "id"} for it in body["output"]], want)
+        self.assertEqual([(it["type"], it.get("call_id")) for it in body["output"]],
+                         [("message", None), ("custom_tool_call", "call_1"), ("function_call", "call_2")])
+        self.assertEqual(body["output"][0]["content"][0]["text"], "Some words.")
+
+    def test_an_incomplete_custom_call_is_not_passed_on(self):
+        req = {"tools": [{"type": "custom", "name": "apply_patch"}]}
+        _, names, _ = request_tools(req)
+        asm = Assembler(req, "scripted", 0, names, False)
+        start = ToolCall(name="apply_patch", arguments={}, id="call_1")
+        out = asm.start() + asm.feed(Event("tool_start", call=start)) \
+            + asm.finish({"finish": "length", "completion_tokens": 5, "prompt_tokens": 100})
+        self.host.script(out)
+        body = post(self.base, RESPONSES, {**ASK[RESPONSES], **req})[1]
+        self.assertEqual([(i["type"], i["status"]) for i in body["output"]], [("custom_tool_call", "incomplete")])
+        self.assertEqual(body["output"][0]["input"], "")
+
+    def test_a_custom_call_streams_as_a_direct_client_sees_it(self):
+        req = {"tools": [{"type": "custom", "name": "apply_patch"}]}
+        patch = "*** Begin Patch\n*** Update File: a.txt\n@@\n-old\n+new\n*** End Patch"
+        _, names, _ = request_tools(req)
+        asm = Assembler(req, "scripted", 0, names, False)
+        out = asm.start()
+        out += asm.feed(Event("tool_start", call=ToolCall(name="apply_patch", arguments={}, id="call_1")))
+        out += asm.feed(Event("tool_call", call=ToolCall(name="apply_patch", arguments={"input": patch}, id="call_1")))
+        out += asm.finish({"finish": "stop", "completion_tokens": 5, "prompt_tokens": 100})
+        self.host.script(out)
+        front = sse_items(post_stream(self.base, RESPONSES, {**ASK[RESPONSES], "stream": True, **req}))
+        self.assertEqual([name for name, _ in front], [e["type"] for e in out])
+        deltas = [e for name, e in front if name == "response.custom_tool_call_input.delta"]
+        self.assertEqual([d["delta"] for d in deltas], [patch])   # the input once, whole, at its end
+
+    def test_a_foreign_function_call_keeps_its_name(self):
+        self.assertEqual(_call_name({"type": "function_call", "name": "own_tool"}), "own_tool")
+        self.assertEqual(_call_name({"type": "function_call", "name": "own_tool", "namespace": None}), "own_tool")
+        self.assertEqual(_call_name({"type": "function_call", "name": "read", "namespace": "mcp__fs"}),
+                         "mcp__fs.read")
+        self.assertEqual(_call_name({"type": "tool_search_call"}), "tool_search")
 
 
 class UnfinishedMcpCall(ScriptedBase):
