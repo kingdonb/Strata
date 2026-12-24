@@ -1275,7 +1275,7 @@ class StrataEngine:
             self.batch = raw_batch
         if self.dsv41_multi > 1:
             self.batch = self.dsv41_multi
-        if asked and self.batch != asked and not (asked == 1 and self.batch == 0 and self._is_glimmer_engine()):
+        if asked and self.batch != asked and not (asked == 1 and self.batch == 0 and (self._is_glimmer_engine() or self.cascade3_engine)):   # Cascade-3: setup writes --slots 1 into every config and the engine reports slots=, never batch_slots, so "1 asked" is no mismatch
             print(f"[strata] parallel requests: {asked} asked, the engine runs {self.batch or 'one at a time'} "
                   "(its log says why)", flush=True)
         _bg = args[args.index("--batch-groups") + 1] if "--batch-groups" in args else "default"
@@ -7029,6 +7029,8 @@ class Service:
             "concurrency": {"serving": max(1, int(getattr(self.engine, "batch", 0) or 0)),
                             "requested": getattr(self, "requested_slots", max(1, int(getattr(self.engine, "batch", 0) or 0)))},
             "dialects": ["/v1/chat/completions", "/v1/completions", "/v1/messages", "/v1/responses"],
+            # --engine remote: the three routes this front-end delegates; raw /v1/completions is refused there (_post)
+            **({"dialects": [remote_api.OPENAI_, remote_api.ANTHROPIC_, remote_api.RESPONSES_]} if remote_api.is_remote(self) else {}),
             "vision": {"enabled": images, "available": images, "error": None},
             "image_generation": self.images.status() if self.images is not None else {"enabled": False},
             "activity": {"requests": totals["requests"] + running,
@@ -9986,6 +9988,16 @@ def make_handler(svc: Service):
                                                       f"{svc.engine.redacted_url()}; this control belongs to the "
                                                       "engine host"}})
                 return
+            if remote_api.is_remote(svc) and path == "/v1/completions":
+                # Raw completions are not delegated: the route would tokenize with this front-end's own tokenizer and
+                # call an engine it does not have.  A 400, as the logprobs refusal on the delegated chat route, not the
+                # controls' 503 above: a client retries a 503, and this call never works here.  Answered before the
+                # admission count and the monitor record, so a refused call leaves no trace in either.
+                message = ("this front-end delegates /v1/chat/completions, /v1/messages and /v1/responses to the engine "
+                           f"at {svc.engine.redacted_url()}; send a raw /v1/completions request to the engine host itself")
+                print(f"[strata] 400 invalid request: {message}", flush=True)
+                self._json(400, {"error": {"type": "invalid_request_error", "message": message}})
+                return
             if path == "/settings":
                 self._settings()
                 return
@@ -12161,7 +12173,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         for flag in ("--gpu", "--parallel", "--batch-groups", "--replicas", "--split-serve", "--lazy",
                      "--idle-unload", "--min-free-vram-mib", "--before-load", "--slot-save-path",
                      "--batch-telemetry", "--no-batch-telemetry", "--script", "--script-cycle",
-                     "--script-delay", "--tokenizer"):
+                     "--script-delay", "--tokenizer", "--opencc"):
             if flag in used_flags:
                 ap.error(f"--engine remote delegates the engine: {flag} belongs to the engine host")
     from strata_control import retired
@@ -12463,6 +12475,14 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             opencc_spec = (ROOT / "serve/server_parts/opencc.txt").read_text(encoding="utf-8").strip()
         except OSError:
             pass
+    if a.engine == "remote" and opencc_spec and opencc_spec.lower() not in ("off", "none", "false", "0"):   # (the off words of the check below)
+        # The delegated routes never pass through this server's filter (Service._run_opencc), so it is not built and
+        # no banner says it is on.  The --opencc flag is refused above with the engine host's other flags; a config
+        # key, $STRATA_OPENCC or opencc.txt set for a local start must not stop the front-end (that list refuses no
+        # config key), so they get this one line instead.
+        print(f"[strata] OpenCC output filter ({opencc_spec}) is not applied: this front-end delegates generation, "
+              "so the filter belongs to the engine host", flush=True)
+        opencc_spec = ""
     if opencc_spec and opencc_spec.lower() not in ("off", "none", "false", "0"):
         try:
             svc.opencc = open_converter(opencc_spec)

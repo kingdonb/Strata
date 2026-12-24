@@ -1,13 +1,14 @@
 """serve/test_remote.py - the `--engine remote` front-end against an in-process Strata server (mock
 engine): streaming and non-streaming parity on all three APIs, client-disconnect cancellation
-reaching the upstream's engine, the local MCP tool loop, and the honest unreachable-upstream
-behavior.  No GPU, no pack, no network beyond loopback.
+reaching the upstream's engine, the local MCP tool loop, what is not delegated (raw completions, the
+OpenCC filter), and the honest unreachable-upstream behavior.  No GPU, no pack, no network beyond loopback.
 
     python -m pytest serve/test_remote.py -v
 """
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -248,6 +249,70 @@ class ResponsesParity(RemoteBase):
         self.assertEqual(thinking, "Thinking about it.")
         completed = [data for name, data in items if name == "response.completed"][0]
         self.assertGreater(completed["response"]["usage"]["input_tokens"], 0)
+
+
+class RawCompletions(RemoteBase):
+    """POST /v1/completions is not delegated: the front-end has no engine for a raw prompt, and the model's
+    tokenizer is the engine host's.  It says so with a 400 that points at the engine host, keeps no trace of the
+    call, and does not list the route."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.front_svc.api_monitor = True                  # the monitor keeps a record of every request it accepts
+
+    def test_refused_with_a_400_that_points_at_the_engine_host(self):
+        for stream in (False, True):
+            status, body = post(self.base, "/v1/completions", {"prompt": "hi", "max_tokens": 4, "stream": stream})
+            self.assertEqual(status, 400, body)               # not a 503: a client tries those again
+            self.assertEqual(body["error"]["type"], "invalid_request_error")
+            message = body["error"]["message"]
+            for delegated in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):
+                self.assertIn(delegated, message)
+            self.assertIn(self.upstream_base, message)        # where the engine is
+            self.assertIn("/v1/completions request to the engine host", message)
+            self.assertNotIn("restarts", message)             # the old answer: "the next request restarts it"
+
+    def test_the_engine_host_itself_answers_it(self):
+        status, body = post(self.upstream_base, "/v1/completions", {"prompt": "hi", "max_tokens": 4})
+        self.assertEqual(status, 200)                         # so the refusal's advice holds
+        self.assertEqual(body["object"], "text_completion")
+
+    def test_logprobs_get_the_same_status(self):
+        # docs/DETAILS.md names the two together ("answer 400 with the reason"): the other thing not delegated
+        status, body = post(self.base, "/v1/chat/completions",
+                            {"messages": [{"role": "user", "content": "hi"}], "logprobs": True})
+        self.assertEqual(status, 400, body)
+        self.assertIn("engine host", body["error"]["message"])
+
+    def test_a_refused_call_leaves_no_record_and_no_metric(self):
+        front, engine_host = self.front_svc, self.up_svc
+        with front.status_lock:
+            before = (front.totals["requests"], len(front.history))
+        kept = len(front.request_records())
+        asked = engine_host.totals["requests"]
+        status, _ = post(self.base, "/v1/completions", {"prompt": "hi", "max_tokens": 4})
+        self.assertEqual(status, 400)
+        with front.status_lock:
+            self.assertEqual((front.totals["requests"], len(front.history)), before)   # /metrics: no finished request
+            self.assertFalse(front.status.get("busy"))
+        self.assertEqual(len(front.request_records()), kept)                           # /api/requests: no record
+        self.assertEqual(engine_host.totals["requests"], asked)                        # and nothing was sent on
+        # the same monitor does keep a delegated call, so the two lines above are not empty checks
+        status, _ = post(self.base, "/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(status, 200)
+        paths = [record["path"] for record in front.request_records()]
+        self.assertEqual(len(paths), kept + 1)
+        self.assertIn("/v1/chat/completions", paths)
+        self.assertNotIn("/v1/completions", paths)
+
+    def test_status_lists_the_delegated_routes_only(self):
+        with urllib.request.urlopen(self.base + "/v1/status", timeout=10) as r:
+            front = json.loads(r.read())
+        self.assertEqual(front["dialects"], ["/v1/chat/completions", "/v1/messages", "/v1/responses"])
+        with urllib.request.urlopen(self.upstream_base + "/v1/status", timeout=10) as r:
+            engine_host = json.loads(r.read())
+        self.assertIn("/v1/completions", engine_host["dialects"])     # the engine host's own list is unchanged
 
 
 class Cancellation(RemoteBase):
@@ -579,6 +644,36 @@ class LaunchFlags(unittest.TestCase):
         done = self.run_server("--engine-url", "http://127.0.0.1:8080", "--parallel", "2")
         self.assertEqual(done.returncode, 2)
         self.assertIn("--parallel", done.stderr)
+
+    def test_the_output_filter_flag_is_refused(self):
+        # --opencc: the delegated routes never pass through this server's filter, so the flag is the engine host's
+        done = self.run_server("--engine-url", "http://127.0.0.1:8080", "--opencc", "s2t")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("--opencc belongs to the engine host", done.stderr)   # (the usage text alone names every flag)
+
+    def test_a_filter_from_the_config_or_the_environment_is_said_to_be_off(self):
+        # "opencc" in a config or $STRATA_OPENCC, set for a local start, does not stop the front-end (no config key
+        # does): the start goes on, prints no "OpenCC output filter · <spec>" banner and says the filter is not
+        # applied.  The config's bad "think_eos_ban" ends the start a few lines after that step (exit 1), so the
+        # test leaves nothing serving.
+        import tempfile
+        for where in ("config", "environment"):
+            with self.subTest(where=where), tempfile.TemporaryDirectory() as temp:
+                cfg = Path(temp) / "remote-model.json"
+                cfg.write_text(json.dumps({"tokenizer": "pack/full/tokenizer",
+                                           "remote_url": f"http://127.0.0.1:{dead_port()}",
+                                           **({"opencc": "s2t"} if where == "config" else {}),
+                                           "think_eos_ban": "stop here"}), encoding="utf-8")
+                env = {k: v for k, v in os.environ.items() if k != "STRATA_OPENCC"}
+                if where == "environment":
+                    env["STRATA_OPENCC"] = "s2t"
+                done = subprocess.run([sys.executable, str(SERVER), "--engine", "remote", "--config", str(cfg),
+                                       "--host", "127.0.0.1", "--port", str(dead_port())],
+                                      capture_output=True, text=True, timeout=60, cwd=str(ROOT), env=env)
+                self.assertEqual(done.returncode, 1, done.stderr)
+                self.assertIn("think_eos_ban", done.stderr)           # the start got past the filter step
+                self.assertIn("OpenCC output filter (s2t) is not applied", done.stdout)
+                self.assertNotIn("OpenCC output filter ·", done.stdout)
 
     def test_the_config_remote_url_is_accepted(self):
         import tempfile
