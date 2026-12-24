@@ -14,11 +14,11 @@ A chart posted on X in December 2026 compares 31 low-bit builds of NemoChonk Nan
 ("EXL3-KFC") ahead for their size, from 21.9 to 38.9 GB. It is the author's own measurement: we have not reproduced it,
 and we found nobody who has. "Dead weight" is a real thing: units inside an expert whose weights are zero or almost
 zero, so they add next to nothing. A third-party scan of a sibling of our base model found 0.303% of the routed units
-dead, about half of them in one early layer. Our own error table for Cascade-3 fits that picture, but we found no count
-of the units in Cascade-3 itself. If the scan carries over, dropping them saves about 0.04 GiB of the 15.39 GiB of
-experts at most (arithmetic). The bigger gain is probably in three other steps: rounding with calibration data, a width
-per expert, and tuning the scales that the format already stores. The chart's author does not say how much each step
-gives, and we have tried none of them on Cascade-3, so we measure first and choose after.
+dead, about half of them in one early layer. Our own count of the shipped Cascade-3 pack, made on 2026-12-24, gives the
+same share (step 1 below). Dropping them saves about 0.04 GiB of the 15.39 GiB of experts at most (arithmetic). The
+bigger gain is probably in three other steps: rounding with calibration data, a width per expert, and tuning the scales
+that the format already stores. The chart's author does not say how much each step gives, and we have tried none of
+them on Cascade-3, so we measure first and choose after.
 
 The goal is a better Cascade-3 pack of our own. The backlog already names the target: every expert on a 16 GB card.
 
@@ -110,21 +110,24 @@ takes 11.97 GiB: it just misses, even with the Q8G32 trunk.
 ## What we measure first
 
 1. **The shipped pack against the BF16 model.** Measured on 2026-12-24, see step 0 below.
-2. **`c3_pack_stats`**, a small tool that we still have to write. It runs no model and needs no GPU. For each tensor,
-   expert and block of a pack it counts how the 16 codes are used, how the scales vary, and which units are dead.
+2. **`c3_pack_stats`**, a small tool. It runs no model and needs no GPU. For each tensor, expert and block of a pack it
+   counts how the 16 codes are used, how the scales vary, and which units are dead. Measured on 2026-12-24, see step 1
+   below.
 
 A unit counts as dead when it is zero, or 4,096 times weaker than the middle unit of its expert. That is a unit 16
 times too small on both sides: the input side counts twice, because the model squares it. Begin with layers 3 and 6.
 
-| Result | Bell-shaped weights give (synthetic) | It counts when | It leads to |
-| --- | --- | --- | --- |
-| D, dead units | 0 | Dead routed units x 2,856 bytes is 0.15 GiB or more over the whole pack | Follow-up A |
-| Z, many zeros | 13.2% of codes | 16% or more | A layout that skips zeros. Not designed |
-| H, codes carry little | 0.56 bits per weight to save | 0.9 or more | A packed file for download and disk only. Not designed |
-| O, outliers | 0.6% of groups are stretched by one large weight; 1.4% use 8 codes or fewer | 5% or more; or 10% or more | A way out for the one large weight. Not designed |
-| S, regular scales (`var_resid`: their leftover spread. `h_code`: bits a code carries) | `var_resid` 0.07, `h_code` 3.62 | `var_resid` 0.09 or less, and `h_code` 3.55 to 3.70 | The table format that [CASCADE3.md](CASCADE3.md) calls part 2 |
-| R, uneven router (its bias is a fixed push for or against each expert) | not known | An expert that can never be picked, or a bias spread of 0.5 or more in a block | Follow-up C |
-| P, plain | as listed | None of D, Z, H, O | Follow-up B |
+The limits were written down before the tool existed. The third column is the shipped pack.
+
+| Result | Bell-shaped weights give (synthetic) | The shipped pack gives | It counts when | It leads to |
+| --- | --- | --- | --- | --- |
+| D, dead units | 0 | 0.044 GiB (16,600 units, 0.30%) | Dead routed units x 2,856 bytes is 0.15 GiB or more over the whole pack | Follow-up A |
+| Z, many zeros | 13.2% of codes | 13.9% (`up`), 13.7% (`down`) | 16% or more | A layout that skips zeros. Not designed |
+| H, codes carry little | 0.56 bits per weight to save | 0.65 (`up`), 0.66 (`down`: 0.39 in the codes, 0.27 in the scales) | 0.9 or more | A packed file for download and disk only. Not designed |
+| O, outliers | 0.6% of groups are stretched by one large weight; 1.4% use 8 codes or fewer | 0.7%; 1.7% (`up`), 1.6% (`down`) | 5% or more; or 10% or more | A way out for the one large weight. Not designed |
+| S, regular scales (`var_resid`: their leftover spread. `h_code`: bits a code carries) | `var_resid` 0.07, `h_code` 3.62 | **`var_resid` 0.08, `h_code` 3.62: it counts** | `var_resid` 0.09 or less, and `h_code` 3.55 to 3.70 | The table format that [CASCADE3.md](CASCADE3.md) calls part 2 |
+| R, uneven router (its bias is a fixed push for or against each expert) | not known | no such expert; the largest spread is 0.080 | An expert that can never be picked, or a bias spread of 0.5 or more in a block | Follow-up C |
+| P, plain | as listed | **none of the four: it counts** | None of D, Z, H, O | Follow-up B |
 
 - The limits are proposals. None is measured. The owner can change them.
 - D is a limit on bytes. A limit on the share of units would fire on one early layer and free almost nothing. 0.15 GiB
@@ -175,8 +178,19 @@ tool's own reading functions. A prompt takes 8 to 9 minutes with the BF16 files 
 and each run takes 12.2 GiB of memory, so two ran side by side, each held under 14 GiB. A new pack needs only its own
 six dumps.
 
-**Step 1: `c3_pack_stats`.** One ticket. It records the owner's request, because [AGENTS.md](../AGENTS.md) bars tools
-that nobody asked for. A pull request over 600 lines links it as the agreed scope. `c3_quantize` stays as it is.
+**Step 1: `c3_pack_stats`. Done on 2026-12-24.** The tables are in [CASCADE3.md](CASCADE3.md), "Pack statistics". What
+they say about the limits above:
+
+- **S and P count.** The pack is plain: its codes and scales look like those of bell-shaped weights. So the follow-up is
+  B, better scales, and the scales are regular enough for the table format.
+- **D does not count, so follow-up A is off the list.** 16,600 dead routed units are 0.044 GiB at 2,856 bytes each, and a
+  pack with widths in steps of 32 could free 0.032 GiB. The limit was 0.15 GiB.
+- **The scan's shares are ours too.** 3.61% of the routed units are zero in layer 3, 1.47% in layer 6. In the shared
+  experts, which the pack keeps in BF16, no unit is exactly zero, but 1.46% are dead: 16.38% in layer 3, 14.36% in
+  layer 6. That fits what we expected above: FP8 turns very small numbers into zeros (inference; we did not read the
+  FP8 file).
+- **Single blocks fall outside the limits.** Zero codes: 19.8% of `up` in layer 1, 16.7% of `up` and 16.4% of `down` in
+  layer 3; the limit was 16%. And `h_code` is 3.538 for `up` in layer 1, just below the 3.55 to 3.70 of row S.
 
 **Step 2: the follow-up that the counts point to.**
 
@@ -187,9 +201,43 @@ that nobody asked for. A pull request over 600 lines links it as the agreed scop
   least error. A second variant also puts code -8 to use. Synthetic: 5 to 6% less weight error for the first, 15 to 16%
   less for the second. By reading, the CPU, AVX2, CUDA and Metal decoders already accept -8. The ticket must prove it:
   the test that says "-8" fills in zero bytes, which read back as 0.
+  **Tried on 2026-12-24, see "What better scales gave" below: less error in the weights, no better answers.**
 - **C, how often each expert is used.** A small script counts picks from the routing files that `--path-parity` writes
   when it gets `--parity-dump-dir`. That run needs a CUDA card. Our prompts are short and all English, so this is only
   a first look.
+
+### What better scales gave
+
+The second variant was built and run over the whole model on 2026-12-24: 24 scales and two least-squares steps per group,
+with code -8 in use. The pack has the size of the shipped one, 20,948,321,024 bytes (sha256 `338fdf64…4084`). It took
+33 min 50 s on chudmax with 5 threads, next to other jobs. The comparison is the one of step 0.
+
+| | Shipped pack | Better scales |
+| --- | ---: | ---: |
+| Weight error of a layer (relative RMS), lowest to highest | 0.0974 to 0.1005 | 0.0813 to 0.0840 |
+| Weights that decode to zero, `up` / `down` | 13.95% / 13.67% | 12.11% / 11.84% |
+| Information in one 4-bit code, `up` / `down` | 3.619 / 3.615 bits | 3.783 / 3.779 bits |
+| Mean KL to the BF16 model, 384 positions | **0.0670** | **0.0768** |
+| Median KL | 0.0401 | 0.0408 |
+| p99 and highest KL | 0.430 and 1.303 | 0.611 and 1.786 |
+| Top-1 agreement | 341 (88.8%) | 350 (91.1%) |
+| Mean loss on the real next token (BF16: 2.822) | 2.852 | 2.761 |
+
+- **The weights are a sixth closer, in every layer. The answers are not.** The mean KL is 1.15 times the shipped pack's
+  (95% range 0.96 to 1.37). If the KL followed the squared weight error, it would be 0.70 times. The range excludes that.
+- **The higher mean comes from a few positions.** Without the ten largest of the 384 the two are equal (0.996 times), and
+  so are the medians.
+- **The better top-1 is no proof either.** At 28 positions only the new pack names BF16's first token, at 19 only the
+  shipped one. Chance alone gives such a difference often (sign test, p = 0.24).
+- **The loss shows how coarse this test is.** The new pack looks 0.061 better than the BF16 model it was made from. Six
+  short texts do not say more than that.
+- The two packs are wrong in different ways: their errors in the logits correlate by 0.22. For the pack with the 8-bit
+  trunk, whose experts are the shipped ones, it is 0.90.
+
+So the shipped pack stays, and the switch is not in main. What this suggests (inference): it matters which weights are
+off, more than how far they are off on average. That is the question that calibration data answers, so it speaks for step
+3 and against more work on plain rounding. A longer test comes first: with 384 positions we cannot see a difference of
+less than about a fifth.
 
 **Step 3: rounding with calibration data.** A large feature. The owner decides on its scope first, with the numbers from
 steps 0 to 2.

@@ -17,6 +17,7 @@
 
 #include "c3_gpu_engine.hpp"
 
+#include <cmath>
 #include <cstdio>
 #include <vector>
 
@@ -83,21 +84,23 @@ void make_row(std::vector<float>& row, int kind) {
 
 // One device run of the production kernel entry on `row`; the token (or -1) lands in
 // *out_tok, the launcher's cudaError_t in the return.  *dbg_state takes the state struct
-// back (the on-failure dump reads it).
+// back (the on-failure dump reads it).  *out_nf (nullable) takes the F5 non-finite flag.
 int run_device(const std::vector<float>& row, const C3SampleParams& p, float u, int* out_tok,
-               cudaStream_t stream, C3GpuSampleState* dbg_state) {
+               cudaStream_t stream, C3GpuSampleState* dbg_state, int* out_nf = nullptr) {
     const int n = kC3GpuVocab;
     float* d_logits = nullptr;
     C3GpuArgmaxPartial* d_partials = nullptr;
     C3GpuSampleState* d_state = nullptr;
     C3GpuSampleCand* d_cand = nullptr;
     int* d_out = nullptr;
+    int* d_nf = nullptr;
     if (cudaMalloc((void**)&d_logits, sizeof(float) * (size_t)n) != cudaSuccess ||
         cudaMalloc((void**)&d_partials, sizeof(C3GpuArgmaxPartial) * (size_t)kC3GpuMaxArgmaxBlocks) !=
             cudaSuccess ||
         cudaMalloc((void**)&d_state, sizeof(C3GpuSampleState)) != cudaSuccess ||
         cudaMalloc((void**)&d_cand, sizeof(C3GpuSampleCand) * (size_t)kC3SampleMaxCand) != cudaSuccess ||
-        cudaMalloc((void**)&d_out, sizeof(int)) != cudaSuccess) {
+        cudaMalloc((void**)&d_out, sizeof(int)) != cudaSuccess ||
+        cudaMalloc((void**)&d_nf, sizeof(int)) != cudaSuccess) {
         std::fprintf(stderr, "FAIL: the device allocations failed\n");
         return -2;
     }
@@ -107,12 +110,15 @@ int run_device(const std::vector<float>& row, const C3SampleParams& p, float u, 
         const int n_blocks = kC3GpuMaxArgmaxBlocks < (n + 255) / 256 ? kC3GpuMaxArgmaxBlocks
                                                                      : (n + 255) / 256;
         rc = static_cast<int>(c3_gpu_run_sample_kernels(d_logits, n, p, u, d_partials, n_blocks,
-                                                        d_state, d_cand, d_out, g_stream));
+                                                        d_state, d_cand, d_out, d_nf, g_stream));
         if (rc == 0 &&
             cudaMemcpyAsync(out_tok, d_out, sizeof(int), cudaMemcpyDeviceToHost, g_stream) ==
                 cudaSuccess &&
             cudaMemcpyAsync(dbg_state, d_state, sizeof(C3GpuSampleState), cudaMemcpyDeviceToHost,
                             g_stream) == cudaSuccess &&
+            (out_nf == nullptr ||
+             cudaMemcpyAsync(out_nf, d_nf, sizeof(int), cudaMemcpyDeviceToHost, g_stream) ==
+                 cudaSuccess) &&
             cudaStreamSynchronize(g_stream) == cudaSuccess) {
             // the D2H landed
         } else if (rc == 0) {
@@ -124,6 +130,7 @@ int run_device(const std::vector<float>& row, const C3SampleParams& p, float u, 
     cudaFree(d_state);
     cudaFree(d_cand);
     cudaFree(d_out);
+    cudaFree(d_nf);
     return rc;
 }
 
@@ -190,8 +197,11 @@ void test_matrix(const std::vector<float>& row, int kind) {
             const int host =
                 c3_gpu_sample_token_u(row.data(), kC3GpuVocab, c.p, u, prob, order);
             int tok = -7;
-            const int rc = run_device(row, c.p, static_cast<float>(u), &tok, g_stream, &dbg);
+            int nf = -1;
+            const int rc =
+                run_device(row, c.p, static_cast<float>(u), &tok, g_stream, &dbg, &nf);
             check(rc == 0, "the sampled kernels run cleanly");
+            check(nf == 0, "the finite matrix row raises no non-finite flag (no false positive)");
             if (c.expect_fallback) {
                 if (tok != -1)
                     std::fprintf(stderr,
@@ -255,13 +265,110 @@ int main() {
         const C3SampleParams greedy{0.0f, 1.0f, 0};
         const int rc = static_cast<int>(c3_gpu_run_sample_kernels(
             d_logits, kC3GpuVocab, greedy, 0.0f, d_partials, kC3GpuMaxArgmaxBlocks, d_state,
-            d_cand, d_out, g_stream));
+            d_cand, d_out, nullptr, g_stream));
         check(rc == cudaErrorInvalidValue, "temperature <= 0 is refused at the kernel entry");
         cudaFree(d_logits);
         cudaFree(d_partials);
         cudaFree(d_state);
         cudaFree(d_cand);
         cudaFree(d_out);
+    }
+    // The F5 non-finite flag: a poisoned row raises it, a finite row does not, and the
+    // argmax's token answer is unchanged by the flag's plumbing (a NaN never won a
+    // comparison before; it does not win now - the flag is what lets the host refuse).
+    {
+        std::printf("c3_gpu_sample_cuda_test: the non-finite flag (F5)\n");
+        // The finite reference: the peaked row's sampled pick and the greedy argmax.
+        make_row(row, kRowPeaked);
+        int tok_finite = -7, nf_finite = -1;
+        C3GpuSampleState dbg{};
+        const C3SampleParams hot{1.0f, 1.0f, 0};
+        check(run_device(row, hot, 0.5f, &tok_finite, g_stream, &dbg, &nf_finite) == 0 &&
+                  nf_finite == 0,
+              "the finite row: no flag");
+        // One NaN logit: the flag fires.  The sampled pick is NOT comparable here - the
+        // NaN poisons the exp-sum too - the flag is the contract (the engine refuses the
+        // row before any pick is used).
+        std::vector<float> poisoned = row;
+        poisoned[12345] = std::nanf("");
+        int tok_poison = -7, nf_poison = -1;
+        check(run_device(poisoned, hot, 0.5f, &tok_poison, g_stream, &dbg, &nf_poison) == 0,
+              "the poisoned row's kernels run cleanly");
+        check(nf_poison == 1, "the poisoned row raises the flag");
+        // An all-NaN row: the flag fires; the degenerate nothing-won case answers the
+        // sentinel the engine's fallback road handles (-1 for the sampled road).
+        std::vector<float> all_nan(static_cast<size_t>(kC3GpuVocab), std::nanf(""));
+        int tok_nan = -7, nf_nan = -1;
+        check(run_device(all_nan, hot, 0.5f, &tok_nan, g_stream, &dbg, &nf_nan) == 0,
+              "the all-NaN row's kernels run cleanly");
+        check(nf_nan == 1, "the all-NaN row raises the flag");
+        // The greedy argmax road: the flag rides it too, the null flag out is compatible.
+        // The token reference is the FINITE row's greedy argmax (a NaN never wins a
+        // comparison, so the poisoned row's argmax must be the same token).
+        {
+            float* d_logits = nullptr;
+            C3GpuArgmaxPartial* d_partials = nullptr;
+            int* d_out = nullptr;
+            int* d_nf = nullptr;
+            cudaMalloc((void**)&d_logits, sizeof(float) * (size_t)kC3GpuVocab);
+            cudaMalloc((void**)&d_partials, sizeof(C3GpuArgmaxPartial) * (size_t)kC3GpuMaxArgmaxBlocks);
+            cudaMalloc((void**)&d_out, sizeof(int));
+            cudaMalloc((void**)&d_nf, sizeof(int));
+            int tok_ref = -7, nf_ref = -1;
+            cudaMemcpy(d_logits, row.data(), sizeof(float) * (size_t)kC3GpuVocab,
+                       cudaMemcpyHostToDevice);
+            int rc = static_cast<int>(c3_gpu_launch_argmax(
+                d_logits, kC3GpuVocab, d_partials, kC3GpuMaxArgmaxBlocks, d_out, d_nf, g_stream));
+            if (rc == 0 &&
+                cudaMemcpyAsync(&tok_ref, d_out, sizeof(int), cudaMemcpyDeviceToHost, g_stream) ==
+                    cudaSuccess &&
+                cudaMemcpyAsync(&nf_ref, d_nf, sizeof(int), cudaMemcpyDeviceToHost, g_stream) ==
+                    cudaSuccess &&
+                cudaStreamSynchronize(g_stream) == cudaSuccess) {
+            } else {
+                rc = -2;
+            }
+            check(rc == 0 && nf_ref == 0,
+                  "the finite row's greedy argmax: no flag");
+            cudaMemcpy(d_logits, poisoned.data(), sizeof(float) * (size_t)kC3GpuVocab,
+                       cudaMemcpyHostToDevice);
+            rc = static_cast<int>(c3_gpu_launch_argmax(
+                d_logits, kC3GpuVocab, d_partials, kC3GpuMaxArgmaxBlocks, d_out, d_nf, g_stream));
+            int tok_g = -7, nf_g = -1;
+            if (rc == 0 &&
+                cudaMemcpyAsync(&tok_g, d_out, sizeof(int), cudaMemcpyDeviceToHost, g_stream) ==
+                    cudaSuccess &&
+                cudaMemcpyAsync(&nf_g, d_nf, sizeof(int), cudaMemcpyDeviceToHost, g_stream) ==
+                    cudaSuccess &&
+                cudaStreamSynchronize(g_stream) == cudaSuccess) {
+            } else {
+                rc = -2;
+            }
+            check(rc == 0, "the greedy argmax runs cleanly on the poisoned row");
+            check(nf_g == 1, "the greedy argmax's flag fires on the poisoned row");
+            check(tok_g == tok_ref,
+                  "the poisoned row's greedy argmax is the finite row's argmax (NaN never wins)");
+            // Null compat: the kernels write the token without the flag out.
+            cudaMemcpy(d_logits, row.data(), sizeof(float) * (size_t)kC3GpuVocab,
+                       cudaMemcpyHostToDevice);
+            rc = static_cast<int>(c3_gpu_launch_argmax(d_logits, kC3GpuVocab, d_partials,
+                                                       kC3GpuMaxArgmaxBlocks,
+                                                       d_out, nullptr, g_stream));
+            int tok_null = -7;
+            if (rc == 0 &&
+                cudaMemcpyAsync(&tok_null, d_out, sizeof(int), cudaMemcpyDeviceToHost,
+                                g_stream) == cudaSuccess &&
+                cudaStreamSynchronize(g_stream) == cudaSuccess) {
+            } else {
+                rc = -2;
+            }
+            check(rc == 0 && tok_null == tok_ref,
+                  "the null flag out is compatible (the token is unchanged)");
+            cudaFree(d_logits);
+            cudaFree(d_partials);
+            cudaFree(d_out);
+            cudaFree(d_nf);
+        }
     }
     cudaStreamDestroy(g_stream);
     if (g_failures != 0) {

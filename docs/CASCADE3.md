@@ -561,6 +561,125 @@ so `cmp` clean or KL exactly 0 with 100% top-1 is the determinism check.
 The prompt files the tickets share live in `tools/cascade3_prompts/` (six prompts, prose/code/JSON, plus a
 64-id `-short` variant of each — see that directory's README for what they are and how the ids were made).
 
+## Pack statistics
+
+`c3_pack_stats` reads a `.c3q` pack and counts how its bits are used. It runs no model, needs no GPU and does not
+change the pack. Build it with `cmake -S engine/src/cascade3/quant`:
+
+```
+c3_pack_stats cascade3-q4g32-bf16trunk.c3q --tsv stats.tsv     # the whole pack
+c3_pack_stats cascade3-q4g32-bf16trunk.c3q --only .layers.3.   # one block
+```
+
+The lines on the screen are the summary. The file has 51 columns and one row per tensor, expert, side of a block,
+block and kind, and one for the total.
+
+**What was read:** the shipped pack, 20,948,321,024 bytes, sha256
+`7078e81d36ad1aa97a2ae45118bafc42b06de1417c5dbf21fd0acae4960d6b09`, on 2026-12-24 on `chudmax` (Core i5-10400, one
+thread per run). Two whole runs gave the same table, byte for byte. Each took 178 seconds, next to each other and next
+to another job on the same PC, and 17 MB of memory. A separate count with numpy gave the same unit numbers for every
+routed expert of blocks 3, 6 and 51 and for all 23 shared pairs.
+
+**The routed experts by side.** `up` is the matrix into an expert, `down` the one out of it. Each group is 32 weights
+with one scale.
+
+| | routed `up` | routed `down` |
+|---|---:|---:|
+| tensors | 2,944 | 2,944 |
+| weights | 14,687,404,032 | 14,687,404,032 |
+| size | 7.69 GiB | 7.69 GiB |
+| weights that decode to zero | 13.95% | 13.67% |
+| groups that are all zero | 0.30% | 0.00% |
+| information in one 4-bit code (`h_code`) | 3.619 of 4 bits | 3.615 of 4 bits |
+| different levels a group uses, average | 11.64 of 16 | 11.65 of 16 |
+| groups with 8 levels or fewer | 1.69% | 1.61% |
+| groups with one large weight (the second largest code is 3 or less) | 0.74% | 0.68% |
+| information in one scale (`h_scale`) | 7.28 of 16 bits | 7.23 of 16 bits |
+| `alloc_gain`: spread of the scales as bits | 0.065 bits | 0.060 bits |
+| variance of log2(scale) by row / by column position / rest, octaves squared | 0.0132 / 0.0004 / 0.0779 | 0.0095 / 0.0002 / 0.0765 |
+| rows that are all zero | 16,577 | 0 |
+| columns that are all zero | 4,520 | 16,589 |
+
+`alloc_gain` is half the log2 of the mean squared scale, minus the mean log2 of the scale. The spread and variance rows
+are worked out inside each matrix and then averaged; differences between matrices are not in them. No code is -8 and no
+scale is broken.
+
+**By block.** "Scale spread" is the standard deviation of log2(scale) inside one matrix, in octaves, averaged over the
+block's matrices.
+
+| block | zero weights, `up` | `down` | bits in a code, `up` | `down` | levels, `up` | `down` | scale spread, `up` | `down` |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 19.75% | 13.83% | 3.538 | 3.616 | 11.35 | 11.66 | 0.311 | 0.282 |
+| 3 | 16.72% | 16.43% | 3.663 | 3.593 | 11.64 | 11.57 | 0.297 | 0.286 |
+| 6 | 14.67% | 14.69% | 3.641 | 3.607 | 11.66 | 11.61 | 0.299 | 0.289 |
+| 8 | 13.89% | 13.86% | 3.626 | 3.614 | 11.66 | 11.63 | 0.301 | 0.291 |
+| 10 | 13.68% | 13.69% | 3.622 | 3.614 | 11.67 | 11.63 | 0.303 | 0.290 |
+| 13 | 13.58% | 13.59% | 3.618 | 3.613 | 11.65 | 11.63 | 0.311 | 0.301 |
+| 15 | 13.50% | 13.55% | 3.618 | 3.613 | 11.66 | 11.62 | 0.312 | 0.296 |
+| 17 | 13.56% | 13.55% | 3.615 | 3.613 | 11.64 | 11.63 | 0.312 | 0.299 |
+| 20 | 13.49% | 13.47% | 3.614 | 3.614 | 11.64 | 11.64 | 0.308 | 0.303 |
+| 22 | 13.63% | 13.52% | 3.609 | 3.612 | 11.61 | 11.63 | 0.313 | 0.297 |
+| 24 | 13.47% | 13.47% | 3.615 | 3.614 | 11.65 | 11.64 | 0.310 | 0.303 |
+| 27 | 13.51% | 13.45% | 3.613 | 3.615 | 11.64 | 11.65 | 0.309 | 0.303 |
+| 29 | 13.58% | 13.48% | 3.610 | 3.614 | 11.62 | 11.64 | 0.312 | 0.296 |
+| 31 | 13.47% | 13.44% | 3.615 | 3.615 | 11.65 | 11.65 | 0.304 | 0.296 |
+| 34 | 13.43% | 13.40% | 3.616 | 3.617 | 11.65 | 11.66 | 0.300 | 0.293 |
+| 36 | 13.39% | 13.38% | 3.618 | 3.618 | 11.67 | 11.67 | 0.296 | 0.294 |
+| 38 | 13.35% | 13.36% | 3.620 | 3.619 | 11.68 | 11.67 | 0.292 | 0.298 |
+| 40 | 13.35% | 13.36% | 3.619 | 3.619 | 11.68 | 11.67 | 0.292 | 0.302 |
+| 43 | 13.34% | 13.33% | 3.620 | 3.620 | 11.68 | 11.68 | 0.291 | 0.290 |
+| 45 | 13.34% | 13.32% | 3.620 | 3.621 | 11.68 | 11.68 | 0.289 | 0.287 |
+| 47 | 13.35% | 13.34% | 3.620 | 3.620 | 11.68 | 11.68 | 0.291 | 0.286 |
+| 49 | 13.36% | 13.38% | 3.621 | 3.619 | 11.68 | 11.68 | 0.295 | 0.283 |
+| 51 | 13.36% | 13.49% | 3.622 | 3.615 | 11.68 | 11.65 | 0.296 | 0.286 |
+
+Block 1 has 4,520 all-zero columns in its `up` matrices; no other block has one.
+
+**Units.** One unit of an expert is a row of `up` and the same column of `down`. A routed expert has 1,856 units, the
+shared expert of a block 3,712. The strength of a unit is the sum of squares of its `up` row times the root of the sum of
+squares of its `down` column. *Zero* means strength 0. *Dead* means below 1/4,096 of the expert's median strength, *weak*
+below 1/64; zero units count as dead, and dead ones as weak. "Could free" is in bytes: what a pack without the dead units
+would save. The routed experts are Q4G32, which gives up units only in groups of 32; the shared pairs are BF16, which can
+lose single ones.
+
+| block | routed: zero | dead | weak | worst expert, zero units of 1,856 | could free | shared: dead | weak | could free | router bias, lowest to highest |
+|---:|---:|---:|---:|---|---:|---:|---:|---:|---|
+| 1 | 1,372 | 1,372 | 1,372 | 1.45: 116 | 2,322,432 | 1 | 1 | 10,752 | 57.214 to 57.227 |
+| 3 | 8,575 | 8,575 | 8,575 | 3.101: 723 | 20,030,976 | 608 | 608 | 6,537,216 | 66.940 to 66.985 |
+| 6 | 3,494 | 3,504 | 3,532 | 6.20: 266 | 7,257,600 | 533 | 535 | 5,730,816 | 56.993 to 57.020 |
+| 8 | 1,277 | 1,278 | 1,278 | 8.84: 113 | 1,838,592 | 98 | 98 | 1,053,696 | 47.012 to 47.040 |
+| 10 | 738 | 738 | 738 | 10.19: 159 | 1,257,984 | 6 | 6 | 64,512 | 44.421 to 44.458 |
+| 13 | 359 | 359 | 359 | 13.45: 98 | 483,840 | 0 | 0 | 0 | 45.358 to 45.399 |
+| 15 | 203 | 203 | 203 | 15.122: 68 | 387,072 | 1 | 1 | 10,752 | 44.218 to 44.245 |
+| 17 | 193 | 193 | 193 | 17.6: 67 | 290,304 | 0 | 0 | 0 | 45.880 to 45.941 |
+| 20 | 18 | 18 | 18 | 20.25: 3 | 0 | 0 | 0 | 0 | 43.805 to 43.885 |
+| 22 | 30 | 30 | 30 | 22.100: 12 | 0 | 0 | 0 | 0 | 49.740 to 49.792 |
+| 24 | 38 | 38 | 38 | 24.126: 17 | 0 | 0 | 0 | 0 | 44.531 to 44.577 |
+| 27 | 17 | 17 | 17 | 27.32: 9 | 0 | 0 | 0 | 0 | 46.086 to 46.137 |
+| 29 | 12 | 12 | 12 | 29.18: 7 | 0 | 0 | 0 | 0 | 48.973 to 49.007 |
+| 31 | 9 | 9 | 9 | 31.54: 3 | 0 | 0 | 0 | 0 | 46.585 to 46.664 |
+| 34 | 4 | 4 | 4 | 34.61: 2 | 0 | 0 | 0 | 0 | 44.708 to 44.749 |
+| 36 | 6 | 6 | 6 | 36.12: 4 | 0 | 0 | 0 | 0 | 47.593 to 47.646 |
+| 38 | 3 | 3 | 3 | 38.7: 1 | 0 | 0 | 0 | 0 | 47.823 to 47.847 |
+| 40 | 4 | 4 | 4 | 40.31: 1 | 0 | 0 | 0 | 0 | 49.367 to 49.389 |
+| 43 | 7 | 7 | 7 | 43.4: 2 | 0 | 0 | 0 | 0 | 48.749 to 48.772 |
+| 45 | 8 | 8 | 8 | 45.5: 2 | 0 | 0 | 0 | 0 | 46.701 to 46.719 |
+| 47 | 12 | 12 | 12 | 47.117: 4 | 0 | 0 | 0 | 0 | 48.768 to 48.789 |
+| 49 | 96 | 96 | 96 | 49.32: 64 | 193,536 | 0 | 0 | 0 | 51.102 to 51.119 |
+| 51 | 114 | 114 | 114 | 51.67: 55 | 193,536 | 0 | 0 | 0 | 59.029 to 59.053 |
+| all | 16,589 | 16,600 | 16,628 | 3.101: 723 | 34,255,872 | 1,247 | 1,249 | 13,407,744 |  |
+
+- 0.30% of the routed units are zero: 3.61% in block 3, 1.47% in block 6. A third-party scan of
+  a sibling model, Nemotron 3 Nano 30B A3B in FP8 (`gdevenyi/ffn-neuron-audit`), reports the same shares and the same
+  worst count, 723.
+- The routed experts could free 34,255,872 bytes (32.7 MiB, 0.21% of them), the shared pairs 13,407,744 bytes (12.8 MiB,
+  1.46% of them).
+- **Nothing of this is freed today.** It would cost: the `down` matrices quantized again from the BF16 files, the quality
+  measured again (KL and top-1), and pool slots of more than one size in the engine.
+- No shared unit is exactly zero.
+- **Routers.** An expert can never be picked when six others have a bias more than 1 above its own, because a sigmoid lies
+  between 0 and 1. No router has such an expert: within one block the biases differ by 0.013 to 0.080.
+
 ## Prefill path vs decode path
 
 The chunked prefill trunk (batched GEMMs) and `decode_step` (per-token GEMVs) sit inside the standing cuBLAS

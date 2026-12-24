@@ -361,12 +361,41 @@ class PolicyFile(PolicyCase):
         self.assertIn("cannot be used", str(end.exception.code))
 
     def test_defaults_of_a_short_file(self):
-        self.use({"train": "small", "families": [{"id": "one", "arch": ["one_arch"]}]})
+        self.use({"train": "small", "families": [{"id": "one", "arch": ["one_arch"], "sizes": ["One-1"]}]})
         policy = self.tp.load()
         self.assertEqual((policy["title"], policy["recommend"], policy["start_excluded"], policy["network"]["mode"]), ("Small", ("one",), "refuse", "enforce"))
         self.assertEqual(self.tp.offer_words(), "one")
         self.assertEqual((policy["not_named"], self.tp.names_left_out("Qwen and Hy4")), ((), []))        # no list: no wording is checked
         self.assertEqual(self.tp.url_reason(hf("anyone/anything")), ("repo", "anyone/anything"))        # a family with no repositories downloads nothing
+
+    def test_a_family_without_its_size_list_is_refused_at_load(self):
+        """Every family names its sizes: a family with no "sizes", an empty one, a double (letter case does not count), a non-string or a blank, a
+        "sizes_left_out" that is not names with reasons, and a name in both lists are refused at load, and the message says which family."""
+        tp = self.tp
+
+        def edit(change):
+            data = json.loads(json.dumps(wolf()))
+            change(next(f for f in data["families"] if f["id"] == NEMOCHONK))
+            return data
+
+        def refused(data, *words):
+            self.use(data)
+            with self.assertRaises(tp.PolicyError) as end:
+                tp.active()                                   # the first reader of the policy stops with the sentence
+            for word in (NEMOCHONK, *words):
+                self.assertIn(word, str(end.exception), words)
+
+        refused(edit(lambda f: f.pop("sizes")), '"sizes" must be a list of names')
+        refused(edit(lambda f: f.update(sizes=[])), '"sizes" must be a list of names')
+        refused(edit(lambda f: f.update(sizes=["Ultra", "ultra"])), 'names ultra twice')
+        refused(edit(lambda f: f.update(sizes=["Ultra", 7])), '"sizes" must be a list of names')
+        refused(edit(lambda f: f.update(sizes=["Ultra", " "])), '"sizes" must be a list of names')
+        refused(edit(lambda f: f["sizes_left_out"].update({"Ultra": "because"})), 'is in "sizes" and in "sizes_left_out"')
+        refused(edit(lambda f: f["sizes_left_out"].update({"Acme": ""})), '"sizes_left_out" must name')
+        refused(edit(lambda f: f["sizes_left_out"].update({"Acme": 3})), '"sizes_left_out" must name')
+        refused(edit(lambda f: f["sizes_left_out"].update({"GSQ-2.75": "one", "gsq-2.75": "two"})), 'names a build twice')
+        self.use(wolf())                                                                 # (the file as it ships loads)
+        self.assertTrue(tp.active())
 
     def test_no_environment_variable_moves_or_lifts_the_policy(self):
         """A train's Terminal has one policy: the module reads no environment variable at all (it does not even import os)."""
@@ -418,14 +447,39 @@ class Names(PolicyCase):
             self.assertTrue(tp.size_allowed(fam, size), (fam, size))
 
     def test_it_is_the_policys_list_that_decides_those_sizes(self):
-        """The rule reads the policy's data only: a train whose policy lists the repository offers the size, with no change to the code."""
+        """The rule reads the policy's data only: a train whose policy lists the repository and names the size offers it, with no change to the code --
+        and the repository listed alone does not offer a build the family's own module knows any more: the size list decides it too."""
         data = wolf()
-        next(f for f in data["families"] if f["id"] == NEMOCHONK)["repos"].append(nemochonk_family.CHIPS_REPO)
+        nemochonk = next(f for f in data["families"] if f["id"] == NEMOCHONK)
+        nemochonk["repos"].append(nemochonk_family.CHIPS_REPO)
+        self.use(data)
+        for build in nemochonk_family.CHIPS_BUILDS:
+            self.assertFalse(self.tp.size_allowed(NEMOCHONK, build), build)   # the repository listed alone is not enough: the size list is the second rule
+        nemochonk["sizes"] = [*nemochonk["sizes"], *nemochonk_family.CHIPS_BUILDS]
+        for build in nemochonk_family.CHIPS_BUILDS:
+            del nemochonk["sizes_left_out"][build]
         self.use(data)
         for build in nemochonk_family.CHIPS_BUILDS:
             self.assertTrue(self.tp.size_allowed(NEMOCHONK, build), build)
         for build in glimmer_family.KUJIRACHAN_GSQ_BUILDS + glimmer_family.KUJIRACHAN_UNSLOTH_BUILDS:
             self.assertFalse(self.tp.size_allowed(GLIMMER, build), build)        # (listed for NemoChonk only: each family has its own list)
+
+    def test_the_policy_rules_on_every_build_the_family_modules_hold(self):
+        """The policy's two lists and the family modules' build tables name exactly each other, per family: "sizes" is the catalog builds the train
+        offers, "sizes_left_out" the ones it leaves out, and nothing of a build table goes unruled, so nothing may appear or disappear for a person.
+        The tables are read from the modules, never typed (the same reads the bake and the self-test hold: the about table, the public size lists and
+        the keys of the file table)."""
+        tp = self.tp
+        reads = {INKLING: (inkling_family, ("BUILD_ABOUT",), ()),
+                 NEMOCHONK: (nemochonk_family, ("ALL_BUILD_ABOUT", "BUILDS", "ALL_BUILDS"), ("ALL_MODEL_FILES",)),
+                 CASCADE: (cascade3_family, ("BUILD_ABOUT", "BUILDS"), ("MODEL_FILES",)),
+                 GLIMMER: (glimmer_family, ("BUILD_ABOUT", "BUILDS", "ALL_BUILDS", "EXTENDED_BUILDS"), ("MODEL_FILES",))}
+        data = wolf()
+        for fid, (mod, abouts, files) in reads.items():
+            entry = next(f for f in data["families"] if f["id"] == fid)
+            catalog = {str(k) for name in (*abouts, *files) for k in getattr(mod, name)}
+            self.assertEqual(sorted(entry["sizes"]), sorted(b for b in catalog if tp.size_allowed(fid, b)), fid)
+            self.assertEqual(sorted(entry["sizes_left_out"]), sorted(b for b in catalog if not tp.size_allowed(fid, b)), fid)
 
     def test_the_words_of_a_family_that_stays_are_the_trains_and_fail_closed(self):
         """A4: the exact-text pins for the family's by-line and about, and a HookError when upstream's text is no longer the pinned one (so a release
@@ -645,9 +699,14 @@ class RunConfigs(PolicyCase):
                 self.assertTrue(self.tp.folder_refused(family, "/locked/models--Someone--Not-Listed", "any"), family)
 
     def test_a_train_that_lists_the_repository_starts_its_packs(self):
-        """The policy's data decides, not this code: with the third party's repository under the family's "repos" the same configs start."""
+        """The policy's data decides, not this code: with the third party's repository under the family's "repos" and its builds in "sizes" the same
+        configs start (the repository listed alone does not offer a build the family's module knows any more)."""
         data = wolf()
-        next(f for f in data["families"] if f["id"] == NEMOCHONK)["repos"].append(nemochonk_family.CHIPS_REPO)
+        nemochonk = next(f for f in data["families"] if f["id"] == NEMOCHONK)
+        nemochonk["repos"].append(nemochonk_family.CHIPS_REPO)
+        nemochonk["sizes"] = [*nemochonk["sizes"], *nemochonk_family.CHIPS_BUILDS]
+        for build in nemochonk_family.CHIPS_BUILDS:
+            del nemochonk["sizes_left_out"][build]
         self.use(data)
         nemochonk, glimmer, _cascade = (cfg for why, cfg in self.REFUSED if why == "train-size")
         self.assertIsNone(self.tp.config_refusal(nemochonk))
@@ -1500,7 +1559,8 @@ class Hooks(PolicyCase):
         import argparse
         from strata_control import hy4_gguf, qwen4_family
         tp = self.tp
-        with_them = {**wolf(), "families": wolf()["families"] + [{"id": qwen4_family.FAMILY, "arch": ["qwen4"]}, {"id": hy4_gguf.FAMILY, "arch": ["hy4_flash"]}],
+        with_them = {**wolf(), "families": wolf()["families"] + [{"id": qwen4_family.FAMILY, "arch": ["qwen4"], "sizes": ["Ultra"]},
+                                                                 {"id": hy4_gguf.FAMILY, "arch": ["hy4_flash"], "sizes": ["IQ4_XS"]}],
                      "excluded": [e for e in wolf()["excluded"] if e not in (qwen4_family.FAMILY, hy4_gguf.FAMILY)]}
         self.assertIn(qwen4_family.FAMILY, wolf()["excluded"])
         self.assertIn(hy4_gguf.FAMILY, wolf()["excluded"])
@@ -2363,6 +2423,50 @@ result({"allowed": tp.inkling_drafter_allowed(), "fetched": fetched, "returned":
 '''
 
 
+#: a made-up build with a made-up repository, added to a family module of the baked copy the way upstream would do it (a new constant, its about
+#: entry, its public lists): the child reports what every menu offers, and what --model with that name does
+ACME = CHILD_HEAD + r'''
+import os, subprocess, sys
+from strata_control import train_policy as tp
+from strata_cli.launch import catalog as C
+family, made = sys.argv[3], sys.argv[4]
+out = {"family": family, "made": made}
+with quietly():
+    cat = C.Catalog(src=root, root=work / "install", hardware=dict(tp.SELFTEST_COMPUTERS[0][1]))
+    strata = cat.strata
+    mcp = sys.modules[type(strata).__module__]
+    out["menus"] = {f: list(strata.sizes_of(strata.tables()[0], f)) for f in strata.tables()[1]}
+    install = next(d for d in mcp.tool_defs(*strata.tables()[:3]) if d["name"] == "strata_install")
+    out["enum"] = list(install["inputSchema"]["properties"]["model"]["enum"])
+    try:
+        out["resolve"] = [str(x) for x in cat.resolve(made, family)]
+    except ValueError as exc:
+        out["resolve"] = str(exc)
+    out["size_allowed"] = tp.size_allowed(family, made)
+done = subprocess.run([sys.executable, str(root / "setup.py"), "--family", family, "--model", made, "--yes"],
+                      capture_output=True, text=True, cwd=root, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}, timeout=120)
+out["program"] = (done.returncode, (done.stdout + done.stderr).strip()[-600:])
+result(out)
+'''
+
+#: the same made-up build on a public size list only, with no about entry: the filter functions are tried directly, because setup.py's menu code
+#: indexes the about table for every build of a list and would crash before a menu could be read
+ACME_FILTER = CHILD_HEAD + r'''
+from strata_control import nemochonk_family, train_policy as tp
+made = sys.argv[3]
+result({"made": made, "builds": list(nemochonk_family.BUILDS), "all_builds": list(nemochonk_family.ALL_BUILDS),
+        "left_out": tp.left_out_sizes().get(nemochonk_family.FAMILY, []), "size_allowed": tp.size_allowed(nemochonk_family.FAMILY, made)})
+'''
+
+#: upstream's own alias tables, judged as they are: every alias spelling is answered exactly as its target, and every build of NemoChonk's about
+#: table is answered exactly as its lower-case spelling (resolve_build reads lists the hooks have filtered, so this is where a spelling could slip)
+ALIASES = CHILD_HEAD + r'''
+from strata_control import glimmer_family, nemochonk_family, train_policy as tp
+result({"glimmer": [[a, b, tp.size_allowed(glimmer_family.FAMILY, a), tp.size_allowed(glimmer_family.FAMILY, b)] for a, b in glimmer_family.BUILD_ALIASES.items()],
+        "nemochonk": [[b, tp.size_allowed(nemochonk_family.FAMILY, b), tp.size_allowed(nemochonk_family.FAMILY, b.lower())] for b in nemochonk_family.ALL_BUILD_ABOUT]})
+'''
+
+
 class BakedCopy(unittest.TestCase):
     """A copy of terminal/ with the hook lines in place, in a temp folder: first without a policy file, then with Wolf's. Every check of the
     copy runs in a child process (a hook changes its module for the whole process); the children run once, in setUpClass."""
@@ -2519,9 +2623,10 @@ class BakedCopy(unittest.TestCase):
                       "one family's own commands and names", "the tools that fetch by themselves:", "the catalog loads", "the catalog offers exactly", "what an assistant is told",
                       "installs:", "a model of another family that is still on the disk:", "setup.py as a program:",
                       "the recommendation for a 16 GB NVIDIA card", "the recommendation for a 24 GB NVIDIA card", "the recommendation for a 32 GB NVIDIA card",
-                      "the recommendation for an Apple Silicon Mac", "the recommendation for a PC with no graphics card", "the family modules'"):
+                      "the recommendation for an Apple Silicon Mac", "the recommendation for a PC with no graphics card", "the family modules'",
+                      "the policy's size lists name exactly"):
             self.assertEqual(len([l for l in lines if l.startswith("ok    " + about)]), 1, about)
-        self.assertEqual(len(lines), 1 + len(self.tp.HOOK_SITES) + 23 + 1, self.gate.stdout)       # the train, a line for each hooked file, the checks above (the family modules' lists are one), the result
+        self.assertEqual(len(lines), 1 + len(self.tp.HOOK_SITES) + 24 + 1, self.gate.stdout)       # the train, a line for each hooked file, the checks above (the family modules' lists and the size ruling are two), the result
         # the gate's own words name no model the train leaves out (the path of a hooked file, strata_control/hy4_gguf.py, is not a name given to a reader)
         self.assertEqual(self.words.names_left_out("\n".join(l for l in lines if not l.startswith("ok    the hook line is in "))), [])
 
@@ -2955,7 +3060,7 @@ class BakedCopy(unittest.TestCase):
         """The RAM lines are reworded because the train offers none of the main engine's sizes. For a train that offers one, the figure is a figure
         of its own models: upstream's lines stay, and only the name of the one model is taken out where it was taken out before."""
         policy = wolf()
-        policy["families"].append({"id": "qwen", "title": "A main engine family", "programs": ["strata"]})
+        policy["families"].append({"id": "qwen", "title": "A main engine family", "programs": ["strata"], "sizes": ["q2_0"]})
         policy["excluded"] = [f for f in policy["excluded"] if f != "qwen"]
         kept = self.policy_file.read_bytes()
         try:
@@ -3421,6 +3526,108 @@ class BakedCopy(unittest.TestCase):
         self.assertNotIn("Plan for", done.stdout)
         self.assertIn("Wolf", done.stderr)
         self.assertEqual(self.words.names_left_out(done.stdout + done.stderr), [])
+
+    # ---- 8. a made-up build upstream adds under a new constant, and the spellings it could come back by
+    ACME_ABOUT = "a made-up build from a made-up repository, added the way upstream would under a new constant"
+
+    @contextlib.contextmanager
+    def edited_module(self, rel: str, edits):
+        """One family module of the baked copy with a made-up build added, put back after the test (the copy serves every test of the class)."""
+        path = self.copy / rel
+        kept = path.read_bytes()
+        text = kept.decode("utf-8")
+        for old, new in edits:
+            self.assertEqual(text.count(old), 1, old)
+            text = text.replace(old, new)
+        path.write_text(text, encoding="utf-8")
+        try:
+            yield
+        finally:
+            path.write_bytes(kept)
+
+    def test_8_a_made_up_build_of_nemochonk_is_offered_nowhere(self):
+        """A made-up build with a made-up repository, added to NemoChonk's module the way upstream would do it under a new constant: the Wolf policy
+        does not offer it — not in the size menu, not by --model, not in the MCP install tool — and the self-test's comparison stops and names it."""
+        edits = [('BUILDS = OFFICIAL_BUILDS + CHIPS_BUILDS\n',
+                  'ACME_BUILDS = ("Acme-Ultra",)                     # a made-up build from a made-up repository (acme-co/NemoChonk-ACME), added the way upstream would\n'
+                  'BUILDS = OFFICIAL_BUILDS + CHIPS_BUILDS + ACME_BUILDS\n'),
+                 ('ALL_BUILDS = BUILDS + GSQRCO_BUILDS\n',
+                  'ACME_BUILD_ABOUT = {"Acme-Ultra": "' + self.ACME_ABOUT + '"}\nALL_BUILDS = BUILDS + GSQRCO_BUILDS + ACME_BUILDS\n'),
+                 ('ALL_BUILD_ABOUT = {**BUILD_ABOUT, **GSQRCO_BUILD_ABOUT}\nBUILD_ABOUT.update(GSQRCO_BUILD_ABOUT)',
+                  'ALL_BUILD_ABOUT = {**BUILD_ABOUT, **GSQRCO_BUILD_ABOUT, **ACME_BUILD_ABOUT}\nBUILD_ABOUT.update(GSQRCO_BUILD_ABOUT)\nBUILD_ABOUT.update(ACME_BUILD_ABOUT)')]
+        with self.edited_module("strata_control/nemochonk_family.py", edits):
+            out = self.result(ACME, NEMOCHONK, "Acme-Ultra")
+            gate = self.child("-m", "strata_control.train_policy", "--selftest", "--expect", "wolf")
+        self.assertNotIn("Acme-Ultra", out["menus"][NEMOCHONK], out["menus"])
+        self.assertNotIn("Acme-Ultra", out["enum"])
+        self.assertFalse(out["size_allowed"])
+        self.assertIn("no model called", str(out["resolve"]).lower(), out["resolve"])
+        self.assertEqual(out["program"][0], 2, out["program"])
+        self.assertEqual(out["menus"][NEMOCHONK], ["Ultra", "Compact"])               # (the menu is what it was, but for the made-up build)
+        self.assertEqual(gate.returncode, 1, gate.stdout)
+        self.assertIn("Acme-Ultra", gate.stdout)
+        self.assertIn("nemochonk", gate.stdout)
+
+    def test_8_a_made_up_build_of_glimmer_is_offered_nowhere(self):
+        """The same for Muse-Glimmer, whose menu and install tool the family hook filters: the made-up build is on none of them."""
+        edits = [('BUILDS = GSQ_BUILDS + UNSLOTH_PRIMARY_BUILDS + META_BUILDS + KUJIRACHAN_GSQ_BUILDS + KUJIRACHAN_UNSLOTH_PRIMARY_BUILDS\n',
+                  'ACME_BUILDS = ("Acme-Ultra",)                     # a made-up build from a made-up repository (acme-co/Muse-Glimmer-ACME), added the way upstream would\n'
+                  'BUILDS = GSQ_BUILDS + UNSLOTH_PRIMARY_BUILDS + META_BUILDS + KUJIRACHAN_GSQ_BUILDS + KUJIRACHAN_UNSLOTH_PRIMARY_BUILDS + ACME_BUILDS\n'),
+                 ('ALL_BUILDS = GSQ_BUILDS + UNSLOTH_BUILDS + META_BUILDS + KUJIRACHAN_GSQ_BUILDS + KUJIRACHAN_UNSLOTH_BUILDS\n',
+                  'ACME_BUILD_ABOUT = {"Acme-Ultra": "' + self.ACME_ABOUT + '"}\n'
+                  'ALL_BUILDS = GSQ_BUILDS + UNSLOTH_BUILDS + META_BUILDS + KUJIRACHAN_GSQ_BUILDS + KUJIRACHAN_UNSLOTH_BUILDS + ACME_BUILDS\n'),
+                 ('BUILD_CREDIT = {', 'BUILD_ABOUT.update(ACME_BUILD_ABOUT)\nBUILD_CREDIT = {')]
+        with self.edited_module("strata_control/glimmer_family.py", edits):
+            out = self.result(ACME, GLIMMER, "Acme-Ultra")
+        self.assertNotIn("Acme-Ultra", out["menus"][GLIMMER], out["menus"])
+        self.assertNotIn("Acme-Ultra", out["enum"])
+        self.assertFalse(out["size_allowed"])
+        self.assertIn("no model called", str(out["resolve"]).lower(), out["resolve"])
+        self.assertEqual(out["program"][0], 2, out["program"])
+
+    def test_8_a_made_up_build_of_inkling_is_offered_nowhere(self):
+        """The same for Inkling-2-Mini, whose menu is built from the fit module's ORDER and pruned by the table hook: the made-up build is on none
+        of them."""
+        fit_edits = [('ORDER = (*STRATA_ORDER, *OFFERED_GGUF_ORDER)                      # what is offered, in display order',
+                      'BUILDS["Acme-Ultra"] = {"file": "Inkling-2-Mini-Acme-Ultra.gguf", "footprint_gb": 21.0, "format": "gguf"}    # a made-up build from a made-up repository (acme-co/Inkling-2-Mini-ACME), added the way upstream would\n'
+                      'ORDER = (*STRATA_ORDER, *OFFERED_GGUF_ORDER, "Acme-Ultra")         # what is offered, in display order')]
+        family_edits = [('    "UD-Q4_K_XL": "Unsloth Dynamic ~4.5-bit GGUF: high-quality GGUF for 16–24 GiB GPUs or hybrid RAM (basic support); DFlash 2 drafter",\n}',
+                         '    "UD-Q4_K_XL": "Unsloth Dynamic ~4.5-bit GGUF: high-quality GGUF for 16–24 GiB GPUs or hybrid RAM (basic support); DFlash 2 drafter",\n'
+                         '    "Acme-Ultra": "' + self.ACME_ABOUT + '",\n}')]
+        with self.edited_module("strata_control/inkling_fit.py", fit_edits):
+            with self.edited_module("strata_control/inkling_family.py", family_edits):
+                out = self.result(ACME, INKLING, "Acme-Ultra")
+        self.assertNotIn("Acme-Ultra", out["menus"][INKLING], out["menus"])
+        self.assertNotIn("Acme-Ultra", out["enum"])
+        self.assertFalse(out["size_allowed"])
+        self.assertIn("no model called", str(out["resolve"]).lower(), out["resolve"])
+        self.assertEqual(out["program"][0], 2, out["program"])
+
+    def test_8_a_build_on_a_public_list_without_an_about_entry_is_on_no_menu(self):
+        """A build upstream puts on a public size list but not in the about table: the list decides it (a name there is a build of the module by
+        definition), so the filter takes it out and it is on no menu, and the self-test's comparison stops and names it. setup.py's menu code indexes
+        the about table for every build of a list, so the filter functions are tried directly."""
+        with self.edited_module("strata_control/nemochonk_family.py",
+                                [('BUILDS = OFFICIAL_BUILDS + CHIPS_BUILDS\n',
+                                  'ACME_BUILDS = ("Acme-Ultra",)                     # a made-up build from a made-up repository (acme-co/NemoChonk-ACME), added the way upstream would\n'
+                                  'BUILDS = OFFICIAL_BUILDS + CHIPS_BUILDS + ACME_BUILDS\n')]):
+            out = self.result(ACME_FILTER, "Acme-Ultra")
+            gate = self.child("-m", "strata_control.train_policy", "--selftest", "--expect", "wolf")
+        self.assertNotIn("Acme-Ultra", out["builds"], out["builds"])
+        self.assertIn("Acme-Ultra", out["left_out"])
+        self.assertTrue(out["size_allowed"])               # (typed by hand it is the person's own: no table the judgement reads holds it)
+        self.assertEqual(gate.returncode, 1, gate.stdout)
+        self.assertIn("Acme-Ultra", gate.stdout)
+        self.assertIn("nemochonk", gate.stdout)
+
+    def test_8_every_alias_of_a_left_out_build_is_refused(self):
+        """In the baked copy: for every entry of upstream's alias tables whose target is a build the policy leaves out, size_allowed() says no, and
+        every build of NemoChonk's about table is answered exactly as its lower-case spelling. The loop is upstream's own table, never a typed list."""
+        out = self.result(ALIASES)
+        for alias, target, said_alias, said_target in out["glimmer"]:
+            self.assertEqual(said_alias, said_target, (alias, target))
+        for build, said, said_lower in out["nemochonk"]:
+            self.assertEqual(said, said_lower, build)
 
 
 class Fetches(PolicyCase):

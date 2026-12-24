@@ -515,6 +515,7 @@ struct C3GpuTrunkDeviceWeights {
 struct C3GpuArgmaxPartial {
     float v;
     int i;
+    int non_finite;  // the block's OR of !isfinite over its logits share (the F5 flag)
 };
 
 // The argmax reduction stops at this many blocks (the final kernel scans them in one
@@ -611,12 +612,19 @@ __global__ void c3_gpu_kv_append_bf16_dev_kernel(__nv_bfloat16* __restrict__ cac
 __global__ void c3_gpu_moe_combine_kernel(const float* obuf, const float* shared_out, const float* w,
                                           float* out, int d_model, int top_k);
 __global__ void c3_gpu_argmax_partial_kernel(const float* logits, C3GpuArgmaxPartial* partials, int n);
-__global__ void c3_gpu_argmax_final_kernel(const C3GpuArgmaxPartial* partials, int* out, int n_partials);
+__global__ void c3_gpu_argmax_final_kernel(const C3GpuArgmaxPartial* partials, int* out,
+                                           int* nf_out, int n_partials);
+
+// The greedy tail's launcher (the partial pass, then the final): *nf_out (nullable) takes
+// the row's non-finite OR - the F5 flag the tail readback copies beside the token.
+cudaError_t c3_gpu_launch_argmax(const float* logits, int n, C3GpuArgmaxPartial* partials,
+                                 int n_blocks, int* out, int* nf_out, cudaStream_t stream);
 
 // ---- the sampled decode's kernels (definitions in c3_gpu_engine.cu) ----
 
 __global__ void c3_gpu_sample_max_final_kernel(const C3GpuArgmaxPartial* partials,
-                                               C3GpuSampleState* state, int n_partials);
+                                               C3GpuSampleState* state, int* nf_out,
+                                               int n_partials);
 __global__ void c3_gpu_sample_sum_kernel(const float* __restrict__ logits,
                                          C3GpuSampleState* __restrict__ state,
                                          C3GpuSampleCand* __restrict__ cand, float inv_t,
@@ -634,7 +642,7 @@ __global__ void c3_gpu_sample_pick_kernel(C3GpuSampleState* __restrict__ state,
 cudaError_t c3_gpu_run_sample_kernels(const float* logits, int n, const C3SampleParams& p, float u,
                                       C3GpuArgmaxPartial* partials, int n_blocks,
                                       C3GpuSampleState* state, C3GpuSampleCand* cand, int* out,
-                                      cudaStream_t stream);
+                                      int* nf_out, cudaStream_t stream);
 
 // ---- the chunked prefill's kernels (definitions in c3_gpu_engine.cu) ----
 
@@ -830,6 +838,19 @@ public:
     // once with a plain invalid-value error - the early return the CPU-miss join guard
     // must survive (the recovery tests' red).  Self-disarming; the context stays alive.
     void test_fail_miss_copy() { test_fail_miss_copy_ = true; }
+    // Arm the host-snapshot restore's KV-copy walk to fail at its first plane copy -
+    // the half-restored shape the all-or-nothing wrapper (F4) must recover from.  Self-
+    // disarming; a real invalid copy call, so the last error is left as a real failure leaves
+    // it (the context stays alive).
+    void test_fail_restore_kv_copy() { test_fail_restore_kv_copy_ = true; }
+    // Plants the F5 flag as a non-finite row leaves it (the flag's own test).
+    void test_set_logits_nonfinite() {
+        if (h_stage_ != nullptr) h_stage_[C3MoeDims::kTopK + 1] = 1;
+    }
+    // The device bytes of one place in the expert pool (the table's own test reads them back).
+    const uint8_t* test_expert_slot(int slot) const {
+        return d_expert_pool_ + (size_t)slot * expert_bytes_;
+    }
     // The CPU-miss pool's join probe (the guard test): true when the workers are joined.
     bool test_cpu_miss_idle() const { return cpu_pool_.idle(); }
     // The overlap road's direct entry (the guard test calls it with its own routing
@@ -861,6 +882,14 @@ public:
     // finds no slot returns cudaErrorInvalidValue.
     cudaError_t preload_expert_vram(int gid, cudaStream_t stream);
 
+    // Empties the expert table after a step that failed.  A step gives a missing expert its
+    // place in the pool before the copy is enqueued, so an error in between leaves a place that
+    // is marked as this expert's and holds another one's bytes: the next step would take it for
+    // a hit and compute with the wrong weights, without an error.  Waits for both streams first,
+    // because a prefill fills empty places on the caller's stream.  The pool keeps its memory
+    // and its size; the next steps copy again what they need.
+    void reset_expert_cache(cudaStream_t stream);
+
     // Zeroes one slot's Mamba-2 states (conv + SSM) on `stream` and rewinds its KV
     // position.  The KV planes are not zeroed: attention reads only the written prefix.
     cudaError_t reset_slot(int slot, cudaStream_t stream);
@@ -889,6 +918,14 @@ public:
                                       cudaStream_t stream);
     cudaError_t restore_slot_states_host(int slot, const float* src_conv_host,
                                          const float* src_ssm_host, cudaStream_t stream);
+    // The host-snapshot restore's all-or-nothing wrapper (F4): 0 = restored; -1 = failed
+    // but back at the reset state (the caller's full prefill from 0 is safe); >0 = the
+    // re-zero failed too with this CUDA error (the caller fails the request and marks
+    // the slot dirty).  The underlying first error rides *first_err.  Sits beside the
+    // plain two-step restore, which stays working for its other callers.
+    int restore_host_snap_slot(int slot, const float* src_conv_host, const float* src_ssm_host,
+                               const void* src_kv_host, int kv_pos, cudaStream_t stream,
+                               cudaError_t* first_err);
     cudaError_t save_slot_kv_prefix(int slot, void* dst_host, int kv_pos, cudaStream_t stream);
     cudaError_t restore_slot_kv_prefix(int slot, const void* src_host, int kv_pos,
                                        cudaStream_t stream);
@@ -1010,6 +1047,15 @@ public:
     bool cpu_miss_active() const { return cpu_miss_active_; }
     int cpu_miss_threads() const { return cpu_miss_threads_; }
 
+    // The F5 flag, read by the caller right after the step's sync: the tail's row carried a
+    // non-finite logit (the CPU road's non_finite_logits shape).  Fresh per step: every tail
+    // road leaves exactly one value here (the device flag's copy beside the token, the host
+    // scan on the staged-row road, or an explicit clear when no logits ran; a prefill chunk
+    // clears it on entry).
+    bool last_logits_nonfinite() const {
+        return h_stage_ != nullptr && h_stage_[C3MoeDims::kTopK + 1] != 0;
+    }
+
     // The prefill-side hybrid's threshold (0 = the prefill path dormant); the startup log
     // reads it beside the decode cpu-miss state.
     int cpu_prefill_max_tokens() const { return cpu_prefill_max_tokens_; }
@@ -1094,6 +1140,7 @@ private:
     unsigned test_fail_alloc_call_ = 0;
     bool test_fail_prefix_copy_ = false;
     bool test_fail_miss_copy_ = false;
+    bool test_fail_restore_kv_copy_ = false;
     int test_fail_planted_count_ = 0;
     cudaError_t test_fail_planted_rc_ = cudaSuccess;
     cudaError_t test_fail_planted_peek_ = cudaSuccess;
@@ -1160,6 +1207,8 @@ private:
     float* d_logits_ = nullptr;              // [kC3GpuVocab]
     C3GpuArgmaxPartial* d_argmax_partials_ = nullptr;  // [argmax_blocks_]
     int* d_argmax_out_ = nullptr;            // [1]
+    int* d_logits_nonfinite_ = nullptr;      // [1]: the tail's row non-finite flag (F5),
+                                             // overwritten by the final kernels every step
 
     // The sampled decode's scratch (the on-card sampler, decode_step_sample_gpu): the
     // step's scalars (one 16-byte struct: sum / count / zmax - the reset is one memset)

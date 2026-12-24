@@ -1,5 +1,5 @@
-// engine/src/cascade3/quant/c3_pack_stats.cpp - the c3_pack_stats command (ticket 001128
-// Part A): arguments and printing only; all the logic is in c3_pack_stats.hpp.
+// engine/src/cascade3/quant/c3_pack_stats.cpp - the c3_pack_stats command (tickets
+// 001128 and 001134): arguments and printing only; all the logic is in c3_pack_stats.hpp.
 //
 //   c3_pack_stats <pack.c3q> [--only SUBSTR] [--tsv FILE]
 //
@@ -18,12 +18,18 @@ namespace {
 const char* kUsage =
     "usage: c3_pack_stats <pack.c3q> [--only SUBSTR] [--tsv FILE]\n"
     "  Counts how a .c3q pack's Q4G32 codes and FP16 scales are used, and which rows and\n"
-    "  columns decode to zero. CPU only: no model, no GPU, the pack is not changed.\n"
-    "  --only SUBSTR  keep the entries whose name contains SUBSTR\n"
-    "  --tsv FILE     write the 51-column table (the levels tensor, kind, total) to FILE\n"
+    "  columns decode to zero, and how many of the experts' units (a row of up with the same\n"
+    "  column of down) are zero, dead or weak. CPU only: no model, no GPU, the pack is not\n"
+    "  changed.\n"
+    "  --only SUBSTR  keep the entries whose name contains SUBSTR (an expert that keeps only\n"
+    "                 one of its two matrices counts as unpaired)\n"
+    "  --tsv FILE     write the 51-column table (the levels tensor, expert, block_role, block,\n"
+    "                 kind, total) to FILE\n"
     "  Exits 0 when done, 1 on a bad pack (one-line reason on stderr), 2 on bad arguments.\n"
     "  A merged TSV row's dtype is the tensors' dtype when they share one, else \"mixed\".\n"
-    "  var_row, var_col and var_resid are in octaves squared.\n";
+    "  var_row, var_col and var_resid are in octaves squared.\n"
+    "  A unit's strength is its up row's sum of squares times the root of its down column's:\n"
+    "  zero is 0, dead is below the expert's median / 4096, weak below the median / 64.\n";
 
 int fail_bad_pack(const std::string& err) {
     std::fprintf(stderr, "c3_pack_stats: error: %s\n", err.c_str());
@@ -116,6 +122,53 @@ void print_kind_lines(const std::vector<C3PackStatsRecord>& records) {
     }
 }
 
+// One line per router: the range of its correction bias, and the experts it can never pick.
+void print_router_lines(const std::vector<C3PackStatsRouter>& routers) {
+    for (const C3PackStatsRouter& r : routers) {
+        std::string line = "router " + r.layer + ": experts " + fmt_u(r.experts) + " bias min " +
+                           fmt_f(r.min) + " max " + fmt_f(r.max) + " spread " + fmt_f(r.spread) +
+                           " static_dead " + fmt_u(r.static_dead.size());
+        for (size_t i = 0; i < r.static_dead.size(); ++i)
+            line += (i == 0 ? " (" : " ") + fmt_u(r.static_dead[i]);
+        if (!r.static_dead.empty()) line += ")";
+        if (r.not_finite > 0) line += " not_finite " + fmt_u(r.not_finite);
+        std::fputs((line + "\n").c_str(), stdout);
+    }
+}
+
+// The unit counters of one side of a block line; "-" when no pair of it was counted.
+std::string fmt_units(const C3PackStatsRecord& r) {
+    const bool counted = r.units > 0;
+    std::string line;
+    put_num_or_dash(line, "units", counted, fmt_u(r.units));
+    put_num_or_dash(line, "zero", counted, fmt_u(r.zero_units));
+    put_num_or_dash(line, "dead", counted, fmt_u(r.dead_units));
+    put_num_or_dash(line, "weak", counted, fmt_u(r.weak_units));
+    put_num_or_dash(line, "could_free", counted, fmt_u(r.repack_bytes));
+    return line;
+}
+
+void print_unit_lines(const std::vector<C3PackStatsRecord>& experts) {
+    const std::vector<C3PackStatsBlock> blocks = c3_pack_stats_blocks(experts);
+    for (const C3PackStatsBlock& b : blocks) {
+        std::string line = b.layer == "total" ? "units total:" : "units block " + b.layer + ":";
+        line += " routed" + fmt_units(b.routed);
+        if (b.worst != nullptr)
+            line += " worst " + b.worst->name + " (zero " + fmt_u(b.worst->zero_units) + " dead " +
+                    fmt_u(b.worst->dead_units) + " of " + fmt_u(b.worst->units) + ")";
+        line += " | shared" + fmt_units(b.shared);
+        const uint64_t unpaired = b.routed.unpaired + b.shared.unpaired;
+        if (unpaired > 0) line += " | unpaired " + fmt_u(unpaired);
+        std::fputs((line + "\n").c_str(), stdout);
+    }
+    if (blocks.empty()) return;
+    std::fputs("could_free is in bytes: what a repack without the dead units could save (Q4G32 "
+               "gives up units in groups of 32). Nothing is freed today. It would cost: the down "
+               "matrices quantized again from the BF16 files, the quality measured again (KL and "
+               "top-1), and pool slots of more than one size in the engine.\n",
+               stdout);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -147,9 +200,10 @@ int main(int argc, char** argv) {
 
     C3PackStatsOptions opt;
     opt.only = only;
-    std::vector<C3PackStatsRecord> records;
+    C3PackStatsPack stats;
     std::string err;
-    if (!c3_pack_stats_read_pack(pack, opt, records, err)) return fail_bad_pack(err);
+    if (!c3_pack_stats_read_pack(pack, opt, stats, err)) return fail_bad_pack(err);
+    const std::vector<C3PackStatsRecord>& records = stats.tensors;
 
     std::string head = "c3_pack_stats: " + pack + ": " + std::to_string(records.size()) +
                        " tensors; var_row/var_col/var_resid are in octaves squared\n";
@@ -162,11 +216,13 @@ int main(int argc, char** argv) {
         }
     }
     print_kind_lines(records);
+    print_router_lines(stats.routers);
+    print_unit_lines(stats.experts);
 
     if (!tsv.empty()) {
         std::ofstream out(tsv, std::ios::binary);
         if (!out) return fail_bad_pack("cannot write the TSV to '" + tsv + "'");
-        out << c3_pack_stats_tsv_text(records);
+        out << c3_pack_stats_tsv_text(records, stats.experts);
         out.close();
         if (!out) return fail_bad_pack("cannot write the TSV to '" + tsv + "'");
     }

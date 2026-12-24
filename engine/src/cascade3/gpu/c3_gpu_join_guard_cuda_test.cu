@@ -22,10 +22,15 @@
 //           each round returns the planted error, the workers are JOINED the moment the
 //           call returns (test_cpu_miss_idle - red before the guard: the workers were
 //           still running), the stream stays clean, and the healthy call after the last
-//           planted round still succeeds.
+//           planted round still succeeds;
+//   F4, F5, F7: what a failed step may leave behind - see each section.
+#include "c3_gpu_bridge.hpp"
 #include "c3_gpu_engine.hpp"
+#include "c3_host_snap_cache.hpp"  // c3_host_snap_kv_bytes (the F4 case's snapshot size)
 
 #include <cstdio>
+#include <cstring>
+#include <vector>
 #include <cuda_runtime.h>
 
 namespace {
@@ -89,6 +94,7 @@ int main() {
         std::fprintf(stderr, "FAIL: the engine init: %s\n", err.c_str());
         return 1;
     }
+    check(!engine.last_logits_nonfinite(), "F5: no flag before the first step");
     const int top_k = C3MoeDims::kTopK;
     const int d_model = C3AttnDims::kDModel;
     check(engine.expert_cache().total_experts() >= 10 * top_k,
@@ -210,6 +216,198 @@ int main() {
     check(rc == cudaSuccess, "the healthy call after the planted rounds succeeds");
     check(cudaStreamSynchronize(g_stream) == cudaSuccess, "the final stream is clean");
     check(engine.test_cpu_miss_idle(), "the pool is idle at the end");
+
+    // ---- F4: the host-snapshot restore's all-or-nothing shape ----
+    std::printf("c3_gpu_join_guard_cuda_test: the host-snap restore's all-or-nothing shape\n");
+    {
+        const size_t conv_b = (size_t)C3Mamba2Dims::kConvStatePerSlot * 4;  // one Mamba block
+        const size_t ssm_b = (size_t)C3Mamba2Dims::kSsmStatePerSlot * 4;
+        const int reuse = 8;
+        const size_t kv_b = c3_host_snap_kv_bytes(reuse);
+        std::vector<uint8_t> conv_in(conv_b), ssm_in(ssm_b), kv_in(kv_b);
+        for (size_t i = 0; i < conv_b; ++i) conv_in[i] = static_cast<uint8_t>(i % 251 + 1);
+        for (size_t i = 0; i < ssm_b; ++i) ssm_in[i] = static_cast<uint8_t>((i % 241) + 7);
+        for (size_t i = 0; i < kv_b; ++i) kv_in[i] = static_cast<uint8_t>((i % 233) + 3);
+        std::vector<uint8_t> conv_back(conv_b), ssm_back(ssm_b);
+
+        // RED (the old two-step shape, the documented hazard): the Mamba-2 halves land,
+        // then the KV copy is planted to fail - the slot is neither the snapshot nor the
+        // reset state, and a full prefill from 0 would build on the snapshot's state.
+        engine.test_fail_restore_kv_copy();
+        check(engine.restore_slot_states_host(0, reinterpret_cast<const float*>(conv_in.data()),
+                                              reinterpret_cast<const float*>(ssm_in.data()),
+                                              g_stream) == cudaSuccess,
+              "F4 red: the Mamba-2 halves restore");
+        check(engine.restore_slot_kv_prefix(0, kv_in.data(), reuse, g_stream) ==
+                  cudaErrorInvalidValue,
+              "F4 red: the planted KV-copy failure comes back");
+        check(cudaPeekAtLastError() == cudaErrorInvalidValue,
+              "F4 red: the planted failure is a real one, it stays the thread's last error");
+        cudaGetLastError();
+        check(engine.save_slot_states_host(0, reinterpret_cast<float*>(conv_back.data()),
+                                           reinterpret_cast<float*>(ssm_back.data()),
+                                           g_stream) == cudaSuccess,
+              "F4 red: the state reads back");
+        check(std::memcmp(conv_back.data(), conv_in.data(), conv_b) == 0 &&
+                  std::memcmp(ssm_back.data(), ssm_in.data(), ssm_b) == 0,
+              "F4 red: the pools hold the snapshot's Mamba-2 (the half-restored hazard)");
+        check(engine.kv_pos(0) == 0, "F4 red: kv_pos never moved");
+
+        // GREEN (the wrapper): the same planted KV failure, and the engine re-zeroes on
+        // the way out - the slot is exactly at the reset state, the caller's full prefill
+        // from position 0 is safe.
+        engine.test_fail_restore_kv_copy();
+        cudaError_t fe = cudaSuccess;
+        const int st = engine.restore_host_snap_slot(
+            0, reinterpret_cast<const float*>(conv_in.data()),
+            reinterpret_cast<const float*>(ssm_in.data()), kv_in.data(), reuse, g_stream, &fe);
+        check(st == -1, "F4 green: the wrapper reports the reset-state road");
+        check(fe == cudaErrorInvalidValue, "F4 green: the underlying error rides first_err");
+        check(engine.kv_pos(0) == 0, "F4 green: kv_pos untouched on the failure road");
+        check(engine.save_slot_states_host(0, reinterpret_cast<float*>(conv_back.data()),
+                                           reinterpret_cast<float*>(ssm_back.data()),
+                                           g_stream) == cudaSuccess,
+              "F4 green: the state reads back");
+        bool all_zero = true;
+        for (size_t i = 0; i < conv_b; ++i) all_zero = all_zero && conv_back[i] == 0;
+        for (size_t i = 0; i < ssm_b; ++i) all_zero = all_zero && ssm_back[i] == 0;
+        check(all_zero, "F4 green: the Mamba-2 pools are re-zeroed (the reset state)");
+        // The planted failure is a real call, so it left a last error.  The caller goes on with
+        // a full prefill: its kernel launches must not report the old error.
+        check(cudaPeekAtLastError() == cudaSuccess, "F4 green: the failed copy's error is taken away");
+        for (int k = 0; k < top_k; ++k) engine.test_routing_ids()[k] = 115 + k;
+        check(engine.test_run_expert_section(0, 0, g_stream) == cudaSuccess &&
+                  cudaStreamSynchronize(g_stream) == cudaSuccess,
+              "F4 green: the next kernel launches succeed");
+
+        // A healthy wrapper call restores the snapshot exactly: status 0, the bytes match,
+        // kv_pos rewinds to the boundary.
+        const int st_ok = engine.restore_host_snap_slot(
+            0, reinterpret_cast<const float*>(conv_in.data()),
+            reinterpret_cast<const float*>(ssm_in.data()), kv_in.data(), reuse, g_stream, &fe);
+        check(st_ok == 0, "F4: the healthy restore reports restored");
+        check(engine.kv_pos(0) == reuse, "F4: kv_pos rewinds to the boundary");
+        check(engine.save_slot_states_host(0, reinterpret_cast<float*>(conv_back.data()),
+                                           reinterpret_cast<float*>(ssm_back.data()),
+                                           g_stream) == cudaSuccess,
+              "F4: the state reads back");
+        check(std::memcmp(conv_back.data(), conv_in.data(), conv_b) == 0 &&
+                  std::memcmp(ssm_back.data(), ssm_in.data(), ssm_b) == 0,
+              "F4: the healthy restore lands the snapshot's exact Mamba-2 bytes");
+    }
+
+    // ---- F5: a prefill chunk never reports an older step's non-finite row ----
+    {
+        const int tok = 1;
+        engine.test_set_logits_nonfinite();
+        check(engine.last_logits_nonfinite(), "F5: the flag is planted");
+        // This engine has no trunk weights, so the chunk itself is refused; the flag must be
+        // clear all the same.
+        check(engine.prefill_chunk(0, &tok, 1, nullptr, false, g_stream) != cudaSuccess,
+              "F5: the chunk without weights is refused");
+        check(!engine.last_logits_nonfinite(), "F5: the chunk cleared the old flag");
+    }
+
+    // ---- F7: a failed step leaves no expert in the table whose bytes never arrived ----
+    std::printf("c3_gpu_join_guard_cuda_test: the expert table after a failed step\n");
+    {
+        // Every expert gets bytes of its own, so a place that holds another one's is seen.
+        const size_t n = engine.expert_bytes();
+        for (int gid = 0; gid < engine.expert_cache().total_experts(); ++gid)
+            std::memset(engine.pinned_expert_bytes(gid), gid + 1, n);
+        const auto route = [&](int a, int b, int c) {
+            for (int k = 0; k < top_k; ++k) engine.test_routing_ids()[k] = k + 60;
+            engine.test_routing_ids()[0] = a;
+            engine.test_routing_ids()[1] = b;
+            engine.test_routing_ids()[2] = c;
+            return engine.test_run_expert_section(0, 0, g_stream);
+        };
+        // How many places hold other bytes than those of the expert they are marked with.
+        std::vector<uint8_t> back(n);
+        const auto wrong_places = [&]() {
+            int wrong = 0;
+            for (int gid = 0; gid < engine.expert_cache().total_experts(); ++gid) {
+                const int slot = engine.expert_cache().slot_of(gid);
+                if (slot < 0) continue;
+                if (cudaMemcpy(back.data(), engine.test_expert_slot(slot), n,
+                               cudaMemcpyDeviceToHost) != cudaSuccess ||
+                    std::memcmp(back.data(), engine.pinned_expert_bytes(gid), n) != 0)
+                    ++wrong;
+            }
+            return wrong;
+        };
+        const int slots = engine.expert_cache().capacity();
+        engine.reset_expert_cache(g_stream);  // the places filled above hold the old bytes
+        check(engine.expert_cache().resident_count() == 0 &&
+                  engine.expert_cache().capacity() == slots,
+              "F7: the table is empty and as large as before");
+
+        // An expert gets its place at its fourth miss in a row; the first three run on the
+        // processor.
+        for (int call = 0; call < 4; ++call)
+            check(route(20, 21, 22) == cudaSuccess, "F7: the healthy calls succeed");
+        check(engine.expert_cache().resident(20) && engine.expert_cache().resident(21) &&
+                  engine.expert_cache().resident(22) && wrong_places() == 0,
+              "F7: after healthy calls every place holds its own expert's bytes");
+
+        // The hazard: the failed call has given three places away and copied nothing.
+        for (int call = 0; call < 3; ++call)
+            check(route(30, 31, 32) == cudaSuccess, "F7: the healthy calls succeed");
+        engine.test_fail_miss_copy();
+        check(route(30, 31, 32) == cudaErrorInvalidValue, "F7: the planted failure comes back");
+        check(engine.expert_cache().resident(30) && wrong_places() == 3,
+              "F7 red: without the reset three places are marked with bytes they do not hold");
+
+        engine.reset_expert_cache(g_stream);
+        check(engine.expert_cache().resident_count() == 0 && wrong_places() == 0 &&
+                  engine.expert_cache().capacity() == slots,
+              "F7 green: the reset forgets them, and the pool keeps its size");
+        for (int call = 0; call < 4; ++call)
+            check(route(30, 31, 32) == cudaSuccess, "F7: the calls after the reset succeed");
+        check(engine.expert_cache().resident(30) && wrong_places() == 0,
+              "F7 green: the experts come back with their own bytes");
+    }
+    engine.destroy();
+
+    // The bridge calls the reset after every step that fails, whatever the entry.  This engine
+    // has no trunk weights, so each step is refused.
+    {
+        namespace br = strata::cascade3::gpu::bridge;
+        br::C3GpuBridge b = br::c3_gpu_bridge_init(test_config(), 8, g_stream, err);
+        check(b != nullptr, "F7: the bridge's engine starts");
+        const int tok = 1;
+        int out = 0;
+        std::vector<float> rows((size_t)kC3GpuVocab);
+        C3SampleParams params{};
+        const auto resets = [&](const char* what, const auto& step) {
+            check(br::c3_gpu_bridge_preload_expert_vram(b, 5, g_stream) == 0 &&
+                      br::c3_gpu_bridge_resident_experts(b) == 1,
+                  "F7: an expert is loaded");
+            check(step() != 0, what);
+            check(br::c3_gpu_bridge_resident_experts(b) == 0 &&
+                      br::c3_gpu_bridge_pool_slots(b) == 8,
+                  what);
+        };
+        if (b != nullptr) {
+            resets("F7: decode_step", [&] { return br::c3_gpu_bridge_decode_step(b, 0, tok, &out, g_stream); });
+            resets("F7: decode_step_ex", [&] { return br::c3_gpu_bridge_decode_step_ex(b, 0, tok, &out, g_stream, true); });
+            resets("F7: decode_step_sample", [&] { return br::c3_gpu_bridge_decode_step_sample(b, 0, tok, g_stream); });
+            resets("F7: decode_step_sample_gpu", [&] {
+                return br::c3_gpu_bridge_decode_step_sample_gpu(b, 0, tok, params, 0.5f, &out, g_stream); });
+            resets("F7: prefill_chunk", [&] { return br::c3_gpu_bridge_prefill_chunk(b, 0, &tok, 1, &out, g_stream, true); });
+            resets("F7: prefill_chunk_rows", [&] { return br::c3_gpu_bridge_prefill_chunk_rows(b, 0, &tok, 1, rows.data(), g_stream); });
+            resets("F7: prefill_chunk_sample", [&] {
+                return br::c3_gpu_bridge_prefill_chunk_sample(b, 0, &tok, 1, &out, params, 0.5f, g_stream); });
+            resets("F7: a preload that is refused", [&] { return br::c3_gpu_bridge_preload_expert_vram(b, -1, g_stream); });
+            // A call that cannot seat an expert leaves the table alone.
+            check(br::c3_gpu_bridge_preload_expert_vram(b, 5, g_stream) == 0 &&
+                      br::c3_gpu_bridge_reset_slot(b, -1, g_stream) != 0 &&
+                      br::c3_gpu_bridge_resident_experts(b) == 1,
+                  "F7: a refused slot reset keeps the experts");
+            check(cudaPeekAtLastError() == cudaSuccess, "F7: no error is left behind");
+        }
+        br::c3_gpu_bridge_destroy(b);
+    }
 
     cudaStreamDestroy(g_stream);
     cudaFree(shared_up);
