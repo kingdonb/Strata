@@ -1161,7 +1161,7 @@ header records the alignment, so an engine built before the flag refuses such a 
 Cost, by arithmetic, not measured: under 16 KiB of padding per expert and 2,944 routed experts, so under
 46 MiB on the 19.51 GiB pack. Likely about 20 MiB: one Q4G32 expert is 5,612,544 B (342 pages and 9,216 B),
 so an expert that follows another one pads 7,168 B. `--dry-run` prints the exact figure. Not run: the
-real pack with the flag, any GPU run, any CUDA compile, the Metal reader's use of the alignment.
+real pack with the flag, any GPU run, any CUDA compile. The Metal reader does not use the alignment yet.
 
 ## Status
 
