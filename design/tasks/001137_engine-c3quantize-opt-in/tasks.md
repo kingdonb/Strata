@@ -34,21 +34,23 @@ after it so the `c3_pack_stats` edits land on top of it. Keep scratch artifacts 
 
 ## Tool (`c3_quantize.cpp`)
 
-- [ ] Add `--q4-search` and `--threads N` (digits only, 1..256, `--align-experts` validation style; default 0
+- [x] Add `--q4-search` and `--threads N` (digits only, 1..256, `--align-experts` validation style; default 0
       = core count, 0 -> 1) to `Options`, the usage text, and the if-chain.
-- [ ] Validation: `--threads` without `--q4-search` -> `fail(...)`; after the job list (both dry-run and write
+- [x] Validation: `--threads` without `--q4-search` -> `fail(...)`; after the job list (both dry-run and write
       modes), `--q4-search` with no Q4G32 tensor -> option-style usage error.
-- [ ] Threaded search path in `write_tensor` for Q4G32 jobs: N contiguous row chunks, `std::thread` fork/join
+- [x] Threaded search path in `write_tensor` for Q4G32 jobs: N contiguous row chunks, `std::thread` fork/join
       (the `c3_parallel_read.hpp` pattern), staged tensor buffer, per-row `(sq_err, sq_src)` partials merged
       in row order into the existing RMS accumulators. Every non-searched path byte-identical to today.
-- [ ] Confirm the report prints for a searched run (same accumulators; no new format).
+- [x] Confirm the report prints for a searched run (same accumulators; no new format).
 
 ## End-to-end test (`c3_quantize_align_test.cpp`)
 
-- [ ] Without the switch: the pack sha256 still equals the pinned `main` digest (AC1).
-- [ ] With `--q4-search`: same size, every table entry equal (AC2); `--threads 1/3/8` produce identical data
-      sha256 (AC5); the `--q4-search` + `--expert-dtype q3g64a` and `--threads`-without-`--q4-search` usage
-      errors exit as specified (AC8).
+- [x] Without the switch: the pack sha256 still equals the pinned `main` digest (AC1).
+- [x] With `--q4-search`: same size, every table entry equal (AC2); `--threads 1/3/8` produce identical data
+      sha256 (AC5); the usage errors exit as specified (AC8).
+- [x] Test bug found while running: `--q4-search --expert-dtype q3g64a` (without `--keep-bf16-trunk`)
+      legitimately SUCCEEDS - the trunk still packs Q4G32 and is searched. The refusal case needs
+      `--keep-bf16-trunk` too; the trunk-only case is now pinned as a positive dry-run check.
 
 ## Readers
 
