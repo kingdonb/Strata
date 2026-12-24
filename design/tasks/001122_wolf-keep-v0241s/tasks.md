@@ -12,6 +12,6 @@
 - [x] A5: e2e launch tests (h) for (nemochonk, CHiPS-Ultra) and (glimmer, chips-nvfp4); program-mode --help test (j); STRATA_GLIMMER_ stripped in the test child's env (W9)
 - [x] A6: docs — FORK.md v0.2.41 entry (what Part A closed, Part B pointed at), WOLF.md (a table row for the packs + a plain-words bullet; no pack-file claims)
 - [x] Self-test check added: the family modules' lists hold only offered sizes; BY and the about hold no left-out name
-- [~] Validation: the three fork test files (policy 101, release 129, e2e 31) + upstream's test_kujirachan_chips.py 6/6 + check_no_ggml 0 problems + py_compile; the Cascade-3 CPU build step of the Fork check is next
-- [ ] `python3 -m py_compile` on changed .py files after each edit; `git status` for stray files; scratch cleaned
-- [ ] PR: title `[Other] ...`; body uses the template headings in order, each check with command + machine + count, a plain "Not run" list, and which audit findings reproduced
+- [x] Validation: the three fork test files (policy 101 passed + 76 subtests, release 129 + 306 subtests, e2e 31 passed) + upstream's test_kujirachan_chips.py 6/6 + `check_no_ggml --sources` 0 problems + py_compile ok; the Cascade-3 CPU build: cmake+build ok, `ctest` 18/18; no settings-register regen; the fail-on-main run shows 12 failed (`.scratch/fail-on-main.txt`) and the passing run 261 (`.scratch/pass-after.txt`)
+- [x] `python3 -m py_compile` on changed .py files after each edit; `git status` clean (8 files, no strays); scratch kept untracked under `.scratch/`
+- [~] PR: title `[Other] ...`; body uses the template headings in order, each check with command + machine + count, a plain "Not run" list, and which audit findings reproduced
