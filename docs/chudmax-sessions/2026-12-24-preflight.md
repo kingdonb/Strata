@@ -150,8 +150,8 @@ find ~ -path '*Strata-data*' -name 'strata-*.json' -newer ~/rc-before/before.txt
 - **Write down:** tool check ____ at 1.0 ____ at 0.6, if tried ____
 
 **7b. The long conversation** that failed on 12-23 at 32,768 of 44,303 tokens. Give Hermes Cascade-3's name (`strata connect hermes`; its key:
-`strata launch --show-key`), go on with it, then `look q4g32-128k`. No conversation at hand?
-`export STRATA_API_KEY=$(strata launch --show-key); python3 ~/longprompt.py --tokens 44000 --seed 1`
+`strata launch --show-key`), go on with it, then `look q4g32-128k`. No conversation at hand? Skip to 7d.
+A made-up prompt of 44,000 tokens on a fresh engine proves nothing: the old release reads it too ([why](2026-12-23.md#why-it-failed-and-why-a-simple-test-does-not-show-it)).
 
 You should see `kv tier 16384 -> 32768: the step asks 192.00 MiB, card free X of Y MiB`, the same for `32768 -> 65536` with 384.00 MiB, and one of these:
 - **Good, the repair (#180) did it:** `the expert pool released N slots ... and the alloc was retried: fits now`.
@@ -165,7 +165,8 @@ changed it). Then `look q4g32-128k`.
 - **Bad:** the follow-ups are only `miss` lines.
 - **Write down:** N/M in Hermes ________ on the page ________
 
-**7d. Past 65,536 tokens.** The docs record no Cascade-3 prompt this long on any card. Run
+**7d. Past 65,536 tokens.** The one test that needs the repair on any start: here 0.1.90.1 runs out of memory at 65,536 tokens. The engine of #205 read
+72,000 on this PC in the night of 12-23, without the server. Run
 `export STRATA_API_KEY=$(strata launch --show-key); python3 ~/longprompt.py --tokens 72000 --seed 1; look q4g32-128k`
 - **Good:** `prompt_tokens` is above 65,536 and `kv tier 65536 -> 131072` (it asks 768.00 MiB) succeeds. `found_code: false` is not a memory fault.
 - **Your call:** `the growth failed; the pool is back ...`, and a short prompt still answers. The repair is built to end this way. If you tag, the
