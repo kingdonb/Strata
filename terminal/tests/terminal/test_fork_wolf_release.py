@@ -1871,6 +1871,26 @@ class Cascade3Script(unittest.TestCase):
         self.assertEqual({name.rsplit("/", 1)[-1][:3] for name in includes}, {"c3_"})     # every file it includes by name is the engine's own
 
 
+class ControlLicence(unittest.TestCase):
+    def test_the_control_package_carries_the_repositorys_licence(self):
+        """package_terminal.py's own main, with a stand-in for the interpreter it would download and for the probe it would start."""
+        import package_terminal
+        import tarfile
+        with tempfile.TemporaryDirectory(prefix="strata-control-licence-") as temp:
+            python = Path(temp) / "python.tar.gz"
+            with tarfile.open(python, "w:gz") as tar:
+                info = tarfile.TarInfo("python/bin/python3")
+                info.size = 1
+                tar.addfile(info, io.BytesIO(b"x"))
+            with mock.patch.object(package_terminal, "fetch_python", return_value=python), \
+                    mock.patch.object(package_terminal, "run_probe", return_value=mock.Mock(stdout="", stderr="", returncode=0)), \
+                    mock.patch("sys.argv", ["package_terminal.py", "--out", temp, "--target", "linux-x86_64", "--version", "9.9.9", "--skip-deps",
+                                            "--commit", "ab" * 20, "--cache", temp]), contextlib.redirect_stdout(io.StringIO()):
+                package_terminal.main()
+            with tarfile.open(Path(temp) / "strata-terminal-9.9.9-linux-x86_64.tar.gz") as tar:
+                self.assertEqual(tar.extractfile("strata-terminal-9.9.9-linux-x86_64/LICENSE").read(), (REPO / "LICENSE").read_bytes())
+
+
 class Notes(Release):
     """The notes are written for a tag on this tree's own version (the tool compares the two), so every tag here is made from it. The feeds are
     the scratch ones of Release: their sequence comes from the scratch upstream feed, 160, whatever the version is called."""
