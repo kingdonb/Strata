@@ -548,7 +548,8 @@ struct Reader {
         const uint64_t most = static_cast<uint64_t>(INT64_MAX) - kHeaderBytes;
         if (header.rows > most / header.row_bytes) {
             err = path + ": " + std::to_string(header.rows) + " rows of " +
-                  std::to_string(header.row_bytes) + " bytes overflow a file size (a corrupt header)";
+                  std::to_string(header.row_bytes) +
+                  " bytes overflow a file size (a corrupt header)";
             close();
             return false;
         }
