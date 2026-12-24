@@ -110,21 +110,24 @@ takes 11.97 GiB: it just misses, even with the Q8G32 trunk.
 ## What we measure first
 
 1. **The shipped pack against the BF16 model.** Measured on 2026-12-24, see step 0 below.
-2. **`c3_pack_stats`**, a small tool that we still have to write. It runs no model and needs no GPU. For each tensor,
-   expert and block of a pack it counts how the 16 codes are used, how the scales vary, and which units are dead.
+2. **`c3_pack_stats`**, a small tool. It runs no model and needs no GPU. For each tensor, expert and block of a pack it
+   counts how the 16 codes are used, how the scales vary, and which units are dead. Measured on 2026-12-24, see step 1
+   below.
 
 A unit counts as dead when it is zero, or 4,096 times weaker than the middle unit of its expert. That is a unit 16
 times too small on both sides: the input side counts twice, because the model squares it. Begin with layers 3 and 6.
 
-| Result | Bell-shaped weights give (synthetic) | It counts when | It leads to |
-| --- | --- | --- | --- |
-| D, dead units | 0 | Dead routed units x 2,856 bytes is 0.15 GiB or more over the whole pack | Follow-up A |
-| Z, many zeros | 13.2% of codes | 16% or more | A layout that skips zeros. Not designed |
-| H, codes carry little | 0.56 bits per weight to save | 0.9 or more | A packed file for download and disk only. Not designed |
-| O, outliers | 0.6% of groups are stretched by one large weight; 1.4% use 8 codes or fewer | 5% or more; or 10% or more | A way out for the one large weight. Not designed |
-| S, regular scales (`var_resid`: their leftover spread. `h_code`: bits a code carries) | `var_resid` 0.07, `h_code` 3.62 | `var_resid` 0.09 or less, and `h_code` 3.55 to 3.70 | The table format that [CASCADE3.md](CASCADE3.md) calls part 2 |
-| R, uneven router (its bias is a fixed push for or against each expert) | not known | An expert that can never be picked, or a bias spread of 0.5 or more in a block | Follow-up C |
-| P, plain | as listed | None of D, Z, H, O | Follow-up B |
+The limits were written down before the tool existed. The third column is the shipped pack.
+
+| Result | Bell-shaped weights give (synthetic) | The shipped pack gives | It counts when | It leads to |
+| --- | --- | --- | --- | --- |
+| D, dead units | 0 | 0.044 GiB (16,600 units, 0.30%) | Dead routed units x 2,856 bytes is 0.15 GiB or more over the whole pack | Follow-up A |
+| Z, many zeros | 13.2% of codes | 13.9% (`up`), 13.7% (`down`) | 16% or more | A layout that skips zeros. Not designed |
+| H, codes carry little | 0.56 bits per weight to save | 0.65 (0.38 in the codes, 0.27 in the scales) | 0.9 or more | A packed file for download and disk only. Not designed |
+| O, outliers | 0.6% of groups are stretched by one large weight; 1.4% use 8 codes or fewer | 0.7%; 1.7% (`up`), 1.6% (`down`) | 5% or more; or 10% or more | A way out for the one large weight. Not designed |
+| S, regular scales (`var_resid`: their leftover spread. `h_code`: bits a code carries) | `var_resid` 0.07, `h_code` 3.62 | **`var_resid` 0.08, `h_code` 3.62: it counts** | `var_resid` 0.09 or less, and `h_code` 3.55 to 3.70 | The table format that [CASCADE3.md](CASCADE3.md) calls part 2 |
+| R, uneven router (its bias is a fixed push for or against each expert) | not known | no such expert; the largest spread is 0.080 | An expert that can never be picked, or a bias spread of 0.5 or more in a block | Follow-up C |
+| P, plain | as listed | **none of the four: it counts** | None of D, Z, H, O | Follow-up B |
 
 - The limits are proposals. None is measured. The owner can change them.
 - D is a limit on bytes. A limit on the share of units would fire on one early layer and free almost nothing. 0.15 GiB
@@ -175,8 +178,17 @@ tool's own reading functions. A prompt takes 8 to 9 minutes with the BF16 files 
 and each run takes 12.2 GiB of memory, so two ran side by side, each held under 14 GiB. A new pack needs only its own
 six dumps.
 
-**Step 1: `c3_pack_stats`.** One ticket. It records the owner's request, because [AGENTS.md](../AGENTS.md) bars tools
-that nobody asked for. A pull request over 600 lines links it as the agreed scope. `c3_quantize` stays as it is.
+**Step 1: `c3_pack_stats`. Done on 2026-12-24.** The tables are in [CASCADE3.md](CASCADE3.md), "Pack statistics". What
+they say about the limits above:
+
+- **S and P count.** The pack is plain: its codes and scales look like those of bell-shaped weights. So the follow-up is
+  B, better scales, and the scales are regular enough for the table format.
+- **D does not count, so follow-up A is off the list.** 16,600 dead routed units are 0.044 GiB at 2,856 bytes each, and a
+  pack with widths in steps of 32 could free 0.032 GiB. The limit was 0.15 GiB.
+- **The scan's shares are ours too.** 3.61% of the routed units are zero in layer 3, 1.47% in layer 6. In the shared
+  experts, which the pack keeps in BF16, no unit is exactly zero, but 1.46% are dead: 16.38% in layer 3, 14.36% in
+  layer 6. So the scan's FP8 file had turned very small numbers into zeros, as expected above.
+- Single blocks do reach a limit: 19.8% of the `up` codes in layer 1 are zero, and 16.7% in layer 3.
 
 **Step 2: the follow-up that the counts point to.**
 
