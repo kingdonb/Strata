@@ -263,10 +263,11 @@ def load_train(name: str, folder: Path | None = None) -> dict:
         for rel, rule in sources.items():
             if not _inside(ROOT, rel) or not rel.startswith("terminal/data/") or not rel.endswith("-sources.json"):
                 bad.append(f'"package.sources": {rel!r} is not a terminal/data/*-sources.json file')
-            elif not isinstance(rule, dict) or len(rule) != 1 or not (isinstance(rule.get("set"), dict) and rule["set"]
-                                                                      or isinstance(rule.get("keep_hosts"), list) and rule["keep_hosts"]
-                                                                      and all(isinstance(h, str) and h for h in rule["keep_hosts"])):
-                bad.append(f'"package.sources": {rel} needs either "set" (values to write) or "keep_hosts" (the hosts whose sources stay)')
+            elif not isinstance(rule, dict) or not rule or set(rule) - {"set", "keep_hosts"} or not (
+                    ("set" not in rule or isinstance(rule["set"], dict) and rule["set"])
+                    and ("keep_hosts" not in rule or isinstance(rule["keep_hosts"], list) and rule["keep_hosts"]
+                         and all(isinstance(h, str) and h for h in rule["keep_hosts"]))):
+                bad.append(f'"package.sources": {rel} needs "set" (values to write), "keep_hosts" (the hosts whose sources stay), or both, and nothing else')
     keep = package.get("keep")
     if not isinstance(keep, list) or not keep or not all(_inside(ROOT, r) and r.startswith(DATA_DIR + "/") for r in keep) or len(set(keep)) != len(keep):
         bad.append(f'"package.keep" must list the files of {DATA_DIR}/ a package of the train keeps, each once')
@@ -543,19 +544,22 @@ def _compiles(rel: str, data: bytes, what: str = "with the train's hook line in 
 
 def _switch_sources(raw: bytes, rule: dict, rel: str) -> bytes:
     """One terminal/data/*-sources.json with a train's rule applied: {"set": {...}} writes those values over the file's own (the release switch
-    `released`, the `sources` list); {"keep_hosts": [...]} keeps the sources hosted there and drops the others. The note stays."""
+    `released`, the `sources` list, the note); {"keep_hosts": [...]} keeps the sources hosted there and drops the others. A rule with both writes
+    the values first. Every key of "set" must be in the file, and what the rule does not name stays."""
     try:
         doc = json.loads(raw.decode("utf-8-sig"))
     except ValueError as exc:
         raise SystemExit(f"{rel} is not valid JSON ({exc})") from None
-    if not isinstance(doc, dict) or not isinstance(doc.get("sources"), list):
+    if not isinstance(doc, dict):
+        raise SystemExit(f"{rel} is not a JSON object any more: upstream changed the file; update the train's package.sources")
+    if ("keep_hosts" in rule or "sources" in rule["set"]) and not isinstance(doc.get("sources"), list):   # (glimmer-sources.json never had the list)
         raise SystemExit(f"{rel} has no list of sources any more: upstream changed the file; update the train's package.sources")
     if "set" in rule:
         unknown = sorted(k for k in rule["set"] if k not in doc)
         if unknown:
             raise SystemExit(f"{rel} has no {' or '.join(repr(k) for k in unknown)} to set: upstream changed the file's switches; update the train's package.sources")
         doc.update(rule["set"])
-    else:
+    if "keep_hosts" in rule:
         hosts = {h.lower() for h in rule["keep_hosts"]}
         kept = [s for s in doc["sources"] if isinstance(s, dict) and (urllib.parse.urlparse(str(s.get("base") or "")).hostname or "") in hosts]
         if not kept:

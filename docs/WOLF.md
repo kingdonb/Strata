@@ -58,7 +58,7 @@ third parties.
 | `deepseek41` | DeepSeek | out | Upstream brought it back in v0.2.39; a Wolf release lists neither the model nor its engine `strata-dsv41` |
 | `--images qwen-image` | Qwen | out | |
 | The tuned DFlash 2 packs, the MTP layer and the picture reader of Qwen3.8-Flash-Next | made for or from the Qwen base | out | |
-| The Kujirachan CHiPS-Abliterated packs of NemoChonk and Muse-Glimmer that upstream 0.2.41 added (every build, GGUF and `.strata`) | Kujirachan, a third party the owner has not vetted | out | Owner, 2026-12-23. Upstream's own build names, file tables and download places for them are left in the tree; the Wolf train filters the family modules' public size lists at their import, so no Wolf Terminal lists, offers, names or plans one |
+| The Kujirachan CHiPS-Abliterated packs of NemoChonk and Muse-Glimmer that upstream 0.2.41 added (every build, GGUF and `.strata`) | Kujirachan, a third party the owner has not vetted | out | Owner, 2026-12-23. The Wolf train filters the family modules' public size lists at their import, so no Wolf Terminal lists, offers, names or plans one. Upstream's own build names and file tables for them stay in the tree: by them the Terminal recognises such a pack on the disk, and leaves it alone (below) |
 
 Where the tree does not state a maker's country, the country above is from the maker's own public pages, read on
 2026-12-19. Nothing in upstream's catalog is Korean or Japanese today.
@@ -91,10 +91,28 @@ machine is a different install; a Wolf Terminal does not hand over to it.
   way with the v0.2.38 sync.
 - **It recommends from those four.** Inkling-2-Mini first, then NemoChonk, Cascade-3 and Muse-Glimmer, by what fits
   the computer.
-- **It does not know the third-party packs.** Upstream 0.2.41 added "Kujirachan CHiPS-Abliterated" packs for NemoChonk and Muse-Glimmer, made
+- **It does not offer the third-party packs.** Upstream 0.2.41 added "Kujirachan CHiPS-Abliterated" packs for NemoChonk and Muse-Glimmer, made
   by a party the owner has not vetted. A Wolf Terminal neither lists nor offers one: every size menu, `--model` name, launch plan and scan row
   holds only the sizes the policy lists, and a third-party name answers with the Terminal's ordinary "there is no model called" line. The same
   holds for what setup says: the family's menu words are the train's, and an unsupported GGUF answer keeps upstream's plain words.
+- **It leaves a third party's pack on the disk alone.** Such a pack can reach the machine some other way: a download
+  by hand, another Strata on the same computer, a shared folder. The rule has two halves:
+  - A pack that the Terminal recognises as coming from a repository the policy does not list is not set up, not
+    listed as startable and not started. The Terminal says that it is not part of the release and stops. It does
+    not move, change or delete the file.
+  - A community file that Strata does not recognise is treated as upstream treats it. The rule does not judge it.
+
+  The Terminal recognises a pack by its file name, from upstream's own tables, or by the folder of the Hugging Face
+  cache it lies in, which names the repository whatever the file is called. It asks in setup and in the MCP install
+  tool when they are given a file or a folder, in `strata launch --model-path`, in `strata models import` and in a
+  scan. In a folder that also holds a pack of the release, it uses that one. `strata serve` and
+  `strata tune run --config` ask it of a run config: a config that starts such a pack is refused with exit code 2,
+  and the config and the pack stay as they are.
+- **It takes nothing out of the Hugging Face cache that it may not download.** Since v0.2.39 Strata copies a file
+  from that cache when the computer already holds it, and sends no request. A Wolf Terminal does this only for the
+  repositories the policy lists. For any other repository it acts as if the cache did not hold the file, and the
+  download that would follow is refused. This holds for every repository the policy does not list, not only for the
+  third-party packs.
 - **It refuses the others by name.** `--family qwen`, a Qwen size such as `--model q2_0`, and `--images qwen-image`
   stop with exit code 2 and a sentence that names the train. Setup reads the option as upstream's parser does, so a
   shortened `--fam` and a family given twice are refused too. A setup that names no model stops with upstream's own
@@ -135,10 +153,23 @@ upstream's behaviour.
 
 **This is a filter, not a lock.** The policy file sits on the person's own disk, and upstream's tools remain free
 software. Somebody who wants another model can install another Strata. Wolf promises what a person *receives* by
-following the normal commands, not what a determined owner can do to their own machine.
+following the normal commands, not what a determined owner can do to their own machine. A pack on the disk is
+recognised by its name and its place, so renaming the file defeats the recognition.
 
 Known gaps, left on purpose or not closed yet:
 
+- **A third party's NemoChonk pack that somebody downloaded by hand can pass for the official one.** On Hugging Face
+  the Kujirachan packs have the same file names as the official packs and exactly the same size. Only Strata's own
+  download gives them another name. While the file lies in the Hugging Face cache, its folder names the repository
+  and the Terminal refuses it. In any other folder it has our name and our size, and this check does not see it: a
+  Terminal that is given the file or its folder (`--gguf-dir`, `--model-path`) uses it as the official pack. It does
+  not compute the SHA-256 of a file of 38 or 51 GB there. An install by name does: `--model Ultra` checks a pack that
+  is already in Strata's own models folder against the official SHA-256. The owner's rule is the same for a file by
+  hand: it is out until the owner vets where it comes from. To be sure of one, compare its SHA-256 with the one in
+  `FILES` of `strata_control/nemochonk_family.py`.
+- The package leaves out DeepSeek's `dsv41-sources.json`, and upstream's `dsv41_family.sources_doc()` answers
+  "released" when it cannot read that file. This changes nothing today, because the family is refused by its id
+  everywhere.
 - The address rule judges model hubs and GitHub. A weights file on another host passes. So does a repository
   address with no owner in it.
 - A scan lists every file of the Terminal that opens a connection by itself, and each one is reviewed by hand
@@ -322,14 +353,17 @@ Wolf-specific is one of these:
 - the trusted keys: upstream's and Wolf's;
 - the policy file;
 - one line in each file of `train_policy.HOOK_SITES`, which calls `train_policy.hook(...)`. The line goes at the
-  end of the file, or right before its `if __name__ == "__main__":` line. These are upstream's files, 15 today, and
+  end of the file, or right before its `if __name__ == "__main__":` line. These are upstream's files, 20 today, and
   the line is the only change to each:
-  - in `strata_control/`: `retired.py`, `models.py`, `model_scan.py`, `netpolicy.py`, `hy4_gguf.py`;
+  - in `strata_control/`: `retired.py`, `models.py`, `model_scan.py`, `netpolicy.py`, `hy4_gguf.py`,
+    `glimmer_family.py`, `nemochonk_family.py`, `discovery.py`;
   - in `strata_cli/`: `handover.py`, `drafting_cmd.py`, `tier_update_cmd.py`, `route_move_cmd.py`,
-    `launch/custom.py`;
+    `launch/custom.py`, `launch/catalog.py`, `launch/adopt.py`;
   - `setup.py`, `serve/server.py`, `tools/strata_mcp.py`, `tools/quantscope.py`, `tools/strata_inspect.py`;
 - the data switches: Qwen4 and Ling marked not released with no sources, Hy4 with no sources, NemoChonk on Hugging
-  Face only;
+  Face only. The third-party packs of NemoChonk are marked not released with no sources, and the third party's
+  repository names are blanked in Muse-Glimmer's file. The Terminal still recognises those packs: the names it
+  compares with are in upstream's program files, not in the data;
 - the package's data files: every file of `terminal/data` needs a ruling in `wolf.json`, to keep it, remove it or
   switch it. The Qwen-derived files are removed (`experimental-speed-projection/`, the `expert-profile*.bin` and
   `draft_vocab*.bin` files, `qwen4_strp_ranks.bin`). A file with no ruling stops the bake;
@@ -348,6 +382,7 @@ What stops by itself, so no release is published:
 
 - a function or a literal that a hook or the bake depends on was renamed or moved: the bake or the self-test fails;
 - a new file in `terminal/data` with no ruling: the bake stops;
+- a key that the bake writes in a `*-sources.json` file was renamed: the bake stops;
 - a guide line the bake rewrites was reworded, or a new `--family` command for another model appeared in a shipped
   guide: the bake stops;
 - the line that names the releases page moved, or a second one appeared: the bake stops;
