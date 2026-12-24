@@ -516,9 +516,8 @@ class TestCascade3OwnPack(unittest.TestCase):
         cfg, said = self.run_setup(262144)
         self.assertEqual((self.value(cfg, "--pack"), self.downloads()), (str(self.own), []))
         self.assertIn("named in your earlier run config: used where it is", said)
-        cfg, _ = self.run_setup(262144, set_default_data_dir=True)               # a data folder chosen now: its own copy
-        self.assertEqual((self.value(cfg, "--pack"), self.downloads()), (str(self.published), [F.PACK_FILE]))
-        self.run_setup(131072, gguf_dir=str(self.own))
+        cfg, _ = self.run_setup(262144, set_default_data_dir=True)               # `strata launch --data-dir D` sends it every time, also for the folder in use
+        self.assertEqual((self.value(cfg, "--pack"), self.downloads()), (str(self.own), []))
         self.own.unlink()                                                        # gone: setup repairs the config
         cfg, _ = self.run_setup(131072)
         self.assertEqual((self.value(cfg, "--pack"), self.downloads()), (str(self.published), [F.PACK_FILE]))

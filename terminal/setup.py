@@ -16249,7 +16249,7 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     tag = cascade3_family.TAG + cascade3_family.DEFAULT_BUILD.lower()
     out_cfg = home() / f"strata-{tag.lower()}.json"
     pack_path = model_dir / cascade3_family.PACK_FILE
-    if own is None and not pack_path.is_file() and not getattr(a, "set_default_data_dir", False):      # a later run that does not name the file again (a data folder the person chose wins)
+    if own is None and not pack_path.is_file():        # a later run that does not name the file again
         own, whose = cascade3_family.pack_of_config(out_cfg if out_cfg.is_file() else adopted), "named in your earlier run config"
     pack_path = own or pack_path
     step(5, f"downloading {fam['title']} {cascade3_family.DEFAULT_BUILD}")
