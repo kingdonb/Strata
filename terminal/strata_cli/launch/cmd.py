@@ -583,6 +583,12 @@ def apply_defaults(s: S.LaunchSettings, catalog) -> tuple[S.LaunchSettings, list
         s.model = nemochonk_fit.recommend(vrams, comp.ram_gb or 0, unified=unified, mac=mac,
                                           vision=s.vision not in ("off", "no"),
                                           ram_available_gib=ram_avail)
+    if s.family == "cascade-3" and not s.model and not s.model_path:         # kingdonb fork: the family has one build, and its engine is a CUDA program
+        from strata_control import cascade3_family
+        s.model = cascade3_family.DEFAULT_BUILD
+        if not any(str(card.get("vendor") or "nvidia").lower() == "nvidia" for card in comp.gpus):      # a Mac, an AMD or Intel PC, no card: said here, never another model
+            notices.append(S.Notice("error", f"{cascade3_family.TITLE} is not offered on this computer: its engine runs on NVIDIA graphics cards, and Strata found none here.",
+                                    "Name another model with --model (strata launch --help lists them)."))
     if s.family == "glimmer" and not s.model and not s.model_path:
         from strata_control import glimmer_fit
         cards = comp.usable_gpus
@@ -593,12 +599,6 @@ def apply_defaults(s: S.LaunchSettings, catalog) -> tuple[S.LaunchSettings, list
         cards = comp.usable_gpus
         is_uma = bool(hw.get("mac") or any(card.get("unified_gb") or card.get("uma") for card in cards))
         s.model = dsv41_fit.recommend(comp.main_vram_gb, comp.ram_gb or 64.0, is_uma=is_uma, gpus=max(1, len(cards)))
-    if s.family == "cascade-3" and not s.model and not s.model_path:         # kingdonb fork: the family has one build, and its engine is a CUDA program
-        from strata_control import cascade3_family
-        s.model = cascade3_family.DEFAULT_BUILD
-        if not any(str(card.get("vendor") or "nvidia").lower() == "nvidia" for card in comp.gpus):      # a Mac, an AMD or Intel PC, no card: said here, never another model
-            notices.append(S.Notice("error", f"{cascade3_family.TITLE} is not offered on this computer: its engine runs on NVIDIA graphics cards, and Strata found none here.",
-                                    "Name another model with --model (strata launch --help lists them)."))
     if not (s.family and s.model) and not s.model_path:
         rec = catalog.recommendation(hw)
         if rec.get("model"):
