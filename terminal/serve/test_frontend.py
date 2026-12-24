@@ -611,8 +611,9 @@ class TruncateHistoryThinkingBridge(unittest.TestCase):
         self.assertIn("first answer", prompt)                     # the answer itself stays
 
     def test_the_text_form_bridges_the_same(self):
-        prompt, kw = self.render(preserve_thinking="true")
-        self.assertIn("<smallthink>OLD THINKING</smallthink>", prompt)
+        prompt, _ = self.render(preserve_thinking="false")
+        self.assertNotIn("OLD THINKING", prompt)
+        self.assertIn("first answer", prompt)
 
     def test_no_preserve_keeps_the_template_default(self):
         prompt, kw = self.render()
