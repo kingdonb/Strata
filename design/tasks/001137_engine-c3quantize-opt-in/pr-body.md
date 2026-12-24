@@ -1,11 +1,10 @@
-<!-- Draft PR body for ticket 001137, filled per .github/pull_request_template.md, in order.
-     Slots marked <TBD> are filled by the implementer as each measurement actually runs;
-     items the coordinator owns (Metal run, real-pack KL/top-1) stay explicit and unticked.
-     The PR itself is opened by the coordinator - this file is the ready body. -->
+<!-- PR body for ticket 001137, filled per .github/pull_request_template.md, in order.
+     The PR is opened by the coordinator (per their instruction); this file is the ready body.
+     Everything below was run and its numbers are real; "Not run" items are named. -->
 
 **The title must start with its area: [Engine], [GUI], [TUI], [Benchmark], [Docs] or [Other].**
 
-Planned title: `[Engine] c3_quantize --q4-search: opt-in per-group scale search (same size, less rounding error)`
+Title: `[Engine] c3_quantize --q4-search: opt-in per-group scale search (same size, less rounding error)`
 
 ## Problem and result
 
@@ -13,78 +12,102 @@ The quant roadmap's counts (c3_pack_stats, #217) fired none of the rules D, Z, H
 work to follow-up B: better scales. Today every Q4G32 group takes scale = max|w|/7 and never writes
 code -8. The coordinator's measurement on NVIDIA's BF16 weights (40 routed-expert matrices, layers
 1/13/27/40/51, numpy, same 18 bytes per group) gives relative RMS 0.0979 today vs **0.0817** for a
-24-scale search with codes -8..+7 and possibly negative scales (-30.4% squared error vs today's codes).
+24-scale search with codes -8..+7 and possibly negative scales: -16.6% relative RMS, -30.4% squared
+error, vs today's codes.
 
 Result: `c3_quantize --q4-search` (off by default) searches the grid plus today's scale per group, plus
 at most two least-squares fit passes, and keeps the scale with the least error computed exactly as the
 reader decodes it. Pack size, dtype, version and every offset are unchanged; readers need no changes.
-Rows split over `--threads N` (default: core count) so the ~26x rounding cost stays practical; the pack
-is byte-identical for every N. Without the switch the pack is byte for byte what main writes.
+Rows split over `--threads N` (default: the core count) so the ~26x rounding cost stays practical; the
+pack is byte-identical for every N. Without the switch the pack is byte for byte what main writes.
+
+Note on quality: the coordinator has since measured a searched pack against the shipped one on 384
+positions ("What better scales gave" in docs/CASCADE3_QUANT_ROADMAP.md): the weights are a sixth
+closer in every layer, the answers are not better, and the shipped pack stays. This PR proposes the
+opt-in switch itself - the tool can produce such a pack, nothing defaults to it.
 
 ## Related discussion
 
-<TBD — the roadmap is the agreed scope: docs/CASCADE3_QUANT_ROADMAP.md "The order of work", step 2,
-follow-up B; ticket 001137 spec in helix-specs. Link the tracking issue #number if one exists, else
-"n/a — scope agreed in the roadmap and the spec task; under 600 changed lines">
+Scope agreed in docs/CASCADE3_QUANT_ROADMAP.md ("The order of work", step 2, follow-up B) and the spec
+task 001137 in helix-specs. The changed lines are 963 (of which tests 557, docs 45, source ~360) - over
+the 600-line guideline, on purpose: the reviewer said not to cut a test for it, and to say the number.
 
 ## Scope and cleanroom
 
 Single engine/area: `engine/src/cascade3/quant/` (plus one test case each in `gpu/` and `metal/`, and
-docs). No other engine touched. Cleanroom: `python3 tools/check_no_ggml.py --sources` — <TBD: result,
-target 0 problems>. The search is a plain least-squares scale search written for this format; no ggml,
-llama.cpp, MMQ or copied quantizer code. AI assistance: written with a coding agent; every line read
-and the checks below run by the author.
+docs). No other engine touched. Cleanroom: `python3 tools/check_no_ggml.py --sources` - **0 problems**
+(73 files carry provenance wording). The search is a plain least-squares scale search written for this
+format; no ggml, llama.cpp, MMQ or copied quantizer code. AI assistance: written with a coding agent;
+every line read and the checks below run by the author.
 
 ## Approach
 
-- New header-only `c3_q4g32_search_pack_group/_row` beside the untouched `c3_q4g32_pack_row`; format,
-  container and all readers unchanged (readers already sign-extend, so -8 and negative scales decode
-  correctly - proven by tests, not assumed).
-- One uniform evaluation rule: every candidate (today's scale, the 24-step grid 0.62..1.16, the fit
-  passes) derives codes by rounding at its FP16-stored scale and computes the error at that scale.
-  This makes "never worse than today" provable: rounding at the stored scale is per-weight optimal at
-  the dequant scale, and the -8..+7 clamp only widens today's ±7. Ties go to the earlier candidate;
-  all-zero and FP16-zero-scale groups pack exactly as today.
-- `std::round` is a libm call the compiler cannot vectorize; the inner loop uses a trunc + exact-
-  fraction formulation, bit-exact with `std::round` for every finite float (tested at the .5 borders
-  and on the 0.5 - 2^-25 double-rounding trap the naive `x + 0.5` trick fails).
+- New header-only `c3_q4g32_search_pack_group/_row` beside the untouched `c3_q4g32_pack_row` (the
+  per-group math moved into `c3_q4g32_pack_group`, which `pack_row` calls - byte-identical, pinned by
+  the align test's sha256). Format, container and all readers unchanged: readers already sign-extend,
+  so -8 and negative scales decode correctly - proven by tests, not assumed.
+- Candidate 1 is byte for byte what `c3_q4g32_pack_row` writes, and its error is computed from those
+  bytes - "never worse than today" is true by construction, per the reviewer. Every other candidate and
+  the fit passes round their codes at the candidate's FP16-stored scale and are scored at that scale.
+- The ratio rounder clamps to [-9, 9] first, then converts to int (no guard, no branch), then rounds
+  ties away from zero on the exact fraction; bit-exact with `clamp(std::round(x))` - tested at the .5
+  borders, one ulp around each, the clamp edges, huge magnitudes and a 400k random-bit sweep, including
+  the 0.5 - 2^-25 double-rounding trap the naive `x + 0.5` form fails.
+- The error and fit sums use 8 fixed lanes added up in lane order - the lanes are part of the
+  definition - so the result is the same for every vector width; the targets compile with
+  `-ffp-contract=off` (GCC, Clang, AppleClang) so the searched bytes do not depend on the host's FMA
+  habits. The pinned no-flag digest did not move.
 - Threading: per searched tensor, N contiguous row chunks on `std::thread` fork/join (the
-  `c3_parallel_read.hpp` pattern - no pool, no barriers, no shared mutable state); per-row RMS
-  partials merged in row order, so bytes and the printed report are identical for every N.
-- `c3_pack_stats`: verified negative-scale-safe by reading (the scale table already takes log2|s|;
-  code counters are sign-blind); the ticket's change there is a test plus at most a minimal fix -
-  Part B (feature/001134-cascade-3-pack) is in flight on the same files.
+  `c3_parallel_read.hpp` shape - no pool, no barriers, no shared mutable state beyond disjoint output
+  slices); per-row RMS partials merged in row order, so bytes and the printed report are identical for
+  every N. `--threads` without `--q4-search` is refused, in the `--q8-trunk-no-embed` style.
+- `c3_pack_stats`: verified negative-scale-safe by reading (the scale table already takes log2|s|; the
+  code counters are sign-blind) - ZERO source lines changed there; the ticket's change is four
+  hand-pinned test cases plus the TSV c_n8 cell check. Rebased over statistics Part B (see below).
 
 ## Validation
 
-**Passed:**
-<TBD — each line: exact command, commit SHA, machine, count. Planned:
-- `.venv/bin/cmake -S engine/src/cascade3 -B .scratch/build-c3 -G Ninja && .venv/bin/cmake --build .scratch/build-c3 -j && .venv/bin/ctest --test-dir .scratch/build-c3 --output-on-failure` — sandbox (i5-13500 + RTX 4000 SFF Ada), ctest <N>/<N>
-- `python3 tools/check_no_ggml.py --sources` — 0 problems
-- Docker CUDA compile, `-Wall -Wextra`, `sm_89` and compile-only `sm_120` — compile check, not a run
-- 1-shot GPU parity of the extended CUDA test on the RTX 4000 SFF Ada via the `.scratch/cudalibs/` recipe, `timeout 30`
-- Search speed: weights/s one thread and all threads on the ~30M-weight synthetic; extrapolation to 29.4B weights (target: under 30 min on 12 threads)>
+**Passed** (branch rebased onto origin/main `4e889a6de`, i.e. after statistics Part B and the Wolf
+docs merges; each line: command, machine, count):
+
+- `.venv/bin/cmake -S engine/src/cascade3/quant -B .scratch/build-q -G Ninja && .venv/bin/cmake --build .scratch/build-q -j && .venv/bin/ctest --test-dir .scratch/build-q --output-on-failure` - Helix sandbox (i5-13500 + RTX 4000 SFF Ada), **ctest 7/7** (includes `c3_q4g32_test` at 1,310,400 checks / 0 failures, the align test at 297 checks / 0 failures with the pinned `main` digests, and the pack-stats suite at 176 checks / 0 failures).
+- `.venv/bin/cmake -S engine/src/cascade3 -B .scratch/build-c3 -G Ninja && ... ctest ...` - same machine, **ctest 23/23** (22 before this PR; Part B added one).
+- `python3 tools/check_no_ggml.py --sources` - **0 problems**.
+- `.venv/bin/python tools/check --only docs` - **7/7 passed**.
+- Docker CUDA compile: `docker run --rm -v "$PWD:/w" -w /w nvidia/cuda:13.0.2-devel-ubuntu24.04 ... cmake -DCMAKE_CUDA_ARCHITECTURES="89;120" -DCMAKE_CXX_FLAGS="-Wall -Wextra"` - **compiles clean on sm_89 and sm_120** (compile check, not a run; the only warnings are pre-existing, in `runtime/c3_forward.hpp`).
+- 1-shot GPU parity: the same binary run on the RTX 4000 SFF Ada host (`LD_LIBRARY_PATH=.scratch/cudalibs timeout 30 ./.scratch/build-c3cuda/gpu/c3_gpu_moe_batch_cuda_test`) - **47 checks, 0 failures**, including the new -8 rows (GEMV bitwise vs the CPU reference, batched vs single bitwise, BF16 dequant element-exact, on positive and negative scales).
 
 **Failed:**
-<TBD — "none observed" or the failures with their commands>
+None observed. (One test-side API fix after the rebase: Part B gave `c3_pack_stats_tsv_text` an
+`experts` argument; the new test passes `{}`.)
 
 **Not run:**
-- Metal: the one added Metal test case cannot be compiled or run here (needs macOS) — unverified; the
+- Metal: the one added Metal test case cannot be compiled or run here (needs macOS) - unverified; the
   coordinator runs it on a Mac.
 - The real 30B pack: not built or measured here (no download on Helix). The coordinator builds it,
-  counts it, and measures KL/top-1 against today's pack.
+  counts it, and measures KL/top-1 against today's pack on the owner's PC.
 - sm_120 on hardware (compile-only here); HIP/SYCL builds.
-- `python tools/check --only py-tests` / full `tools/check` — skipped per the fork's validation policy
+- `python tools/check --only py-tests` / full `tools/check` - skipped per the fork's validation policy
   for pure engine tickets (unrelated Python suite; hangs in this sandbox); the fork-check workflow will
   run them.
 
+## Speed (weights/s, with command and machine)
+
+`g++ -O2 -std=c++20 -Wall -Wextra -ffp-contract=off -I engine/src/cascade3/quant .scratch/q4search_bench.cpp -o .scratch/q4search_bench && .scratch/q4search_bench N` - Helix sandbox (i5-13500, cgroup-capped at 12 cores, `cpu.max` 1200000/100000; 12000 x 2688 = 32.3M synthetic weights per run):
+
+- 1 thread: 4.11M weights/s - 29.4 billion weights ~ 119 min.
+- 2 threads: 8.09M/s (~61 min, 2.0x).
+- 12 threads: 34.6-35.6M/s over three runs (spread about 3%) - 29.4 billion weights ~ **13.8 to 14.2 min**, inside the under-30-minutes aim.
+- Past the box's 12-core cgroup cap, more threads only add throttle stalls (16 threads ~ 40 min, 20 threads ~ 50-57 min); on an uncapped machine the default (the core count) is the right choice.
+
 ## Quality and parity
 
-n/a — no engine math, kernel or reader changed; this ticket changes only the pack builder's writer
-side and its tests. Weight-error numbers above are the coordinator's numpy measurement; this PR's own
-error claims are limited to the unit-level property (searched group error ≤ today's group error, as
-decoded, on synthetic shapes) — <TBD: test names + counts>. Real-model KL/top-1 against today's pack
-is the coordinator's follow-up measurement and is explicitly not claimed here.
+n/a - no engine math, kernel or reader changed; this PR changes only the pack builder's writer side
+and its tests. Weight-error numbers above are the coordinator's numpy measurement; this PR's own error
+claims are limited to the unit-level property (searched group error <= today's group error, as decoded,
+in the 8-lane measure, on 1,424 synthetic groups - random, outlier, constant, tie-for-max, FP16-limit
+tiny, zero - where 511 changed bytes and none got worse). Real-model quality is the coordinator's
+measurement already recorded in the roadmap ("What better scales gave"); no quality claim is made here.
 
 ## Limits
 
@@ -92,5 +115,5 @@ is the coordinator's follow-up measurement and is explicitly not claimed here.
   rare weights (rounding at the FP16 scale vs the pre-FP16 scale); the switch-off pack is the one
   pinned byte-identical.
 - The 24-step grid is the measured default; fewer steps are allowed only with a measured loss shown.
-- Less weight error is not yet better answers — no quality claim is made until the coordinator's
-  KL/top-1 run.
+- Less weight error is not yet better answers - the coordinator's 384-position measurement found no
+  quality gain; the switch stays opt-in and nothing defaults to it.

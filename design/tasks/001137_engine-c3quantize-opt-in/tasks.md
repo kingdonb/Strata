@@ -54,11 +54,13 @@ after it so the `c3_pack_stats` edits land on top of it. Keep scratch artifacts 
 
 ## Readers
 
-- [ ] CUDA: extend `c3_gpu_moe_batch_cuda_test.cu` with the same -8 / negative-scale rows through
+- [x] CUDA: extend `c3_gpu_moe_batch_cuda_test.cu` with the same -8 / negative-scale rows through
       `c3_q4g32_cuda_gemv`, `c3_q4g32_cuda_gemv_batched`, `c3_q4g32_cuda_dequant_bf16`, checked against the
-      CPU on the same rows (no new program).
-- [ ] Metal: add one case with -8 + negative scale to the existing Metal test that drives `c3_q4g32_gemv`
-      (nothing else under `engine/src/cascade3/metal/`); it cannot be compiled here - list under "Not run".
+      CPU on the same rows (no new program). One test-side fix during bring-up: the batched API scatters
+      hit h's rows via `row_idx[h] * out_stride` - the identity mapping, not zeros.
+- [x] Metal: add one case with -8 + negative scale to the existing Metal test that drives `c3_q4g32_gemv`
+      (`c3_metal_parity_test.mm`, inside `test_q4g32_gemv`, after the hand-bytes section; nothing else under
+      `engine/src/cascade3/metal/`); it cannot be compiled here - listed under "Not run" in `pr-body.md`.
 
 ## `c3_pack_stats`
 
@@ -70,26 +72,36 @@ after it so the `c3_pack_stats` edits land on top of it. Keep scratch artifacts 
 
 ## Docs
 
-- [ ] `docs/CASCADE3.md`: short section - the switch, the measured table with its credit line, the speed
-      numbers, what is not known yet.
-- [ ] `docs/CASCADE3_QUANT_ROADMAP.md`: tick step 1 (#217); write the D/Z/H/O results next to the table.
+- [x] `docs/CASCADE3.md`: short section - the switch, the measured table with BOTH labels (relative RMS -16.6%,
+      squared error -30.4%; reviewer point 6), the credit line, the speed numbers, and the quality pointer.
+- [x] `docs/CASCADE3_QUANT_ROADMAP.md`: tick step 1 (#217); write the D/Z/H/O results next to the table.
+      Rebase note: statistics Part B merged first and had ALREADY ticked step 1 with its own richer analysis,
+      and the coordinator had recorded "What better scales gave" (searched pack measured on 384 positions:
+      weights a sixth closer, answers not better, shipped pack stays). Both kept; my whole-file numbers added;
+      the B bullet now carries both the coordinator's measurement and the in-flight switch pointer.
 
 ## Measurement
 
-- [ ] Throwaway `.scratch/` harness: weights/s for `c3_q4g32_search_pack_row`, one thread and N threads, on a
-      ~30M-weight synthetic tensor; record commands + numbers; extrapolate to 29.4B weights (aim under 30 min
-      on 12 threads); if over budget, optimize the inner loop before proceeding.
+- [x] Throwaway `.scratch/q4search_bench.cpp`: weights/s for `c3_q4g32_search_pack_row`, one thread and N
+      threads, on 32.3M synthetic weights, the tool's own flags. One thread 4.11M w/s (29.4B ~ 119 min), two
+      threads 8.09M w/s (2.0x), twelve threads 34.6-35.6M w/s over three runs (spread ~3%) - 29.4B ~ 13.8 to
+      14.2 min, inside the under-30-minutes aim. Cause of the >12-thread slowdown found and recorded: this
+      sandbox is cgroup-capped at 12 cores (`cpu.max` 1200000/100000); past the cap, threads only add throttle
+      stalls (16 threads ~ 40 min, 20 threads ~ 50-57 min).
 
 ## Checks and delivery
 
-- [ ] ctest green (record counts); `python3 tools/check_no_ggml.py --sources` = 0 problems.
-- [ ] Docker CUDA compile: `docker run --rm -v /home/retro/work/Strata:/w -w /w
-      nvidia/cuda:13.0.2-devel-ubuntu24.04 ...` with `-Wall -Wextra`, `-DCMAKE_CUDA_ARCHITECTURES=89` (and a
-      compile-only `sm_120` pass); 1-shot GPU parity of the extended CUDA test on the RTX 4000 via the
-      `.scratch/cudalibs/` recipe, `timeout 30`.
-- [ ] Line budget: `git --no-pager diff --stat main` under 600 changed lines with tests; if over, stop, push
-      what is green, and name the follow-up ticket.
-- [ ] Fill `.github/pull_request_template.md` in order into the draft `pr-body.md` (in this specs folder) with
-      what was run and what was not; compile checks and hardware runs on separate lines.
-- [ ] Rebase onto current `main` (say which commit), push the branch to `origin` (kingdonb/Strata only). The
-      coordinator opens the pull request - do not open one; leave `pr-body.md` ready for them.
+- [x] ctest green: quant standalone 7/7 (1,310,400 + 297 + 176 checks), cascade3 tree 23/23 (post-rebase, with
+      Part B's test); `python3 tools/check_no_ggml.py --sources` = 0 problems; docs check 7/7.
+- [x] Docker CUDA compile clean on sm_89 AND sm_120 (no warnings from the changed files); 1-shot GPU parity of
+      the extended CUDA test on the RTX 4000: 47/47 (re-run after the rebase too).
+- [x] Line budget: **963 changed lines** (tests 557, docs 45, source ~360) - over 600 as the reviewer allowed;
+      no test cut.
+- [x] Fill the PR template in order into `pr-body.md` with what was run and what was not; compile checks and
+      hardware runs on separate lines.
+- [x] Rebased onto `origin/main` `4e889a6de` (v0.2.41-wolf.1; after statistics Part B and the Wolf docs merges):
+      one conflict in the roadmap, resolved keeping BOTH sides (Part B's richer step-1 analysis + the
+      coordinator's "What better scales gave" quality section); one API fix (`c3_pack_stats_tsv_text` gained an
+      `experts` argument). Re-validated everything after the rebase.
+- [x] Push the branch to `origin` (kingdonb/Strata only). The coordinator opens the pull request - not opened
+      here; `pr-body.md` is ready for them.
