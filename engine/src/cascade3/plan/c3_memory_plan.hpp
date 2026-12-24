@@ -180,8 +180,10 @@ inline constexpr uint64_t kC3PrefillChunkScratchPerToken = 338788;
 // pool sizing always subtracted (kGpuScratchBytes), so the default plan is unchanged.
 inline constexpr uint64_t kC3ServeFixedScratchBytes = 78198784;  // 240 MiB - 512 x 338788
 
-// The serve's prefill chunk asks: 512 (the default) and 1024 (opt-in; the measured +9.6%
-// / +12.4% prefill at a pool cost the plan accounts for - docs/CASCADE3.md).
+// The serve's prefill chunk asks: 512 (the default) and 1024 (opt-in: faster prefill at a
+// pool cost the plan accounts for. On the sandbox RTX 4000 SFF Ada a local patch measured
+// +8.1% at 4,608 prompt tokens and +12.4% at 32,768, profiler off for the 4,608 baseline;
+// the option's own runs are in docs/CASCADE3.md).
 inline constexpr int kC3PrefillChunkDefault = 512;
 inline constexpr int kC3PrefillChunkMax = 1024;
 

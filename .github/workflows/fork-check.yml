@@ -100,9 +100,11 @@ jobs:
             terminal/serve/test_cascade3_resume.py \
             terminal/serve/test_web_tool_rows.py \
             terminal/serve/test_frontend.py::PerRoundThinkingIsCarriedOntoTheRedesign \
+            terminal/serve/test_remote.py \
             tools/test_cascade3_reference.py \
             tools/test_cascade3_pack_compare.py \
-            tools/test_cascade3_block_compare.py
+            tools/test_cascade3_block_compare.py \
+            tools/test_metal_kernel_braces.py
       - name: Cascade-3 engine, CPU build and its tests
         run: |
           cmake -S engine/src/cascade3 -B "$RUNNER_TEMP/c3" -DSTRATA_CASCADE3_MAIN=ON

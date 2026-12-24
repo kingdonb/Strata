@@ -843,7 +843,12 @@ strata serve --profile strata-<model>.json --engine remote --engine-url http://c
   `/props`, `/slots`, the token counts and the health answer are proxied from the resident server.
 - **What is refused:** the engine knobs (`--gpu`, `--parallel`, `--replicas`, `--script`, `--tokenizer`, ...) stop
   the start — they belong to the engine host. The engine-control routes (`/load`, `/unload`, `/v1/vram`, slot save
-  and restore, `/v1/images/generations`) and `logprobs` answer **503** with the reason.
+  and restore, `/v1/images/generations`) answer **503** with the reason.
+- **What is not delegated:** raw text completions (`POST /v1/completions`) and `logprobs` answer **400** with the
+  reason; send those requests to the engine host itself. `GET /v1/status` lists the three delegated routes only.
+  The OpenCC output filter is the engine host's too, because delegated text never passes through the front-end's
+  filter: `--opencc` stops the start, and an `"opencc"` config key, `STRATA_OPENCC` or `opencc.txt` only prints
+  that the filter is not applied here.
 
 Nothing pretends. When the resident server is down, the front-end says so; it never answers from a mock.
 
@@ -851,6 +856,7 @@ Nothing pretends. When the resident server is down, the front-end says so; it ne
 | --- | --- | --- |
 | `GET /health` | `200` `"ok"` with an `engine` block | `200` `"degraded"`, the failure in the `engine` block |
 | the three generation routes | the upstream's answer, its status and error body on its errors | **503** |
+| `POST /v1/completions` | **400**, not delegated | **400**, not delegated |
 | `/v1/models`, `/props`, `/slots`, token counts | the upstream's lists | **503** |
 | `/metrics` | ... `strata:engine_up 1` | still answered, `strata:engine_up 0` |
 
