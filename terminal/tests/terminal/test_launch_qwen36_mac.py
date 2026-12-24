@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from strata_cli.launch import catalog as catalog_mod, runner as runner_mod, settings as S, store
+from strata_cli.launch import runner as runner_mod, settings as S, store
 from strata_cli.cli import main as cli_main
 from tests.terminal.launch_support import HW_12, Home
 
@@ -39,7 +39,16 @@ def machine_json(out: str) -> dict:
     return json.loads(line) if line else {}
 
 
-class RefusedOnAMac(unittest.TestCase):
+class Base(unittest.TestCase):
+    """An isolated home for every test: the launcher must never read this computer's install folder or presets."""
+
+    def setUp(self) -> None:
+        self.home = Home()
+        self.home.__enter__()
+        self.addCleanup(self.home.__exit__, None, None, None)
+
+
+class RefusedOnAMac(Base):
     def test_the_plan_refuses_the_family_with_the_sentence(self):
         code, out, _ = cli_on(MAC, ["launch", "--plan", "--family", "qwen36", "--output", "json"])
         self.assertEqual(code, 2)
@@ -65,12 +74,13 @@ class RefusedOnAMac(unittest.TestCase):
                 self.assertEqual(machine_json(out)["error"]["message"], SENTENCE)
 
 
-class NotRefused(unittest.TestCase):
-    def test_a_pc_still_picks_the_recommendation_for_the_family(self):
+class NotRefused(Base):
+    def test_a_pc_still_picks_what_the_same_computer_picks_without_the_family(self):
+        without = machine_json(cli_on(HW_12, ["launch", "--plan", "--output", "json"])[1])["plan"]["model"]
         code, out, _ = cli_on(HW_12, ["launch", "--plan", "--family", "qwen36", "--output", "json"])
         self.assertEqual(code, 0)
         m = machine_json(out)["plan"]["model"]
-        self.assertEqual((m["family"], m["model"]), ("qwen", "IQ3_S"))
+        self.assertEqual((m["family"], m["model"]), (without["family"], without["model"]))
         self.assertIn("No model was named", machine_json(out)["plan"]["warnings"][0])
 
     def test_a_pc_resolves_a_shared_table_size_as_today(self):
@@ -80,21 +90,19 @@ class NotRefused(unittest.TestCase):
         self.assertEqual((m["family"], m["model"]), ("qwen36", "UD-Q4_K_XL"))
 
     def test_own_files_take_their_own_road_never_the_refusal(self):
-        with Home() as home:
-            fake = Path(home.env["HOME"])
-            fake.mkdir(parents=True, exist_ok=True)
-            fake = fake / "my-model.gguf"
-            fake.write_text("not a model")
-            code, out, _ = cli_on(MAC, ["launch", "--plan", "--family", "qwen36", "--model-path", str(fake), "--output", "json"])
+        fake = Path(self.home.env["HOME"])
+        fake.mkdir(parents=True, exist_ok=True)
+        fake = fake / "my-model.gguf"
+        fake.write_text("not a model")
+        code, out, _ = cli_on(MAC, ["launch", "--plan", "--family", "qwen36", "--model-path", str(fake), "--output", "json"])
         d = machine_json(out)
         self.assertFalse(d["ok"])
         self.assertNotIn("source folder", d["error"]["message"])          # the files' own words, not the family refusal
         self.assertIn("not a GGUF model file", d["error"]["message"])
 
     def test_a_saved_preset_with_a_model_is_not_refused(self):
-        with Home():
-            saved = store.save(S.LaunchSettings(family="qwen", model="Q2_0", context=32768), "mac-preset")
-            code, out, _ = cli_on(MAC, ["launch", "--plan", "--preset", saved.name, "--output", "json"])
+        saved = store.save(S.LaunchSettings(family="qwen", model="Q2_0", context=32768), "mac-preset")
+        code, out, _ = cli_on(MAC, ["launch", "--plan", "--preset", saved.name, "--output", "json"])
         self.assertEqual(code, 0)
         m = machine_json(out)["plan"]["model"]
         self.assertEqual((m["family"], m["model"]), ("qwen", "Q2_0"))
