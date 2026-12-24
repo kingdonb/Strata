@@ -23,7 +23,8 @@ R2's `reused` leaves out G1's last token: a reply's last token is shown but neve
 first, then the suffix.  (With --mtp a reply that ends inside a verify window has fed it: |P|+|G1| there.)  Older
 builds counted that token as read: R2 reported |P|+|G1| and the model never saw it.  This is fixed in the code and
 NOT yet confirmed on a loaded model; R2_delta_only, R2_matches_full_read and R2_resend_matches_full_read are that
-confirmation, and an older build fails the first of them.
+confirmation.  An older build fails R2_delta_only in the plain and ab-reset sets; in the --mtp set both counts are
+accepted, so only the two full-read checks can show the defect there.
 
 A behavior measurement, not a benchmark: no tok/s numbers, no claims.  Run it on the Mac in the M2 session."""
 from pathlib import Path
