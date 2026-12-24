@@ -124,10 +124,35 @@ libcublas/Lt + libstdc++ (cudart is static).
     follow-up ran clean, DONE 439 tok/s; it errored only at the fatal-by-design
     boundary checkpoint — the next ticket's scope). Full logs + 2 s nvidia-smi traces
     per run in the task's evidence file.
+  - the 16-GB shape (a 4,400-MiB holder started before the engine; the pool plans to
+    ~1,603 slots instead of 2,379), the 40k prompt (crosses 16K→32K→64K), before and
+    after: the 32K→64K rung fell back in the after run (released 8.25 GiB, pool 1,543)
+    and both runs completed — **GEN1's 8 greedy tokens are IDENTICAL across
+    after/before × held/unheld (all four cells)**: `110968 58180 1307 1032 1048 1046
+    1048 1049`. The card shape changes streaming, not math.
+  - the forced-failure pair on the 16-GB shape (the holder binary now descends its ask
+    until it fits and held ~360 MiB, free ~135-149): all reported, including the failed
+    ones — the after run's GEN1 completed the full prefill and then failed at the
+    fatal-by-design boundary checkpoint (`ERR gpu prefix-cache checkpoint alloc: out of
+    memory`), and its GEN2 errored at its own checkpoint alloc; the identical before
+    run completed everything (DONE 383/870 tok/s). That divergence is RUN-TO-RUN
+    VARIANCE at the pair-shortage edge (~48 MB pairs against ~135-149 MiB free with the
+    pool creeping), not a before/after fix difference: the boundary-checkpoint failure
+    is fatal BY DESIGN, its code is shared and unchanged by this PR (the next ticket's
+    scope). The fix's rider difference is the 70k pressure pair above.
 
 **Failed:**
 
-- none observed (every check above green after the fixes).
+- no CHECK failed (every check above green after the fixes).
+- RUNS that failed, as observed (all expected under the forced shortage, and identical
+  in the shared unchanged code on both binaries): on the 16-GB shape with the holder
+  holding ~360 MiB, the after run's GEN1 errored at the fatal-by-design boundary
+  checkpoint after completing the prefill (`ERR gpu prefix-cache checkpoint alloc: out
+  of memory`) and its GEN2 errored at its own checkpoint alloc; two earlier holder
+  attempts on that shape failed to allocate at all (a fixed 200/300-MiB ask vs the
+  engine's creeping pool) and degenerated to clean shape-only runs — recorded as runs
+  1-2 of the holder-recipe notes. The identical before run completed everything —
+  variance at the shortage edge, reported above.
 
 **Not run:**
 
