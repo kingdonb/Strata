@@ -342,8 +342,7 @@ void check_helpers() {
     };
     check(detail::load_u64_le(plain.data() + 16) == 0 && parse(plain) && h.expert_align == 0,
           "a header without the alignment keeps its 8 zero bytes and parses as 0");
-    // those 8 bytes, non-zero, are what the parser from before the field refuses (its
-    // reserved-bytes check); this build reads the first four back
+    // the parser from before the field refuses these 8 non-zero bytes; this one reads four back
     check(detail::load_u64_le(aligned.data() + 16) == kAlign && parse(aligned) &&
               h.expert_align == kAlign && h.n_tensors == 7,
           "a header with the alignment round-trips it");
@@ -368,6 +367,9 @@ void check_refusals() {
     check(quantize(out, "--align-experts 16384 --dry-run") && !std::filesystem::exists(out) &&
               has(read_all(out + ".log"), "expert alignment: 16384 B"),
           "--dry-run with the flag sizes the padding and writes nothing");
+    check(quantize(out, "--align-experts 1073741824 --dry-run") && !std::filesystem::exists(out) &&
+              has(read_all(out + ".log"), ", 6442394160 B of zero padding added"),
+          "a 1 GiB dry run lays the experts out past 4 GiB: the sum needs 64-bit offsets");
 }
 
 // PackSource (../c3_main.cpp) cannot be linked into a test, and the binary knows only the real
