@@ -2,7 +2,7 @@
 engine): streaming and non-streaming parity on all three APIs, client-disconnect cancellation
 reaching the upstream's engine, the local MCP tool loop, what is not delegated (raw completions, the
 OpenCC filter), and the honest unreachable-upstream behavior.  What a mock engine cannot do (die in the middle of an
-answer) comes from a scripted host.  No GPU, no pack, no network beyond loopback.
+answer, report cached tokens) comes from a scripted host.  No GPU, no pack, no network beyond loopback.
 
     python -m pytest serve/test_remote.py -v
 """
@@ -221,6 +221,13 @@ class AnthropicParity(RemoteBase):
         self.assertIn("Hello from the mock engine.", "".join(d.get("text") or "" for d in deltas))
         reasons = [data["delta"]["stop_reason"] for name, data in items if name == "message_delta"]
         self.assertEqual(reasons, ["end_turn"])
+
+    def test_a_stop_sequence_is_named(self):
+        ask = {"max_tokens": 200, "messages": [{"role": "user", "content": "hi"}], "stop_sequences": ["mock"]}
+        _, body = post(self.base, "/v1/messages", ask)
+        _, up = post(self.upstream_base, "/v1/messages", ask)
+        for answer in (body, up):
+            self.assertEqual((answer["stop_reason"], answer["stop_sequence"]), ("stop_sequence", "mock"))
 
     def test_count_tokens_is_delegated(self):
         status, body = post(self.base, "/v1/messages/count_tokens",
@@ -631,8 +638,8 @@ ASK = {CHAT: {"messages": [{"role": "user", "content": "hi"}]},
        RESPONSES: {"input": "hi"}}
 
 
-def chat_chunk(delta, finish=None):
-    return {"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+def chat_chunk(delta, finish=None, **more):
+    return {"choices": [{"index": 0, "delta": delta, "finish_reason": finish}], **more}
 
 
 def chat_call(arguments, name="own_tool", index=0):
@@ -640,7 +647,7 @@ def chat_call(arguments, name="own_tool", index=0):
                                        "function": {"name": name, "arguments": arguments}}]})
 
 
-def message_events(*blocks, stop_reason=None):
+def message_events(*blocks, stop_reason=None, usage=None, **more):
     """A /v1/messages stream: a str is a text block, a dict's "call" is a tool_use block's argument text.  Every block
     is closed, as the real server closes one the output ended inside; without a stop_reason the stream is cut there."""
     out = [{"type": "message_start", "message": {"usage": {"input_tokens": 100}}}]
@@ -654,7 +661,7 @@ def message_events(*blocks, stop_reason=None):
     if stop_reason is None:
         return out
     return out + [{"type": "message_delta", "delta": {"stop_reason": stop_reason, "stop_sequence": None},
-                   "usage": {"output_tokens": 5}}, {"type": "message_stop"}]
+                   "usage": {"output_tokens": 5, **(usage or {})}, **more}, {"type": "message_stop"}]
 
 
 class ScriptedBase(unittest.TestCase):
@@ -826,6 +833,44 @@ class UnfinishedMcpCall(ScriptedBase):
                 httpd.shutdown()
                 httpd.server_close()
         self.assertEqual((self.ran, finishes, errors), ([], ["stop"], []))
+
+
+class PassedOn(ScriptedBase):
+    """What the host reports beside the text reaches the front-end's client under the same names."""
+
+    FLAGS = {"strata_rejected_tool_calls": [{"name": "nope", "reason": "undeclared"}],
+             "strata_unread_tool_markup": {"reason": "cut_off", "chars": 0}}
+
+    def answers(self):
+        """One answer per route: 100 prompt tokens, 80 of them cached, and both tool-call markers."""
+        return {CHAT: [chat_chunk({"content": "Hi."}), chat_chunk({}, "stop", **self.FLAGS),
+                       {"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 5,
+                                                 "prompt_tokens_details": {"cached_tokens": 80}}}, "[DONE]"],
+                MESSAGES: message_events("Hi.", stop_reason="end_turn", usage={
+                    "input_tokens": 1, "cache_creation_input_tokens": 19, "cache_read_input_tokens": 80}, **self.FLAGS),
+                RESPONSES: [{"type": "response.output_text.delta", "delta": "Hi."},
+                            {"type": "response.completed", "response": {**self.FLAGS, "usage": {
+                                "input_tokens": 100, "input_tokens_details": {"cached_tokens": 80},
+                                "output_tokens": 5}}}]}
+
+    def test_cached_tokens_and_markers(self):
+        for path, payloads in self.answers().items():
+            with self.subTest(path=path):
+                self.host.script(payloads)
+                events = [data for _, data in sse_items(post_stream(self.base, path, {**ASK[path], "stream": True}))
+                          if isinstance(data, dict)]
+                if path == CHAT:
+                    last = events[-1]
+                    cached = last["usage"]["prompt_tokens_details"]["cached_tokens"]
+                elif path == MESSAGES:
+                    last = events[-2]
+                    cached = last["usage"]["cache_read_input_tokens"]
+                    self.assertEqual(last["usage"]["cache_creation_input_tokens"], 19)     # not the whole prompt
+                else:
+                    last = events[-1]["response"]
+                    cached = last["usage"]["input_tokens_details"]["cached_tokens"]
+                self.assertEqual(cached, 80)
+                self.assertEqual({k: last.get(k) for k in self.FLAGS}, self.FLAGS)
 
 
 class CliPlan(unittest.TestCase):
