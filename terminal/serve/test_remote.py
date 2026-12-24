@@ -743,6 +743,7 @@ class UnfinishedCall(ScriptedBase):
             return post(self.base, MESSAGES, ASK[MESSAGES])[1]["stop_reason"]
         self.assertEqual(answer("tool_use", '{"q": 1}'), "tool_use")
         self.assertEqual(answer("end_turn", '{"q": "ha'), "end_turn")
+        self.assertEqual(answer("end_turn", "{}"), "end_turn")            # a call the host refused: its JSON is closed
         self.assertEqual(answer("max_tokens", '{"q": "ha'), "max_tokens")
         self.assertEqual(answer("tool_use", '{"q": "ha'), "end_turn")
 
