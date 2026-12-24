@@ -3213,20 +3213,6 @@ cudaError_t C3GpuEngine::restore_slot_kv_prefix(int slot, const void* src_host, 
     return cudaStreamSynchronize(stream);
 }
 
-// ---- the decode CUDA Graphs' methods (STRATA_C3_CUDA_GRAPHS) ----
-//
-// One decode step's trunk, cut at its MoE routing syncs, is 23 static stretches (segments)
-// plus a tail.  A segment's launches never depend on which token the step carries or where
-// its KV position sits - the four per-token scalars ride the device block the kernels read
-// (C3StepScalars) - so each segment captures once per (slot, attention variant) and
-// replays with one cudaGraphLaunch per token.  The syncs, the host's expert-cache decisions
-// and the miss pipeline stay between the launches: the graphs road's stream order is the
-// direct road's, byte for byte, only the enqueue count collapses (~300 launches -> ~25).
-
-// The expert section one routing sync hands to the host: the LRU seat, the miss copies on
-// h2d_stream_ behind their events, the hits' and the shared expert's runs, the CPU-miss
-// dispatch.  Moved verbatim out of the old MOE case (the direct road's behavior, e_i ->
-// the explicit moe_idx) - this is what stays OUTSIDE the graphs, every step, both roads.
 // Joins the CPU-miss workers on every way out of run_expert_section_'s overlap road.
 // The dispatch hands the workers a job array on that function's stack; a C3_GPU_CUDA_CHECK
 // failure between start_async and the join must not return while the workers still read
@@ -3243,6 +3229,20 @@ struct C3CpuMissJoin {
     }
 };
 
+// ---- the decode CUDA Graphs' methods (STRATA_C3_CUDA_GRAPHS) ----
+//
+// One decode step's trunk, cut at its MoE routing syncs, is 23 static stretches (segments)
+// plus a tail.  A segment's launches never depend on which token the step carries or where
+// its KV position sits - the four per-token scalars ride the device block the kernels read
+// (C3StepScalars) - so each segment captures once per (slot, attention variant) and
+// replays with one cudaGraphLaunch per token.  The syncs, the host's expert-cache decisions
+// and the miss pipeline stay between the launches: the graphs road's stream order is the
+// direct road's, byte for byte, only the enqueue count collapses (~300 launches -> ~25).
+
+// The expert section one routing sync hands to the host: the LRU seat, the miss copies on
+// h2d_stream_ behind their events, the hits' and the shared expert's runs, the CPU-miss
+// dispatch.  Moved verbatim out of the old MOE case (the direct road's behavior, e_i ->
+// the explicit moe_idx) - this is what stays OUTSIDE the graphs, every step, both roads.
 cudaError_t C3GpuEngine::run_expert_section_(int slot, int moe_idx, cudaStream_t stream) {
     using D = C3Mamba2Dims;
     using A = C3AttnDims;
