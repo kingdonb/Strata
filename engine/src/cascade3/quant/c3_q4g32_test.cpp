@@ -750,7 +750,7 @@ void test_container_rejects() {
     }
     {
         std::vector<uint8_t> b = good;
-        b[16] = 1;  // reserved
+        b[20] = 1;  // reserved (bytes 16..19 are expert_align now)
         C3Q4PackHeader h;
         check(!c3_q4g32_pack_header_parse(b.data(), b.size(), h, err),
               "a non-zero reserved fails");
