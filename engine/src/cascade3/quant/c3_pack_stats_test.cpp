@@ -144,6 +144,31 @@ bool records_equal(const C3PackStatsRecord& a, const C3PackStatsRecord& b, std::
            }();
 }
 
+// Splits a TSV into lines of cells.
+std::vector<std::vector<std::string>> tsv_rows(const std::string& text) {
+    std::vector<std::vector<std::string>> rows;
+    size_t start = 0;
+    while (start < text.size()) {
+        const size_t nl = text.find('\n', start);
+        if (nl == std::string::npos) break;
+        const std::string line = text.substr(start, nl - start);
+        std::vector<std::string> cells;
+        size_t p = 0;
+        while (true) {
+            const size_t t = line.find('\t', p);
+            if (t == std::string::npos) {
+                cells.push_back(line.substr(p));
+                break;
+            }
+            cells.push_back(line.substr(p, t - p));
+            p = t + 1;
+        }
+        rows.push_back(std::move(cells));
+        start = nl + 1;
+    }
+    return rows;
+}
+
 // Packs one row of floats (cols a multiple of 32).
 void pack_row_of(const std::vector<float>& w, std::vector<uint8_t>& out) {
     const size_t base = out.size();
@@ -265,13 +290,13 @@ void test_hand_bytes_pins() {
     }
 }
 
-// ---- test 7: the hand-pinned scale-variance pack ----
+// ---- negative scales and code -8 ----
 
 // A searched pack (--q4-search) stores negative scales and -8 codes; a negative scale is a
 // normal scale here: log2 uses the magnitude, the -8 codes land in c_n8, and neither
 // scale0_groups nor badscale_groups fires.  The shipped-pack pins above stay untouched.
 void test_negative_scales() {
-    {  // scale -1.0 (0xBC00), mixed nibbles: -8 x4, -7 x1, 0 x25, -1 x1, +7 x2
+    {  // scale -1.0 (0xBC00), mixed nibbles: -8 x4, -7 x1, 0 x24, -1 x1, +7 x2
         std::vector<uint8_t> g(kC3Q4GroupBytes, 0x00);
         g[0] = 0x00;
         g[1] = 0xBC;
@@ -302,25 +327,10 @@ void test_negative_scales() {
         check_near(r.var_col, 0.0, 1e-12, "tn1 var_col");
         check_near(r.var_resid, 0.0, 1e-12, "tn1 var_resid");
 
-        // the TSV renders the -8 count in its own c_n8 column (column 11, index 10)
-        const std::string tsv = c3_pack_stats_tsv_text({r});
-        const size_t line1 = tsv.find('\n');
-        check(line1 != std::string::npos, "tn1 tsv has a header line");
-        size_t col = 0, at = line1 + 1;
-        std::string cell;
-        for (size_t i = line1 + 1; i <= tsv.size(); ++i) {
-            if (i == tsv.size() || tsv[i] == '\t' || tsv[i] == '\n') {
-                if (col == 10) break;
-                cell.clear();
-                ++col;
-                at = i + 1;
-            } else {
-                cell += tsv[i];
-            }
-        }
-        check_msg(col == 10 && cell == "4",
-                  "tn1 tsv: the c_n8 cell holds the -8 count (got '" + cell + "' at column " +
-                      std::to_string(col) + ")");
+        // the TSV shows the -8 count in its own column c_n8 (the eleventh)
+        const std::vector<std::vector<std::string>> rows = tsv_rows(c3_pack_stats_tsv_text({r}, {}));
+        check(rows.size() > 1 && rows[0][10] == "c_n8" && rows[1][10] == "4",
+              "tn1 tsv: the c_n8 cell holds the -8 count");
     }
     {  // the smallest negative subnormal, -(2^-24): log2 of the magnitude is exactly -24
         std::vector<uint8_t> g(kC3Q4GroupBytes, 0x88);
@@ -369,6 +379,8 @@ void test_negative_scales() {
         check_eq(static_cast<long long>(r.zero_cols), 0, "tn4 zero_cols");
     }
 }
+
+// ---- test 7: the hand-pinned scale-variance pack ----
 
 void test_scale_variance() {
     // 2 rows x 64 columns; each group is [7s, 0 x 31] with s = 1, 2 in row 0 and 4, 8 in row 1.
@@ -724,31 +736,6 @@ void test_accumulator_split() {
         data[row_bytes * 7 + 1] = 0x7F;
         split_check<C3PackStatsBF16>("split bf16 ", data, row_bytes, rows, cols);
     }
-}
-
-// Splits a TSV into lines of cells.
-std::vector<std::vector<std::string>> tsv_rows(const std::string& text) {
-    std::vector<std::vector<std::string>> rows;
-    size_t start = 0;
-    while (start < text.size()) {
-        const size_t nl = text.find('\n', start);
-        if (nl == std::string::npos) break;
-        const std::string line = text.substr(start, nl - start);
-        std::vector<std::string> cells;
-        size_t p = 0;
-        while (true) {
-            const size_t t = line.find('\t', p);
-            if (t == std::string::npos) {
-                cells.push_back(line.substr(p));
-                break;
-            }
-            cells.push_back(line.substr(p, t - p));
-            p = t + 1;
-        }
-        rows.push_back(std::move(cells));
-        start = nl + 1;
-    }
-    return rows;
 }
 
 // ---- reviewer 2: the TSV's shape ----
