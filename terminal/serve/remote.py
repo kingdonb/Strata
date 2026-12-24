@@ -12,6 +12,12 @@ parsing and tool-call parsing and answers with structured deltas:
   POST /v1/responses         -> upstream /v1/responses
   GET  /health /props /v1/models /slots -> the same upstream routes
 
+Not delegated: POST /v1/completions (raw text completions).  The front-end has no tokenizer and no engine
+for a raw prompt, so server.py answers 400 and says to send the request to the engine host; /v1/status
+lists the three routes above only.  The OpenCC output filter (--opencc) is the engine host's as well: the
+delegated text never passes through this server's filter, so the flag is refused at start, and a config key
+or $STRATA_OPENCC only gets a start line that says the filter is not applied.
+
 Each upstream round is streamed (even for a non-streaming client: a cancelled read is a cancelled
 generation, and the upstream's own disconnect watch turns the closed connection into an engine
 cancel).  The upstream's deltas are mapped into the event protocol the local pipeline yields
