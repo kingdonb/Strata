@@ -687,6 +687,12 @@ binary. The five named suspects:
 | reads of scratch memory not fully written | the 64-id chunk (in a 512-token scratch) is bitwise stable run to run; the 64-id run's rows differ from the 263-id run's first 64 rows starting at block 0 at 2e-5 (reduction-order scale, the GEMM shape's K-split), the input row exactly equal — a shape effect, not garbage reads | **ruled out** |
 | atomics or scatter-adds in the expert grouping | the trunk has 3 `atomicAdd` sites, all in the on-card sampler; the MoE combine sums each token's six rows in selection order; the routing top-k ids read back identically every run | **ruled out** |
 
+A correction to the routing-id evidence (2026-12-23, found by reading the code, not by a new run): when a prompt
+was longer than one chunk, the routing-id file held only the last chunk's ids. So for the nine-chunk prompt that
+comparison covered the last 512 positions, not all 4,608; the one-chunk prompts were complete. The logits rows
+were compared at every position, and the outcomes above rest on those. `--parity-dump-dir` now writes every
+chunk's ids. The nine-chunk comparison was not repeated.
+
 **The single-expert A/B** (the reviewer's cleanest proof, throwaway test under `.scratch/ab/`, one random
 Q4G32 expert + one activation row through both roads): the card chain (`c3_q4g32_cuda_gemv` up ->
 `c3_moe_cuda_squ_relu` -> down gemv) and the CPU pool (`C3CpuMoePool::run_experts`) give **different rows for

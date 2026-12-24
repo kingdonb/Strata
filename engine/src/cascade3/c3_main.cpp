@@ -3371,7 +3371,7 @@ public:
                                 static_cast<size_t>(chunk);
 
         // The dump mode's scaffolding (parity-only): the 53-point per-block capture, the
-        // prefill routing-ids capture, and the per-chunk staging buffer.  The points'
+        // prefill routing-ids capture, and the per-chunk staging buffers.  The points'
         // layout and meaning live in the engine's C3BlockCapture comment: point 0 = the
         // trunk's input row(s), point 1 + b = the residual stream after block b.
         const bool dump = !dump_dir.empty();
@@ -3391,6 +3391,7 @@ public:
         std::vector<float> rows_b, rows_b2, blocks_a, blocks_b, blocks_b2;
         std::vector<int> routes_b, routes_b2;
         std::vector<float> chunk_cap;
+        std::vector<int> chunk_routes;
         gpu::C3BlockCapture cap{};
         if (dump) {
             rows_b.assign(tokens.size() * vocab, 0.0f);
@@ -3398,6 +3399,7 @@ public:
             blocks_b.assign(tokens.size() * kPoints * d_model, 0.0f);
             routes_b.assign(n_moe * tokens.size() * k_topk, 0);
             chunk_cap.assign(kPoints * static_cast<size_t>(chunk) * d_model, 0.0f);
+            chunk_routes.assign(n_moe * static_cast<size_t>(chunk) * k_topk, 0);
             if (prefill_twice) {
                 rows_b2.assign(tokens.size() * vocab, 0.0f);
                 blocks_b2.assign(tokens.size() * kPoints * d_model, 0.0f);
@@ -3457,7 +3459,7 @@ public:
                                     C3PathReport* report_out) -> bool {
             if (blocks_out != nullptr) {
                 cap.rows = chunk_cap.data();
-                cap.route_ids = routes_out != nullptr ? routes_out->data() : nullptr;
+                cap.route_ids = routes_out != nullptr ? chunk_routes.data() : nullptr;
                 gpu::bridge::c3_gpu_bridge_arm_block_capture(eng_, &cap);
             }
             if (!reset_slot_(0, err)) return false;
@@ -3493,6 +3495,9 @@ public:
                         std::memcpy(blocks_out->data() + p * tokens.size() * d_model + pos * d_model,
                                     chunk_cap.data() + p * take * d_model,
                                     take * d_model * sizeof(float));
+                if (routes_out != nullptr)
+                    c3_path_put_chunk_routes(routes_out->data(), chunk_routes.data(), n_moe,
+                                             tokens.size(), pos, take, k_topk);
                 pos += take;
             }
             if (blocks_out != nullptr)
