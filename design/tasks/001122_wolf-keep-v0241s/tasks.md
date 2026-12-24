@@ -13,5 +13,13 @@
 - [x] A6: docs — FORK.md v0.2.41 entry (what Part A closed, Part B pointed at), WOLF.md (a table row for the packs + a plain-words bullet; no pack-file claims)
 - [x] Self-test check added: the family modules' lists hold only offered sizes; BY and the about hold no left-out name
 - [x] Validation: the three fork test files (policy 101 passed + 76 subtests, release 129 + 306 subtests, e2e 31 passed) + upstream's test_kujirachan_chips.py 6/6 + `check_no_ggml --sources` 0 problems + py_compile ok; the Cascade-3 CPU build: cmake+build ok, `ctest` 18/18; no settings-register regen; the fail-on-main run shows 12 failed (`.scratch/fail-on-main.txt`) and the passing run 261 (`.scratch/pass-after.txt`)
+- [x] Second verifier's six points (all reproduced first, then fixed):
+  - [x] (1) the Muse-Glimmer alias spellings (CHIPS-ABLITERATED-*, GSQ-RCO-CHIPS-ABLITERATED-*) still resolved after the list filter — closed by the reviewer's pre-approved fallback: a new `catalog` hook site wraps `Catalog.resolve` and judges the pair it resolved (BUILD_ALIASES stays whole for size_repository's judgement; MODEL_FILES untouched for Part B); resolve test gains the alias spellings
+  - [x] (2) the menu heading ("Quants (ISTA-DASLab GSQ-RCO recommended, plus Unsloth & Meta official GGUFs):") and the exact choices pinned in test (a)
+  - [x] (3) the glimmer_fetch "already downloaded" route named as open in docs/FORK.md (Part B decides; Part A not widened)
+  - [x] (4) "Abliterated" added to not_named beside "Kujirachan" — nothing tripped (the e2e and policy runs stayed green; a refusal that echoes the typed name is fine)
+  - [x] (5) the self-test's family-list check now also judges resolve_build of every third-party name and alias; `--show` names the sizes the train left out (one line, the hooks record them at import)
+  - [x] (6) the `--family nemochonk --model SQ-15` path pinned: the "choose:" hint lists only Ultra, Compact
+- [x] Fail-on-main shown again after the six points: 13 failed on main `12921ec5f` (`.scratch/fail-on-main-2.txt`), 261 passed after (`.scratch/pass-after-2.txt`)
 - [x] `python3 -m py_compile` on changed .py files after each edit; `git status` clean (8 files, no strays); scratch kept untracked under `.scratch/`
 - [~] PR: proposed (`prp_01majwc29ywegngqtday65b9v3`), awaiting approval — title `[Other] keep upstream 0.2.41's Kujirachan CHiPS-Abliterated packs out of the Wolf train (Part A)`, template headings in order, every check with command + machine + count, a plain "Not run" list, all audit findings marked reproduced

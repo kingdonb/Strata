@@ -50,6 +50,17 @@ Three cautions (from the reviewer):
 
 ## Notes for implementers (learnings from the discovery pass)
 
+### The second verifier's six points (2026-12-24) and what was decided
+
+1. **The source filter was not enough for Muse-Glimmer by itself.** `BUILD_ALIASES` gains the third-party alias spellings (`GSQ-RCO-CHIPS-ABLITERATED-<iq>`, `CHIPS-ABLITERATED-<q>`, glimmer_family.py ~231-235) and `resolve_build` returns the alias result without an ALL_BUILDS check, so `Catalog.resolve` returned any truthy result. Reproduced (`strata launch --plan` printed a Plan for `CHIPS-ABLITERATED-NVFP4`). **Decision: the reviewer's option 2 — judge where the name is resolved.** A third hook site (`catalog`) wraps `Catalog.resolve` and raises the ordinary line for a pair `size_allowed` refuses; `BUILD_ALIASES` stays whole so `size_repository()` keeps judging through it (filtering it would have turned `size_allowed("glimmer", "CHiPS-NVFP4")` True and broken the cbc815d31 pins), and `MODEL_FILES`/`build_of_file`/`local_model_in` stay upstream's for Part B's file recognition.
+2. The menu heading is pinned with the choices in test (a) — with the list filtered the heading is true again.
+3. The `glimmer_fetch` "already downloaded" route (~16569) is named as open in docs/FORK.md; Part A not widened.
+4. "Abliterated" went onto not_named beside "Kujirachan" — nothing tripped (the about/BY pins match first, the echoed typed names are not left-out-checked where it would matter). The case-insensitive substring risk of a bare "CHiPS" stays avoided.
+5. The self-test's family-list check now also judges `resolve_build` of every third-party name and alias (data-driven from BUILD_ALIASES for glimmer, literal for nemochonk's hardcoded two). `--show` names the left-out sizes on one line — the family hooks record what the lists lose (`left_out_sizes()`), and show() imports the family modules itself so a bare `--show` process reports them.
+6. The `--family nemochonk --model SQ-15` path is pinned end to end: the "choose:" hint lists only Ultra, Compact.
+
+### The first pass (discovery learnings)
+
 - The launch catalog reads setup.py's tables through the MCP module's `Strata` object, so a mutation at the source covers `strata launch`, the MCP server and the app at once.
 - `Catalog.resolve` leaks only when `--family` names the family; without a family, `CHiPS-Ultra` already falls through to the pruned models list ("There is no model called ...").
 - A new `HOOK_SITES` entry is table-driven everywhere except `APPLIED_IN_BAKED` and `HOOKED` in `test_fork_train_policy.py`.
