@@ -32,7 +32,8 @@ NODE = shutil.which("node")
 INKLING = ROOT / "tests" / "data" / "inkling" / "chat_template.jinja"
 
 # What a tool round needs of Glimmer's template, written for this test: a call is a message to the tool, and a result that has
-# neither a name nor the id of a call is refused, in the words of the real template.
+# neither a name nor the id of a call is refused, in the words of the real template (which takes an unknown id as the name; the
+# server removes the ids before the template runs, so that never happens here).
 GLIMMER_LIKE = r"""{%- if tools %}{{ '<|start|>system<|message|>' ~ (tools | tojson) ~ ' to=NAME<|message|><atem:function_calls><|eot|>' }}{% endif -%}
 {%- for m in messages -%}
 {%- if m.role == 'tool' -%}
@@ -44,6 +45,7 @@ GLIMMER_LIKE = r"""{%- if tools %}{{ '<|start|>system<|message|>' ~ (tools | toj
 {{- '<|start|>tool ' ~ who.name ~ '<|message|>' ~ m.content ~ '<|eot|>' -}}
 {%- elif m.role == 'assistant' -%}
 {%- if m.get('reasoning_content') -%}{{- '<|start|>assistant to=self<|message|>' ~ m.reasoning_content ~ '<|eom|>' -}}{%- endif -%}
+{%- if m.content and m.get('tool_calls') -%}{{- '<|start|>assistant to=commentary<|message|>' ~ m.content ~ '<|eom|>' -}}{%- endif -%}
 {%- for c in m.get('tool_calls') or [] -%}
 {{- '<|start|>assistant to=' ~ c.function.name ~ '<|message|><atem:function_calls><atem:invoke name="' ~ c.function.name ~ '">' -}}
 {%- for k, v in c.function.arguments | items -%}{{- '<atem:parameter name="' ~ k ~ '">' ~ v ~ '</atem:parameter>' -}}{%- endfor -%}
@@ -63,9 +65,11 @@ ROUNDS = {"one call": [[ONE]], "two calls in a round": [[ONE, SUM]], "two rounds
           "two calls, then one": [[SUM, ONE], [TWO]]}
 
 
-def muse_reply(thinking, calls=(), answer=None):
-    """What Glimmer writes after `<|start|>assistant`: its thinking, then its calls or the answer."""
+def muse_reply(thinking, calls=(), answer=None, says=None):
+    """What Glimmer writes after `<|start|>assistant`: its thinking, what it `says` before its calls, and the calls, or the answer."""
     parts = [f" to=self<|message|>{thinking}<|eom|>"]
+    if says:
+        parts.append(f" to=commentary<|message|>{says}<|eom|>")
     for n, (name, args, _) in enumerate(calls, 1):
         parts.append(f' to={name}<|message|><atem:function_calls><atem:invoke name="{name}">'
                      + "".join(f'<atem:parameter name="{k}">{v}</atem:parameter>' for k, v in args.items())
@@ -75,9 +79,11 @@ def muse_reply(thinking, calls=(), answer=None):
     return "<|start|>assistant".join(parts)
 
 
-def inkling_reply(thinking, calls=(), answer=None):
+def inkling_reply(thinking, calls=(), answer=None, says=None):
     """The same reply in Inkling's spelling."""
     out = f"<|message_model|><|content_thinking|>{thinking}<|end_message|>"
+    if says:
+        out += f"<|message_model|><|content_text|>{says}<|end_message|>"
     for name, args, _ in calls:
         out += (f"<|message_model|>{name}<|content_invoke_tool_json|>"
                 + json.dumps({"name": name, "args": args}, separators=(",", ":")) + "<|end_message|>")
@@ -129,14 +135,14 @@ class ToolResultNames(unittest.TestCase):
         self.assertEqual([c["error"] for c in chunks if "error" in c], [])
         return chunks
 
-    def chat(self, family, rounds, max_rounds=8, then=None):
-        """One question.  The model makes the calls of each round and then answers.  Every result has to have its own tool's
+    def chat(self, family, rounds, max_rounds=8, then=None, says=None):
+        """One question.  The model makes the calls of each round (and `says` something before them) and then answers.  Every result has to have its own tool's
         name, in the order of the calls, in every prompt after it.  `then` gets the chunks, the engine and a function that
         asks the next question."""
         reply, opening, result = FAMILIES[family]
         self.hub.settings["max_rounds"] = max_rounds
         tok = ByteTokenizer()
-        engine = Engine(tok, [reply(f"thought {i}", calls) for i, calls in enumerate(rounds)]
+        engine = Engine(tok, [reply(f"thought {i}", calls, says=says) for i, calls in enumerate(rounds)]
                         + [reply("last thought", answer="The tool said hello."), reply("again", answer="Yes.")], max_context=16384)
         svc = Service(engine, tok, ChatTemplate(self.templates[family]))
         svc.mcp = self.hub
@@ -145,7 +151,8 @@ class ToolResultNames(unittest.TestCase):
         try:
             question = [{"role": "user", "content": "check it"}]
             chunks = self.post(httpd, question)
-            self.assertEqual("".join(c["choices"][0]["delta"].get("content") or "" for c in chunks), "The tool said hello.")
+            self.assertEqual("".join(c["choices"][0]["delta"].get("content") or "" for c in chunks),
+                             (says or "") * len(rounds) + "The tool said hello.")
             self.assertEqual(len(engine.prompts), len(rounds) + 1)
             for n in range(1, len(rounds) + 1):
                 wanted = [result.format(name, text) for calls in rounds[:n] for name, _, text in calls]
@@ -178,14 +185,14 @@ class ToolResultNames(unittest.TestCase):
         """With the next question the page sends the calls and the results back itself, with ids (app.js), and they reach the
         template by the other road.  The text has to be the same, or the engine reads the chat again from the first difference."""
         for family in FAMILIES:
-            for case in ("one call", "two calls, then one"):
+            for case, says in (("one call", None), ("two calls, then one", None), ("two calls, then one", "Let me check.")):
                 def then(chunks, engine, ask, family=family):
                     held = engine.prompts[-1] + FAMILIES[family][0]("last thought", answer="The tool said hello.")
                     ask(self.page_history(chunks))
                     self.assertEqual(engine.prompts[-1][:len(held)], held)
                     self.assertIn("are you sure?", engine.prompts[-1][len(held):])
-                with self.subTest(family=family, case=case):
-                    self.chat(family, ROUNDS[case], then=then)
+                with self.subTest(family=family, case=case, says=says):
+                    self.chat(family, ROUNDS[case], then=then, says=says)
 
     @staticmethod
     def page_history(chunks):
