@@ -196,9 +196,36 @@ Still on: Title area, Docs, Fork check, Fork release build, Fork Wolf release. D
 start by hand or from a branch the fork does not use.
 
 **What runs instead.** `.github/workflows/fork-check.yml`, "Fork check", on every pull request and by hand. One Linux
-job: the cleanroom check (`check_no_ggml.py --sources`), the fork's own test files (Cascade-3 control and serving,
-the Wolf train, the fork's run configs), and the Cascade-3 engine's CPU build with its CTest. The file is the fork's,
-so it cannot conflict either. Add a test to it when the fork's own work needs one, and take it out when it does not.
+job, in this order:
+
+1. The cleanroom check (`check_no_ggml.py --sources`).
+2. Every tracked Python file (`*.py`, and `tools/check`, the one Python script without the extension) is compiled
+   with the job's Python 3.12. No `.pyc` is written, and no package is installed first. A file that does not
+   compile fails the check with its name, its line and the error. No path is left out: the only Python under
+   `engine/third_party` is `strata-gguf-py`, and it asks for Python 3.10 or newer, as Strata does.
+3. `node --check` on the plain JavaScript that ships: the web page's own scripts (`terminal/serve/web/*.js`) and the
+   app's Node host (`.mjs` and `.cjs` under `app/host/server`). The KaTeX bundle under `web/vendor` and TypeScript
+   are left out. The step uses the Node of GitHub's image and no `setup-node`: the image's list names Node 22.23.5
+   (image `20261129.29.1`). It also fails when a folder it names has no file left, so a moved folder cannot empty
+   the step unseen.
+4. The fork's own test files: Cascade-3 control and serving, the Wolf train, the fork's run configs, the Cascade-3
+   reference and compare tools, and the web page's tool rows and per-round thinking (`test_web_tool_rows.py`, and
+   the class `PerRoundThinkingIsCarriedOntoTheRedesign` of `test_frontend.py`; the other classes of that file are
+   not run).
+5. The Cascade-3 engine's CPU build with its CTest.
+
+The file is the fork's, so it cannot conflict either. Add a test to it when the fork's own work needs one, and take
+it out when it does not.
+
+**Why steps 2 and 3 (2026-12-23).** The v0.2.41 sync merge (`80d52c66f`) kept two lines twice in
+`terminal/strata_cli/launch/catalog.py`. That left an unclosed call and a file that did not compile (fixed in
+`a818f85c2`). Fork check went red on that commit (PR #183, run 51447613097), but only by luck: pytest stopped while
+it collected `test_cascade3_control.py`, which imports that file through `runner.py`. Pytest compiles what the
+listed tests import and nothing else. A broken file that no listed test imports would have passed, and no step read
+the JavaScript. Step 2 compiles every tracked Python file and names each broken one. The tests of the per-round
+thinking were not in the list, so a merge could have taken it off the page with every check green. Steps 2 and 3
+look at syntax only. A wrong character inside a string, like the `esc()` mistake of the same merge, still needs a
+test.
 
 **To run one of upstream's workflows anyway** (after a sync, or before a release that changes shared code):
 
@@ -220,6 +247,13 @@ usual case, a permanent runner is the next step; it is not set up today.
 0 cleanroom problems, 292 Python tests passed and 1 skipped, 14 of 14 Cascade-3 CTest. Its first run found a real
 miss: `test_fork_wolf_e2e.py` had failed since the v0.2.38 sync, and the Wolf workflow runs that file with
 `continue-on-error`, so nothing had shown it. **Not measured:** what it would have caught on earlier pull requests.
+
+Steps 2 and 3 were run on an Apple M2 with the steps' own text, not yet on GitHub. Step 2 compiled 2,197 files in 3.3
+to 4.5 seconds (Python 3.12.13, five runs). On the files of `80d52c66f` it failed and named
+`terminal/strata_cli/launch/catalog.py`, line 715, `'(' was never closed`. Step 3 checked 186 files in 5.3 seconds
+with Node 22.23.5 (two runs; the official macOS arm64 build of the version the image carries) and in 12.0 to 12.7
+seconds with Node 26.15.1 (two runs). **Not measured:** either step on GitHub's runner, and the three added tests
+under pytest.
 
 ## Releasing from the fork
 
