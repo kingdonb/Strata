@@ -252,8 +252,9 @@ class ResponsesParity(RemoteBase):
 
 
 class RawCompletions(RemoteBase):
-    """POST /v1/completions is not delegated: the front-end has no tokenizer and no engine for a raw prompt.  It
-    says so with a 400 that points at the engine host, keeps no trace of the call, and does not list the route."""
+    """POST /v1/completions is not delegated: the front-end has no engine for a raw prompt, and the model's
+    tokenizer is the engine host's.  It says so with a 400 that points at the engine host, keeps no trace of the
+    call, and does not list the route."""
 
     @classmethod
     def setUpClass(cls):
