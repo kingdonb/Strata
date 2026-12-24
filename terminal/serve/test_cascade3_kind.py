@@ -173,7 +173,7 @@ class Refusals(unittest.TestCase):
     def test_the_clients_we_serve_pass(self):
         # bodies written from what the repository says each client sends, not captured from the apps
         chat = {"model": "cascade-3", "messages": [{"role": "user", "content": "hi"}], "stream": True}
-        card = " temperature=0.6 top_p=0.95"                                  # the model card's sampling
+        card = " temperature=1 top_p=0.95"                                  # the model card's sampling
         for client, req, keys in (
             ("a chat app that writes out every default",
              {**chat, "temperature": 0.7, "top_p": 1, "top_k": 0, "min_p": 0, "n": 1, "frequency_penalty": 0,
@@ -217,6 +217,18 @@ def test_default_serve_flags():
     override = c3k.default_serve_flags({"enable_thinking": False, "truncate_history_thinking": True})
     assert override["enable_thinking"] is False
     assert override["truncate_history_thinking"] is True
+
+
+def test_card_sampling_is_the_default_and_the_config_wins():
+    # the model card's README: temperature 1.0, top_p 0.95, top_k disabled (the engine's own default, so no key)
+    from serve.server_parts.http_api import model_card_sampling, sampling_defaults_from_config
+    for thinking in (True, False):
+        card = model_card_sampling(c3k.ARCH, thinking)
+        assert card == {"temperature": 1.0, "top_p": 0.95}
+        assert c3k.sampling_keys(card) == " temperature=1 top_p=0.95"
+        # Service._run's merge: a person who wants the 0.6 of the releases before keeps it with this block
+        block = sampling_defaults_from_config({"sampling": {"temperature": 0.6}})
+        assert c3k.sampling_keys({**card, **block}) == " temperature=0.6 top_p=0.95"
 
 
 def test_family_string():

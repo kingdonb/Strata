@@ -691,8 +691,9 @@ MODEL_CARD_SAMPLING = {
 # NemoChonk-Nano-95B-A7B: the model card's own contract (generation_config.json: temperature 1.0, top_p 1.0, min_p 0.005; repetition penalty STRICTLY off: it crushes the structural tokens), the same
 # in every reasoning effort.  top_p 1.0 is the engine's own "off".  (strata_control/nemochonk_family.py SAMPLING_DEFAULTS)
 MODEL_CARD_SAMPLING["nemochonk"] = {"thinking": {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005}, "instruct": {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005}}
-# NVIDIA Nemotron-Labs-Cascade-3-30B-A3B (arch nemotron_h_moe): recommended sampling temperature 0.6, top_p 0.95
-MODEL_CARD_SAMPLING["nemotron_h_moe"] = {"thinking": {"temperature": 0.6, "top_p": 0.95}, "instruct": {"temperature": 0.6, "top_p": 0.95}}
+# NVIDIA Nemotron-Labs-Cascade-3-30B-A3B (arch nemotron_h_moe): the README of huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B (read 2026-12-23):
+# "The server defaults to `temperature=1.0`, `top_p=0.95`, and `top_k=-1` (disabled)."  It names no other set for thinking off; no top_k is the engine's own default.
+MODEL_CARD_SAMPLING["nemotron_h_moe"] = {"thinking": {"temperature": 1.0, "top_p": 0.95}, "instruct": {"temperature": 1.0, "top_p": 0.95}}
 # Qwen4-35B-A3B (arch qwen4exp_q4_lite; serve/qwen4_dialect.py SAMPLING_THINKING / SAMPLING_NON_THINKING): thinking 1.0 / 0.95 / 20, non-thinking 0.7 / 0.8 / 20 with presence penalty 1.5
 MODEL_CARD_SAMPLING["qwen4exp_q4_lite"] = {"thinking": {"temperature": 1.0, "top_p": 0.95, "top_k": 20},
                                            "instruct": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5}}

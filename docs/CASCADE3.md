@@ -80,6 +80,10 @@ and the model card on Hugging Face, read 2026-12-20.
 - **Tokens.** BOS 1, EOS `[2, 11]`, pad 0.
 - **Chat template.** Reasoning in `<think>…</think>`, `enable_thinking` on by default, `truncate_history_thinking`.
   Tool calls `<tool_call>…</tool_call>` with `<function>` and `<parameter>` inside.
+- **Sampling.** The model card's server example sets temperature 1.0, top_p 0.95 and no top_k (read 2026-12-23).
+  Strata uses these when nobody names a value: not the request, not the Chat settings, not the run config. The
+  releases up to `v0.2.38-mbp.rtx.1` used temperature 0.6 there, and called it the card's. To keep 0.6, put
+  `"sampling": {"temperature": 0.6}` in the model's run config.
 - **Weights.** BF16 safetensors, 13 shards, 6,243 tensors, under `backbone.layers.N.mixer.*`.
 
 ## What the fork has, from reading the source
