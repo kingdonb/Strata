@@ -207,3 +207,22 @@ New imports in the test: `Event`, `ToolCall` (serve.frontend), `Assembler`, `req
   incomplete-call rule only needs to gate the `output_item.done` status.
 - In this fork, `serve/` tests run from `terminal/` with the repo-root `.venv`
   (`../.venv/bin/python -m pytest serve/test_remote.py -q`); `timeout` the run, as sandbox turns are short.
+
+## Implementation notes (added while implementing)
+
+- **`ScriptedHost.script(*rounds)` takes one LIST per request round.** Passing `script([out])` wraps the
+  round in a second list, so the whole round goes out as ONE `data:` line containing a JSON array; the
+  front's `_json_of` sees a list, skips it, and the round ends `finish is None` → `stream.cut()` (503
+  "without a finish reason"). The correct call is `self.host.script(out)`. Symptom to remember: a
+  scripted-host test where the front reports "0 tokens (delegated, error)".
+- **A client-side `tool_search` tool must carry `"execution": "client"`** (responses.py `_declare_tools`
+  L406). Without it the tool is treated as a hosted OpenAI tool and skipped, so `request_tools` never
+  declares the `tool_search` template name and the Assembler writes a plain `function_call` instead of
+  a `tool_search_call`.
+- The three reviewer additions are in: the JSON-text rule (a custom input of `{"input": "x"}` and
+  `[1, 2]` arrives as exactly that text — second and third cases of `test_a_custom_tool_call`), the
+  mixed turn (text → custom call → function call, same three items, same order, same call ids), and
+  the `_call_name` foreign-item check (no `namespace`, and `namespace: null`).
+- Counts: red commit `0824a8f61` (6 tests red, old 51 green); fix commit `5bc4abdb0` (136 passed,
+  1 skipped, 40 subtests; baseline at the branch point `ffcbf92c7` was 129 passed, 1 skipped,
+  40 subtests). Whole diff vs `origin/main`: 2 files, 146 insertions, 8 deletions.
