@@ -366,6 +366,20 @@ the exact bf16 path over the dequantized cache at 4K/8K/16K/32K tokens lands at 
 Decode/prefill tok/s vs bf16 on `chudmax` is the next measurement (same-day ABBA, before any default flip);
 until then `bf16` stays the default.
 
+## The VRAM the engine leaves free: `--vram-reserve-mib`
+
+The expert pool is sized to fill the card, and the plan keeps 512 MiB of it free for the rest
+of the computer. The settings page's "VRAM in MiB the engine leaves free for other programs"
+(`vram_reserve_mib`) reaches the engine as `--vram-reserve-mib N` (engine 0.1.93.3 and newer):
+the pool and the plan line then size with that number, so `--plan` and the serve agree, and 0
+keeps the whole card but the scratch. A number that leaves no room for a single expert ends
+the start with one sentence that names the option, the number and what the card has. On Metal
+the option is accepted and one line says it does nothing. A Terminal newer than the engine on
+disk asks the engine program what it is (`--version`) and starts an older one without the
+option, with one log line. While the conversation's memory grows, the engine needs the old
+and the new room for a moment, so the free memory can dip below the reserve until the copy
+is done.
+
 ## Picking it from the Terminal (launch, TUI, setup)
 
 The Terminal picks these knobs up, so you never hand-edit a run config to use them:

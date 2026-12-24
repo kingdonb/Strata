@@ -5508,9 +5508,10 @@ int run_serve_metal(const Args& a, const C3Config& cfg) {
     log_line("gpu: prefill in chunks of up to " + std::to_string(engine.prefill_chunk_capacity()) +
              " tokens (one pass over each matrix, the experts read ahead from the SSD); decode one token "
              "per step; greedy = the kernels' argmax, temperature > 0 samples on the host");
-    if (a.expert_cache_mb != kDefaultExpertCacheMb || a.vram_experts_mb != kDefaultVramExpertsMb)
-        log_line("gpu: --expert-cache-mb and --vram-experts-mb do nothing on metal (the page cache is the "
-                 "expert cache)");
+    if (a.expert_cache_mb != kDefaultExpertCacheMb || a.vram_experts_mb != kDefaultVramExpertsMb ||
+        a.vram_reserve_mib >= 0)
+        log_line("gpu: --expert-cache-mb, --vram-experts-mb and --vram-reserve-mib do nothing on metal "
+                 "(the page cache is the expert cache and the Metal engine keeps no VRAM reserve)");
 
     mt::C3MetalServe serve(engine, cfg);
 
