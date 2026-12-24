@@ -1857,6 +1857,19 @@ class Cascade3Script(unittest.TestCase):
         self.assertEqual(read, [fr._CASCADE3_VERSION.search(source).group(1)])       # the line the script looks for is in the source once
         self.assertLess(self.text.index('[ "$got" = "$ver" ] || {'), self.text.index('cp "$exe" "$stage/"'))      # nothing is staged before the two agree
 
+    def test_the_package_carries_stratas_licence_and_names_only_code_it_holds(self):
+        archive = "git archive --format=tar HEAD LICENSE engine tools/packaging terminal/strata_control tools/fork | "
+        self.assertIn(archive, self.text)                                            # by hand, and in the Wolf workflow: the licence reaches the build
+        self.assertIn(archive, WORKFLOW.read_text(encoding="utf-8"))
+        self.assertLess(self.text.index("[ -f LICENSE ] || {"), self.text.index("\ncmake -S"))       # missing: it stops before the long build
+        package = self.text.index("package_engine.py --src")
+        for line in ('cp LICENSE "$stage/licenses/LICENSE-strata.txt"', '> "$stage/licenses/strata-static-components.txt"'):
+            self.assertLess(self.text.index(line), package)
+        self.assertIn("--include 'licenses/*'", self.text[package:])
+        includes = {name for path in (REPO / "engine" / "src" / "cascade3").rglob("*") if path.suffix in (".cpp", ".hpp", ".cu", ".cuh", ".mm", ".metal")
+                    for name in re.findall(r'^#include "([^"]+)"', path.read_text(encoding="utf-8"), re.M)}
+        self.assertEqual({name.rsplit("/", 1)[-1][:3] for name in includes}, {"c3_"})     # every file it includes by name is the engine's own
+
 
 class Notes(Release):
     """The notes are written for a tag on this tree's own version (the tool compares the two), so every tag here is made from it. The feeds are
