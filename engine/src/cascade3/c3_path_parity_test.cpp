@@ -57,6 +57,19 @@ static void test_top2() {
         check(t.top1 == 2 && near(t.gap, 1.0f), "runner-up before the winner");
     }
     {
+        // Element 0 is the clear winner: the runner-up is among the later elements, and it
+        // may sit right behind id 0 or at the end of the row.
+        std::vector<float> row = {5.0f, 1.0f, 2.0f};
+        const C3PathTop2 t = c3_path_top2(row.data(), row.size());
+        check(t.top1 == 0 && near(t.gap, 3.0f), "element 0 wins: gap = 5 - 2");
+        std::vector<float> next = {5.0f, 4.5f, 2.0f};
+        const C3PathTop2 u = c3_path_top2(next.data(), next.size());
+        check(u.top1 == 0 && near(u.gap, 0.5f), "element 0 wins, runner-up next to it: gap 0.5");
+        std::vector<float> pair = {-1.0f, -3.0f};
+        const C3PathTop2 v = c3_path_top2(pair.data(), pair.size());
+        check(v.top1 == 0 && near(v.gap, 2.0f), "element 0 wins, two negative elements: gap 2");
+    }
+    {
         std::vector<float> row = {7.5f};
         const C3PathTop2 t = c3_path_top2(row.data(), row.size());
         check(t.top1 == 0 && t.gap == 0.0f, "single-element row: id 0, gap 0");

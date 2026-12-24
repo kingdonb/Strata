@@ -16,7 +16,7 @@ namespace strata::cascade3 {
 
 // One row's top-2 read: the argmax id and the gap between the top two logits. Ties go to the
 // lower id - the engine's own greedy tie-break, the same rule tools/cascade3_pack_compare.py
-// applies to its top-1 agreement column. gap is 0 on an exact tie.
+// applies to its top-1 agreement column. gap is 0 on an exact tie and for a one-element row.
 struct C3PathTop2 {
     int top1 = 0;
     float gap = 0.0f;
@@ -25,7 +25,9 @@ struct C3PathTop2 {
 inline C3PathTop2 c3_path_top2(const float* row, size_t n) {
     C3PathTop2 t;
     if (n == 0) return t;
-    float best = row[0], second = row[0];
+    // The runner-up starts at element 1, not at element 0: when id 0 is the winner, no later
+    // element displaces it, and a runner-up equal to the winner would read as a tie.
+    float best = row[0], second = n > 1 ? row[1] : row[0];
     size_t best_i = 0;
     for (size_t i = 1; i < n; ++i) {
         const float v = row[i];
