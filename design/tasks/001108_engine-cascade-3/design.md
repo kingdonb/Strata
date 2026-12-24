@@ -93,7 +93,17 @@ The ENVIRONMENT.md recipe twice, identical but for the architecture flag — `-D
 
 ## Risks
 
-- **Disk room** for two ~19.5 GiB packs (open question; check first).
+- **Disk room** for two ~19.5 GiB packs (open question).
 - **GPU contention** on the shared RTX 4000 — wait-and-recheck policy, never kill.
 - **Old-binary version skew** in the align test's optional tag-binary leg — drop the leg, keep the real-pack leg.
 - **A sha256 mismatch in step 5** — by design that halts the ticket and reports; it would mean layout affects numerics, which nothing in the design predicts.
+
+## Implementation notes (2026-12-24, written during the run)
+
+- **The old-reader proof could not use the tag binary on CPU.** `5edcdb0b6`'s CPU binary predates `--logits-dump` (verbatim: `unknown argument '--logits-dump'`; `--serve --pack … --backend cpu` → `--pack needs the GPU engine (cmake -DSTRATA_CASCADE3_CUDA=ON)…`) — at v0.2.38 a pack is only servable by a CUDA/Metal build. The spec's allowed alternative, **main before the branch (`f0a607099`)**, carries the same strict 8-reserved-bytes parser AND the CPU pack road; the proof ran there: align test with that binary as argv[2] → 258 checks / 0 failures, direct `--logits-dump` runs on both snatched packs stop at the first tensor's wrong shape with no header/table complaint. Evidence: `.scratch/old-reader-proof.txt`.
+- **Snatching the align test's packs:** the test deletes its temp dir at exit, so a background watcher loop (`while … cp …/bf16-trunk-aligned.c3q …; sleep 0.1`) with `TMPDIR=.scratch/oldproof` captures both packs mid-run for direct engine runs. Zero test changes needed.
+- **`.venv/bin` is not on PATH**: plain `cmake -G Ninja` fails (`CMAKE_MAKE_PROGRAM is not set`); always pass `-DCMAKE_MAKE_PROGRAM=$PWD/.venv/bin/ninja` (venv ships ninja 1.13.2, cmake 4.3/4.4).
+- **The Strata code repo's commit-msg hook demands conventional commits** (`type(scope): …`) — the branch's historical `[Engine] …` subjects are rejected going forward. PR titles still need the `[Engine]` area prefix (that is a fork-check rule, not the hook).
+- **Docker images are not cached** on this sandbox; the first `nvidia/cuda:13.0.2-devel-ubuntu24.04` build includes the pull plus an in-container apt install (cmake, ninja-build) — budget ~10 min for the first build, less after.
+- **Sandbox disk**: 98 GiB free (95% used), no model weights anywhere; this is why the real-pack steps were ruled "Not run" and pass to the reviewer.
+- The align test's engine-open check drives the engine's `--logits-dump` road and asserts the failure names the first wrong-shaped tensor with **no** "header"/"tensor entry" wording — that design is what makes the same test double as the old-reader proof when argv[2] is an older engine that has the flag.
