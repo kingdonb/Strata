@@ -15046,6 +15046,8 @@ def hy4_gguf_fetch(a, name: str, folder: Path, own: bool, *, build: str | None =
         try:
             deduped = hy4_gguf.deduplicate_shard2(folder, build, verify=not own)
             if deduped is not None and dst.is_file():
+                if not own and not done(dst):
+                    mark(dst)                          # Strata's file like a downloaded one: Delete asks for this sign
                 ok(f"{name} ready (shared Hy4.1 Engram Shard 2 verified)")
                 return dst
         except ValueError as exc:

@@ -3,8 +3,9 @@
 Safety invariants:
   * Never touches files while any Strata engine is running (unless caller verified stopped).
   * Never deletes files inside a Hugging Face Hub cache (`discovery.in_hf_cache`).
-  * Never deletes user-supplied external weights (custom builds or files outside Strata's managed
-    `models/` / `packs/` folders): for those, only Strata's run config and sidecars can be removed.
+  * Never deletes user-supplied external weights or packs (custom builds' weights, anything outside Strata's
+    managed `models/` / `packs/` folders, or with no sign that Strata downloaded or made it): for those,
+    only Strata's run config and sidecars can be removed.
   * Never deletes files or folders still referenced by any other installed model's run config
     (e.g., shared PLE tables, shared mmproj, shared draft layers).
   * Never deletes `models/`, `packs/`, or the data folder itself — only prunes empty subdirectories
@@ -89,6 +90,28 @@ def _file_sidecars(path: Path) -> list[Path]:
         if cand.is_file():
             out.append(cand)
     return out
+
+
+def _came_from_strata(path: Path) -> bool:
+    """Strata downloaded or made this file. The signs: its download record, setup's `.done` mark beside it, the stamp of a
+    file setup prepared, or the folder setup converts a Qwen4 `.strata` build into (not every file in there is marked).
+    `strata launch --model-path` puts no sign on the person's file, also when it lies in a folder that happens to be called
+    `models`. A published file they copied into Strata's own models folder can get setup's mark: it then counts as a download."""
+    from strata_control import prepared_files, provenance, qwen4_family
+    marked = path.with_name(path.name + ".done").is_file() or prepared_files.stamp_path(path).is_file()
+    converted = any(d.name in (qwen4_family.MAIN_SUBDIR, qwen4_family.METAL_SUBDIR) and d.parent.name == qwen4_family.FAMILY
+                    for d in path.parents)
+    return provenance.why_deletable(path, finish_mark=marked or converted) is not None
+
+
+def _pack_from_strata(pack: Path, cfg_path: Path) -> bool:
+    """Strata made or downloaded this pack folder. Setup makes `packs/<tag>` for the run config `strata-<tag>.json`; the pack of a
+    ready-made model is a download, so its index file has a sign. A person's own pack (`--pack-path`, or `pack` beside their GGUF)
+    has neither, unless it has that very name. `conversions.json` is no sign: iq_pack.py writes it for everyone who runs it."""
+    from strata_control import provenance
+    if pack.parent.name.lower() == "packs" and f"strata-{pack.name}".lower() == cfg_path.stem.lower():
+        return not provenance.is_user(pack)
+    return _came_from_strata(pack) or _came_from_strata(pack / "index.txt")
 
 
 def _dir_bytes(folder: Path) -> int:
@@ -290,7 +313,7 @@ def plan_delete(config_path: str | os.PathLike[str], *, all_configs: list[Path] 
         if k in shared_refs or (ident is not None and ident in shared_idents):
             kept_shared.append(p)
             return
-        if not allow_external and (own_external or not _is_managed(p)):
+        if not allow_external and (own_external or not _is_managed(p) or not _came_from_strata(p)):
             kept_external.append(p)
             return
         disk_files.append(p)
@@ -307,7 +330,7 @@ def plan_delete(config_path: str | os.PathLike[str], *, all_configs: list[Path] 
         pk = _norm(fp.pack)
         if pk in shared_refs:
             kept_shared.append(fp.pack)
-        elif _is_managed(fp.pack):
+        elif _is_managed(fp.pack) and _pack_from_strata(fp.pack, cfg_path):
             if fp.pack.is_dir():
                 disk_dirs.append(fp.pack)
             elif fp.pack.is_file():
