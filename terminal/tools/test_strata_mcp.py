@@ -1388,6 +1388,41 @@ class DiskUsageTest(unittest.TestCase):
         self.assertFalse(desc["ready"])
 
 
+class DownloadsInStatus(FakeRoot):
+    """strata_status lists one row per model folder ("downloads"): an assistant reads there whether a download is finished."""
+
+    def folder(self, name: str, done=(), others=()) -> None:
+        d = self.root / "models" / name
+        d.mkdir(parents=True)
+        for f in (*done, *others):
+            (d / f).write_bytes(b"x" * 32)
+        for f in done:
+            (d / (f + ".done")).write_text("sha256 0", encoding="utf-8")
+
+    def downloads(self) -> dict:
+        """{folder: (complete, downloading)} as strata_status answers it."""
+        st, err = self.call("strata_status", {"hardware": False})
+        self.assertFalse(err, st)
+        return {Path(d["folder"]).name: (d["complete"], d["downloading"]) for d in st["installed"]["downloads"]}
+
+    def test_a_finished_strata_folder_is_complete(self):
+        self.folder("inkling-2-mini", done=["Inkling-2-Mini-SQ-10.strata", "Inkling-2-Mini-Vision.strata"], others=["tokenizer.json"])
+        self.assertEqual(self.downloads(), {"inkling-2-mini": (True, False)})
+
+    def test_a_folder_with_an_unfinished_file_is_not_complete(self):
+        self.folder("IQ3_S", done=["model-00001-of-00002.gguf"], others=["model-00002-of-00002.gguf.part"])
+        self.folder("inkling-2-mini", done=["Inkling-2-Mini-SQ-10.strata"], others=["Inkling-2-Mini-Vision.strata.part"])
+        self.folder("ling-3.2-air", done=["Ling-3.2-Air-Vision.strata"], others=["Ling-3.2-Air-SQ-96.strata.joining"])      # a file that comes in parts, not whole yet
+        self.assertEqual(self.downloads(), {"IQ3_S": (False, True), "inkling-2-mini": (False, True), "ling-3.2-air": (False, True)})
+
+    def test_a_finished_gguf_folder_is_complete_and_a_file_without_its_mark_is_not(self):
+        self.folder("Q2_0", done=["model-00001-of-00002.gguf", "model-00002-of-00002.gguf"])
+        self.folder("IQ3_S", done=["model-00001-of-00002.gguf"], others=["model-00002-of-00002.gguf"])
+        self.folder("inkling-2-mini", others=["Inkling-2-Mini-SQ-10.strata"])
+        self.folder("empty")
+        self.assertEqual(self.downloads(), {"Q2_0": (True, False), "IQ3_S": (False, False), "inkling-2-mini": (False, False), "empty": (False, False)})
+
+
 class DraftLayerAndCancel(unittest.TestCase):
     """#3257: the draft layer's download shows real progress, and a cancel ends the whole tree."""
 
