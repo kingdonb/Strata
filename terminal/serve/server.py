@@ -7690,6 +7690,13 @@ class Service:
             norm.append([name, args])
         return text + ("\n\0" + json.dumps(norm, sort_keys=True, ensure_ascii=False) if norm else "")
 
+    def _thinking_text(self, pieces) -> str:
+        """A reply's thinking as the next prompt has to carry it.  Muse Glimmer's template writes it back as it is, and the model
+        sometimes ends it with a blank line: trimmed, the next prompt differs there from the chat the engine holds, and with more
+        than about 250 tokens after it the engine reads the whole chat again."""
+        text = "".join(pieces)
+        return text if self.muse else text.strip()
+
     def _remember_reasoning(self, ids, thinking, content, calls, reasoning):
         """A finished reply's thinking, kept by its answer for _restore_reasoning, with the decoded end of its prompt."""
         key = self._answer_key(content, calls)
@@ -7804,7 +7811,7 @@ class Service:
                 elif item[0] == "event" and item[1].kind == "tool_call" and item[1].call is not None:
                     calls.append(item[1].call)
                 elif item[0] == "done" and not raw:
-                    self._remember_reasoning(ids, thinking, "".join(content), calls, "".join(reasoning).strip())
+                    self._remember_reasoning(ids, thinking, "".join(content), calls, self._thinking_text(reasoning))
                 yield item
         finally:
             if counted:
@@ -8888,7 +8895,7 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
             done = {**done, "finish": "cancel"}
             break
         messages.append({"role": "assistant", "content": "".join(text).strip(),
-                         **({"reasoning_content": "".join(reasoning).strip()} if reasoning else {}),
+                         **({"reasoning_content": svc._thinking_text(reasoning)} if reasoning else {}),
                          "tool_calls": [{"function": {"name": c.name, "arguments": c.arguments}} for c in calls]})
         # the name goes with the result: Glimmer's template refuses one without it, and Inkling's writes an empty header
         messages += [{"role": "tool", "name": c.name, "content": r} for c, r in zip(calls, results)]
