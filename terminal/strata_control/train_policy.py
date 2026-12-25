@@ -1247,8 +1247,8 @@ def _hook_hy4_gguf(ns: dict) -> None:
 
     def canonical(upstream):
         def canonical(name: object):
-            # `strata launch --model Q4_K_M` asks this before it looks at the catalog, and answers a name it knows with advice to get that build
-            # (strata_cli/launch/cmd.py).  While the family is not the train's no name is one of its builds, and the catalog's own answer follows.
+            # the catalog, setup and the download list ask this whether a name such as Q4_K_M is one of the family's builds.  While the family is
+            # not the train's no name is one of them.
             return upstream(name) if allowed_family(ns["FAMILY"]) else None
         return canonical
     _wrap(ns, "canonical", canonical)

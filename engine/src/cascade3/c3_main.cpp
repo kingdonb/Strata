@@ -236,7 +236,7 @@ constexpr long long kDefaultCtx = 131072;            // the config's context_len
 constexpr long long kElasticAutoCtx = 65536;
 constexpr double kDefaultExpertCacheMb = 4096.0;     // the serve default (the parity check's is 2048)
 constexpr double kDefaultVramExpertsMb = -1.0;       // -1: the pool fits the free VRAM (see the gpu section)
-constexpr char kC3EngineVersion[] = "0.1.95.1";      // what --version prints and the INFO engine= carries; the upstream engine lineage at the merged v0.2.43 (release.json engine_version 0.1.95) plus the fork's patch digit
+constexpr char kC3EngineVersion[] = "0.1.96.1";      // what --version prints and the INFO engine= carries; the upstream engine lineage at the merged v0.2.44 (release.json engine_version 0.1.96) plus the fork's patch digit
 
 // ---- exit paths ---------------------------------------------------------------
 
