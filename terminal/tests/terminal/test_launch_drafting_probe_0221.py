@@ -4,6 +4,8 @@ wants the measured choice, the engine is probed and the numbers are saved in the
 from __future__ import annotations
 
 import json
+import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -72,6 +74,16 @@ class ProbeWiring(unittest.TestCase):
         self.started.clear()
         self.run_probe(self.runner(cfg))                             # the second start of the same placement: no probe
         self.assertEqual(self.started, [])
+
+    @unittest.skipIf(os.name == "nt", "the mode bits do not decide who reads a file on Windows")
+    def test_the_numbers_go_into_a_config_only_its_owner_can_read(self):
+        """The launch config is written 0600 because it can hold the API key (write_private); the first start of a placement must leave it so."""
+        self.addCleanup(os.umask, os.umask(0o022))
+        r = self.runner(dict(CFG, api_key="k"))
+        os.chmod(self.path, 0o600)
+        self.run_probe(r)
+        self.assertEqual(self.saved()["drafting_probe"]["decision"], "on")
+        self.assertEqual(oct(stat.S_IMODE(self.path.stat().st_mode)), "0o600")
 
     def test_a_card_where_drafting_loses_is_saved_as_off(self):
         self.run_probe(self.runner(), {"off": {"code": 11.0, "chat": 11.0}, "on": {"code": 9.5, "chat": 6.3}})
