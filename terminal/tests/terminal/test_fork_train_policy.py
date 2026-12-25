@@ -213,7 +213,7 @@ class PolicyFile(PolicyCase):
         self.assertEqual((INKLING, NEMOCHONK, CASCADE, GLIMMER), (inkling_family.FAMILY, nemochonk_family.FAMILY, cascade3_family.FAMILY, glimmer_family.FAMILY))
         for repo in (inkling_family.STRATA_REPO, inkling_family.GSQ_REPO, inkling_family.UNSLOTH_REPO):
             self.assertIn(repo.lower(), tp.family(INKLING)["repos"])
-        for repo in (nemochonk_family.HF_REPO, nemochonk_family.ORIGINAL_REPO):
+        for repo in (nemochonk_family.HF_REPO, nemochonk_family.ORIGINAL_REPO, nemochonk_family.GSQRCO_REPO):
             self.assertIn(repo.lower(), tp.family(NEMOCHONK)["repos"])
         for repo in (cascade3_family.HF_REPO, cascade3_family.ORIGINAL_REPO):
             self.assertIn(repo.lower(), tp.family(CASCADE)["repos"])
@@ -225,7 +225,7 @@ class PolicyFile(PolicyCase):
         # and no other repository of those three owners: the list is exactly this (a Qwen, Hy4 or Ling repository of strata-engine or incoai is not the train's)
         listed = sorted(repo for fam in (INKLING, NEMOCHONK, CASCADE, GLIMMER) for repo in tp.family(fam)["repos_as_written"])
         self.assertEqual(listed, sorted([inkling_family.STRATA_REPO, inkling_family.GSQ_REPO, inkling_family.UNSLOTH_REPO, "thinkingmachines/Inkling-2-Mini",
-                                         *DRAFTER_REPOS, nemochonk_family.HF_REPO, nemochonk_family.ORIGINAL_REPO,
+                                         *DRAFTER_REPOS, nemochonk_family.HF_REPO, nemochonk_family.ORIGINAL_REPO, nemochonk_family.GSQRCO_REPO,
                                          cascade3_family.HF_REPO, cascade3_family.ORIGINAL_REPO,
                                          glimmer_family.GSQ_REPO, glimmer_family.UNSLOTH_REPO, glimmer_family.COMPANION_REPO]))
         self.assertEqual([repo for repo in listed if repo.lower().startswith("incoai/")], ["incoai/Inkling-2-Mini-DFlash2"])
@@ -2700,7 +2700,7 @@ class BakedCopy(unittest.TestCase):
         self.assertEqual(baked["own_families"], sorted([INKLING, NEMOCHONK, CASCADE, GLIMMER]))
         self.assertEqual(sorted({f for table in baked["tables"].values() for f in table}), sorted([INKLING, NEMOCHONK, CASCADE, GLIMMER]))       # setup.py's and tools/strata_mcp.py's tables
         self.assertEqual(sorted(k for k, v in baked["tables"].items() if v), ["strata_setup_for_mcp.CASCADE3_FAMILIES", "strata_setup_for_mcp.GLIMMER_FAMILIES", "strata_setup_for_mcp.INKLING_FAMILIES", "strata_setup_for_mcp.NEMOCHONK_FAMILIES"])
-        self.assertEqual(baked["sizes"][NEMOCHONK], ["Ultra", "Compact"])
+        self.assertEqual(baked["sizes"][NEMOCHONK], [*nemochonk_family.GSQRCO_BUILDS, "Ultra", "Compact"])
         self.assertEqual(baked["sizes"][INKLING], list(inkling_family.BUILD_ABOUT))
         self.assertEqual(baked["sizes"][CASCADE], list(cascade3_family.BUILD_ABOUT))
         # the menu holds glimmer_family.BUILDS (UNSLOTH_EXTENDED_BUILDS are legacy_models, off the menu) without the packs a third party made (upstream
@@ -2840,7 +2840,7 @@ class BakedCopy(unittest.TestCase):
         self.assertNotIn("CHiPS", hint["said"])
         nhint = self.program["nemochonk_hint"]
         self.assertIn("has no SQ-15 model file", nhint["said"], nhint["said"][-400:])
-        self.assertIn("choose: Ultra, Compact", nhint["said"])            # the offered NemoChonk builds only
+        self.assertIn("choose: " + ", ".join([*nemochonk_family.GSQRCO_BUILDS, "Ultra", "Compact"]), nhint["said"])            # the offered NemoChonk builds only
         self.assertNotIn("CHiPS", nhint["said"])
 
     def test_4_a_size_named_alone_goes_to_the_trains_family_and_a_short_option_is_written_out(self):
@@ -3192,7 +3192,7 @@ class BakedCopy(unittest.TestCase):
     def test_6_setups_hint_beside_a_gguf_names_only_the_trains_sizes(self):
         run = self.left["gguf"]
         self.assertEqual(run["code"], "exit 1", run)
-        self.assertIn("install Ultra or Compact (.strata) instead", run["said"])
+        self.assertIn("install GSQ-RCO-IQ3_S..IQ2_XXS (.gguf) or Compact / Ultra (.strata) instead", run["said"])
         self.assertNotIn("chips", run["said"].lower())
 
     def test_6_a_file_in_the_default_models_folder_decides_nothing(self):
@@ -3551,10 +3551,10 @@ class BakedCopy(unittest.TestCase):
         edits = [('BUILDS = OFFICIAL_BUILDS + CHIPS_BUILDS\n',
                   'ACME_BUILDS = ("Acme-Ultra",)                     # a made-up build from a made-up repository (acme-co/NemoChonk-ACME), added the way upstream would\n'
                   'BUILDS = OFFICIAL_BUILDS + CHIPS_BUILDS + ACME_BUILDS\n'),
-                 ('ALL_BUILDS = BUILDS + GSQRCO_BUILDS\n',
-                  'ACME_BUILD_ABOUT = {"Acme-Ultra": "' + self.ACME_ABOUT + '"}\nALL_BUILDS = BUILDS + GSQRCO_BUILDS + ACME_BUILDS\n'),
-                 ('ALL_BUILD_ABOUT = {**BUILD_ABOUT, **GSQRCO_BUILD_ABOUT}\nBUILD_ABOUT.update(GSQRCO_BUILD_ABOUT)',
-                  'ALL_BUILD_ABOUT = {**BUILD_ABOUT, **GSQRCO_BUILD_ABOUT, **ACME_BUILD_ABOUT}\nBUILD_ABOUT.update(GSQRCO_BUILD_ABOUT)\nBUILD_ABOUT.update(ACME_BUILD_ABOUT)')]
+                 ('ALL_BUILDS = GSQRCO_BUILDS + BUILDS\n',
+                  'ACME_BUILD_ABOUT = {"Acme-Ultra": "' + self.ACME_ABOUT + '"}\nALL_BUILDS = GSQRCO_BUILDS + BUILDS + ACME_BUILDS\n'),
+                 ('ALL_BUILD_ABOUT = {**GSQRCO_BUILD_ABOUT, **BUILD_ABOUT}\nBUILD_ABOUT.update(GSQRCO_BUILD_ABOUT)',
+                  'ALL_BUILD_ABOUT = {**GSQRCO_BUILD_ABOUT, **BUILD_ABOUT, **ACME_BUILD_ABOUT}\nBUILD_ABOUT.update(GSQRCO_BUILD_ABOUT)\nBUILD_ABOUT.update(ACME_BUILD_ABOUT)')]
         with self.edited_module("strata_control/nemochonk_family.py", edits):
             out = self.result(ACME, NEMOCHONK, "Acme-Ultra")
             gate = self.child("-m", "strata_control.train_policy", "--selftest", "--expect", "wolf")
@@ -3563,7 +3563,7 @@ class BakedCopy(unittest.TestCase):
         self.assertFalse(out["size_allowed"])
         self.assertIn("no model called", str(out["resolve"]).lower(), out["resolve"])
         self.assertEqual(out["program"][0], 2, out["program"])
-        self.assertEqual(out["menus"][NEMOCHONK], ["Ultra", "Compact"])               # (the menu is what it was, but for the made-up build)
+        self.assertEqual(out["menus"][NEMOCHONK], [*nemochonk_family.GSQRCO_BUILDS, "Ultra", "Compact"])               # (the menu is what it was, but for the made-up build)
         self.assertEqual(gate.returncode, 1, gate.stdout)
         self.assertIn("Acme-Ultra", gate.stdout)
         self.assertIn("nemochonk", gate.stdout)

@@ -130,7 +130,7 @@ HOOK_NEEDS = {
     "hy4_gguf": ("canonical", "FAMILY"),
     "glimmer_family": ("FAMILY", "BUILDS", "ALL_BUILDS", "EXTENDED_BUILDS", "BY", "resolve_build", "build_repo", "MODEL_FILES", "build_of_file", "local_model_in", "size_of"),
     "nemochonk_family": ("FAMILY", "BUILDS", "ALL_BUILDS", "resolve_build", "is_chips_build", "gguf_unsupported_words", "CHIPS_GGUF_UNSUPPORTED_WORDS", "GGUF_UNSUPPORTED_WORDS",
-                       "ALL_MODEL_FILES", "build_of_file", "local_model_in", "size_of"),
+                       "ALL_MODEL_FILES", "build_of_file", "local_model_in", "size_of", "GSQRCO_REPO", "GSQRCO_MODEL_FILES"),
     "catalog": ("Catalog", "Catalog.resolve"),
     "adopt": ("plan", "model_files"),
     "handover": ("find_target", "maybe_hand_over"),
@@ -344,7 +344,8 @@ def allowed_family(family_id: Any) -> bool:
 
 def size_repository(family_id: Any, size: Any) -> str | None:
     """The hub repository ("owner/name") a size of a family is fetched from, for the sizes whose repository upstream's family module names one by
-    one: every Muse-Glimmer build (glimmer_family.build_repo) and NemoChonk's CHiPS packs (nemochonk_family.CHIPS_REPO).  None for every other
+    one: every Muse-Glimmer build (glimmer_family.build_repo), NemoChonk's CHiPS packs (nemochonk_family.CHIPS_REPO) and its GSQ-RCO builds
+    (nemochonk_family.GSQRCO_REPO, upstream 0.2.42).  None for every other
     size: it comes from the family's own first sources.  Upstream 0.2.41 added packs made by a third party to both families; this is how the
     train tells them from the maker's.  The answer is read from upstream's modules, so a build upstream adds from one more repository is
     answered here with no change to this file.  HookError when upstream renamed what is read."""
@@ -354,7 +355,10 @@ def size_repository(family_id: Any, size: Any) -> str | None:
     try:
         from strata_control import glimmer_family, nemochonk_family
         if fid == nemochonk_family.FAMILY:
-            return nemochonk_family.CHIPS_REPO if nemochonk_family.is_chips_build(nemochonk_family.resolve_build(word) or word) else None
+            build = nemochonk_family.resolve_build(word) or word
+            if build in nemochonk_family.GSQRCO_MODEL_FILES:
+                return nemochonk_family.GSQRCO_REPO
+            return nemochonk_family.CHIPS_REPO if nemochonk_family.is_chips_build(build) else None
         if fid == glimmer_family.FAMILY:
             try:
                 return str(glimmer_family.build_repo(word)[0])
