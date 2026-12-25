@@ -225,6 +225,15 @@ class Order(Fake):
         self.assertEqual(len(urls), 2)                                # that host, then Hugging Face
         self.assertIn(":1001/", urls[1])
 
+    def test_a_host_with_two_addresses_is_measured_once(self):
+        self.setting("auto")
+        pin = {"kind": "http", "site": SITES[0], "base": "http://127.0.0.1:1001/models/o/r/resolve/pin", "files": {}}      # a pinned commit before the branch, both on Hugging Face
+        self.servers(*[mock.Mock(port=p) for p in (1001, 1002, 1003)], extra=[pin])
+        self.pace(huggingface=30 * MB, ai=28 * MB, cn=3 * MB)
+        order = [f"{pin['base']}/{NAME}"] + [f"http://127.0.0.1:{p}/models/o/r/resolve/x/{NAME}" for p in (1001, 1002, 1003)]
+        self.assertEqual(self.plan()[1], order)
+        self.assertEqual(self.measured, [order[0], *order[2:]])
+
 
 class Downloads(Fake):
     """qwen4_download with real (local) servers."""
@@ -477,6 +486,19 @@ class Rules(unittest.TestCase):
         self.assertEqual(DS.probe_sites(self.S, "modelscope"), ["modelscope.ai", "modelscope.cn"])
         self.assertEqual(DS.probe_sites(self.S, "auto"), list(SITES))
         self.assertEqual(DS.probe_sites(self.S[:1], "auto"), [])                 # one host: nothing to choose
+
+    def test_arrange_keeps_every_address_of_a_host_in_the_listed_order(self):
+        hf = [{"site": "huggingface", "base": f"https://hf.example/resolve/{r}"} for r in ("pin", "main")]
+        ai, cn = self.S[1:]
+        rates = {"huggingface": 9 * MB, "modelscope.ai": 1 * MB, "modelscope.cn": 20 * MB}
+        for setting in DS.CHOICES:
+            self.assertEqual(DS.arrange(hf, setting), hf, setting)
+            self.assertEqual(DS.probe_sites(hf, setting), [], setting)            # two addresses on one host: nothing to choose
+        self.assertEqual(DS.arrange(hf + [ai, cn], "huggingface", rates), hf + [ai, cn])
+        self.assertEqual(DS.arrange(hf + [ai, cn], "modelscope", rates), [cn, ai] + hf)
+        self.assertEqual(DS.arrange(hf + [ai, cn], "auto", rates), [cn] + hf + [ai])
+        self.assertEqual(DS.arrange([hf[0], ai, hf[1], cn], "auto"), hf + [ai, cn])      # one after the other, also when they are listed apart
+        self.assertEqual(DS.probe_sites(hf + [ai, cn], "auto"), list(SITES))      # each host once
 
     def test_a_probe_times_the_pace_after_a_warm_up(self):
         import threading

@@ -5,7 +5,8 @@ No network: the sources are fake, the measurement (download_source.measure) answ
 2. Automatic: Hugging Face first unless a ModelScope host is 1.25 times faster; a host that did not answer (modelscope.cn: 404 for this repo) is left out with no line;
 3. nothing answered (offline): the listed order and no line; a source set by hand (STRATA_NEMOCHONK_SOURCE) first and nothing measured; --source huggingface measures nothing;
 4. the measurement runs once per run, on the first big file; the tokenizer files take its order;
-5. nemochonk_fetch downloads from the first host with the others as mirrors, and a crawling first host hands over to the next.
+5. nemochonk_fetch downloads from the first host with the others as mirrors, and a crawling first host hands over to the next;
+6. a host that holds a file at two addresses (the GSQ-RCO files: a pinned commit, then the branch) is asked at both, in the listed order; it is measured once and never left for itself.
 
     python -m unittest tools.test_nemochonk_hosts
 """
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import sys
 import tempfile
@@ -31,6 +33,9 @@ BASES = {"huggingface.co": "https://huggingface.co/o/r/resolve/main", "modelscop
          "modelscope.ai": "https://www.modelscope.ai/models/o/r/resolve/master"}
 SHIPPED = [{"kind": "http", "site": s, "base": b, "files": {}} for s, b in BASES.items()]
 HOST = {"huggingface": "huggingface.co", "modelscope.cn": "www.modelscope.cn", "modelscope.ai": "www.modelscope.ai"}
+PIN, MAIN = (f"https://huggingface.co/o/r/resolve/{r}" for r in ("0" * 40, "main"))                    # one host, two addresses
+CN, AI = BASES["modelscope.cn"], BASES["modelscope.ai"]
+TWO_ON_ONE_HOST = [{"kind": "http", "site": s, "base": b, "files": {}} for s, b in (("huggingface.co", PIN), ("huggingface.co", MAIN), ("modelscope.cn", CN), ("modelscope.ai", AI))]
 
 
 class Hosts(unittest.TestCase):
@@ -41,7 +46,7 @@ class Hosts(unittest.TestCase):
         self.stack.enter_context(contextlib.redirect_stdout(self.out))
         self.stack.enter_context(mock.patch.object(setup, "_NEMO_RATES", {}))
         self.stack.enter_context(mock.patch.object(setup, "_NEMO_SAID", set()))
-        env = {k: v for k, v in os.environ.items() if k not in ("STRATA_SOURCE", "MODELSCOPE_ENDPOINT", F.SOURCE_ENV, "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN")}
+        env = {k: v for k, v in os.environ.items() if k not in ("STRATA_SOURCE", "MODELSCOPE_ENDPOINT", F.SOURCE_ENV, F.GSQRCO_SOURCE_ENV, "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN")}
         self.stack.enter_context(mock.patch.dict(os.environ, env, clear=True))
         self.stack.enter_context(mock.patch.object(F, "sources", lambda env=None, cfg=None, shipped=None: [dict(s) for s in self.listed]))
         self.listed = list(SHIPPED)
@@ -136,15 +141,15 @@ class Hosts(unittest.TestCase):
         self.assertEqual(self.measured, [])
         self.assertEqual(order, ["huggingface.co", "www.modelscope.cn", "www.modelscope.ai"])
 
-    def fetch(self, side_effect):
+    def fetch(self, side_effect, name=F.DMTP5_FILE):
         calls = []
 
         def dl(url, dst, what=None, **kw):
             calls.append((url, kw))
             return side_effect(url, dst, kw)
         with tempfile.TemporaryDirectory() as td, mock.patch.object(setup, "download", side_effect=dl), mock.patch.object(setup, "nemochonk_verify"):
-            got = setup.nemochonk_fetch(mock.Mock(gguf_dir=None), F.DMTP5_FILE, Path(td), False)
-            self.assertEqual(got.name, F.DMTP5_FILE)
+            got = setup.nemochonk_fetch(mock.Mock(gguf_dir=None), name, Path(td), False)
+            self.assertEqual(got.name, name)
         return calls
 
     def test_fetch_uses_the_fastest_host_with_the_others_as_mirrors(self):
@@ -166,6 +171,72 @@ class Hosts(unittest.TestCase):
         self.assertEqual([c[0].split("/")[2] for c in calls], ["huggingface.co", "www.modelscope.ai"])
         self.assertIsNone(calls[1][1]["switch_below"])
         self.assertIn("continuing from www.modelscope.ai", self.out.getvalue())
+
+    # ---- one host, two addresses ----
+    def shipped_gsqrco(self, name):
+        """The addresses of a GSQ-RCO file in the order data/nemochonk-sources.json lists them."""
+        return [f"{s['base']}/{name}" for s in json.loads(F.SOURCES_FILE.read_text(encoding="utf-8"))["gsqrco_sources"]]
+
+    def test_a_gsq_rco_file_is_asked_at_the_pinned_commit_then_at_main(self):
+        for word in DS.CHOICES:
+            self.setting(word)
+            for name in F.GSQRCO_MODEL_FILES.values():
+                with self.subTest(setting=word, name=name):
+                    want = self.shipped_gsqrco(name)
+                    self.assertIn(f"/resolve/{F.GSQRCO_REVISION}/", want[0])
+                    self.assertIn("/resolve/main/", want[1])
+                    srcs, mirrors, switch = setup.nemochonk_source_plan(name)
+                    self.assertEqual([F.urls_for(name, s)[0] for s in srcs], want)
+                    self.assertEqual(list(mirrors), want)
+                    self.assertIsNone(switch)
+        self.assertEqual(self.measured, [])                                         # one host: nothing to choose
+
+    def test_fetch_takes_a_gsq_rco_file_from_the_pinned_commit(self):
+        name = F.GSQRCO_MODEL_FILES["GSQ-RCO-IQ3_S"]
+        self.assertEqual([c[0] for c in self.fetch(lambda url, dst, kw: None, name)], self.shipped_gsqrco(name)[:1])
+
+    def test_fetch_falls_back_to_main_when_the_pinned_commit_is_gone(self):
+        name = F.GSQRCO_MODEL_FILES["GSQ-RCO-IQ3_S"]
+
+        def pin_gone(url, dst, kw):
+            if F.GSQRCO_REVISION in url:
+                raise SystemExit(1)
+        self.assertEqual([c[0] for c in self.fetch(pin_gone, name)], self.shipped_gsqrco(name))
+        self.assertIn("that source did not work; trying the next one", self.out.getvalue())
+
+    def test_beside_modelscope_both_addresses_stay_under_every_setting(self):
+        self.listed = TWO_ON_ONE_HOST
+        fast, slow = ({"huggingface.co": hf, "www.modelscope.cn": 5e6, "www.modelscope.ai": 90e6} for hf in (300e6, 20e6))
+        for word, paces, want in (("huggingface", fast, [PIN, MAIN, CN, AI]), ("modelscope", fast, [AI, CN, PIN, MAIN]), ("auto", fast, [PIN, MAIN, AI, CN]),
+                                  ("auto", slow, [AI, PIN, MAIN, CN]), ("auto", {}, [PIN, MAIN, CN, AI])):
+            with self.subTest(setting=word, paces=paces), mock.patch.object(setup, "_NEMO_RATES", {}):
+                self.setting(word)
+                self.paces = paces
+                self.assertEqual([s["base"] for s in setup.nemochonk_source_plan(F.DMTP5_FILE)[0]], want)
+
+    def test_a_host_with_two_addresses_is_measured_once_at_the_first(self):
+        self.listed = TWO_ON_ONE_HOST
+        self.paces = {"huggingface.co": 300e6, "www.modelscope.ai": 90e6}
+        self.hosts(F.DMTP5_FILE)
+        self.assertEqual([c.args[0] for c in setup.download_source.measure.call_args_list], [f"{b}/{F.DMTP5_FILE}" for b in (PIN, CN, AI)])
+        self.assertEqual(self.out.getvalue().count("Hugging Face 300.0 MB/s"), 1)
+
+    def test_a_crawling_host_is_not_left_for_its_own_second_address(self):
+        self.listed = TWO_ON_ONE_HOST
+        self.paces = {"huggingface.co": 300e6, "www.modelscope.ai": 280e6}
+
+        def first_slow(url, dst, kw):
+            if url.startswith(PIN):
+                raise setup.SourceTooSlow(1e6)
+        self.assertEqual([c[0] for c in self.fetch(first_slow)], [f"{b}/{F.DMTP5_FILE}" for b in (PIN, AI)])
+        self.assertIn("continuing from www.modelscope.ai", self.out.getvalue())
+
+    def test_no_switch_when_only_the_second_address_of_the_same_host_is_fast(self):
+        self.listed = TWO_ON_ONE_HOST
+        self.paces = {"huggingface.co": 300e6, "www.modelscope.ai": 1e6}            # ModelScope is not worth leaving for
+        order, _m, switch = self.hosts(F.DMTP5_FILE)
+        self.assertEqual(order, ["huggingface.co", "huggingface.co", "www.modelscope.ai"])
+        self.assertIsNone(switch)
 
 
 if __name__ == "__main__":
