@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 for p in (ROOT, ROOT / "tools"):
@@ -21,7 +23,7 @@ for p in (ROOT, ROOT / "tools"):
 
 from serve import glimmer_kind, nemochonk_kind  # noqa: E402
 from strata_cli.launch import adopt, catalog  # noqa: E402
-from strata_control import download_files, glimmer_family, glimmer_fit, model_delete, models, nemochonk_family, nemochonk_fit  # noqa: E402
+from strata_control import download_files, glimmer_family, glimmer_fit, model_delete, models, nemochonk_family, nemochonk_fit, provenance  # noqa: E402
 from tests.terminal.test_nemochonk_gguf_import import make_gguf  # noqa: E402
 
 
@@ -64,7 +66,7 @@ class KujirachanGlimmerTests(unittest.TestCase):
         self.assertFalse(glimmer_fit.plan(12, 32, build="GSQ-RCO-CHiPS-IQ3_S").use_dflash)
 
     def test_glimmer_delete_protects_shared_dflash_and_mmproj(self):
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"XDG_STATE_HOME": td, "LOCALAPPDATA": td}):
             root = Path(td)
             mdir = root / "models" / "glimmer"
             mdir.mkdir(parents=True)
@@ -74,6 +76,7 @@ class KujirachanGlimmerTests(unittest.TestCase):
             mmproj = mdir / glimmer_family.MMPROJ_FILE
             for p in (official, chips, dflash, mmproj):
                 p.write_bytes(b"GGUF" + b"\x00" * 64)
+                provenance.record_download(p)  # only files Strata downloaded are offered for deletion
 
             cfg_off = root / "strata-glimmer-gsq-rco-iq3_xxs.json"
             cfg_chips = root / "strata-glimmer-gsq-rco-chips-iq3_xxs.json"
@@ -152,7 +155,7 @@ class KujirachanNemochonkTests(unittest.TestCase):
             self.assertIn("CHiPS-Ultra", probs[0])
 
     def test_nemochonk_delete_protects_shared_dmtp5_and_vision(self):
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"XDG_STATE_HOME": td, "LOCALAPPDATA": td}):
             root = Path(td)
             mdir = root / "models" / "nemochonk"
             mdir.mkdir(parents=True)
@@ -162,6 +165,7 @@ class KujirachanNemochonkTests(unittest.TestCase):
             vis = mdir / nemochonk_family.VISION_FILE
             for p in (off, chips, dmtp, vis):
                 p.write_bytes(b"STRATA\x00\x01" + b"\x00" * 64)
+                provenance.record_download(p)  # only files Strata downloaded are offered for deletion
 
             cfg_off = root / "strata-nemochonk-ultra.json"
             cfg_chips = root / "strata-nemochonk-chips-ultra.json"

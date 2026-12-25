@@ -22,7 +22,7 @@ from serve import frontend, hy4_dialect, hy4_kind  # noqa: E402
 from serve.server_parts import http_api  # noqa: E402
 from strata_cli.launch import settings as S  # noqa: E402
 from strata_cli.launch.catalog import Computer  # noqa: E402
-from strata_control import engine_component as ec, hy4_family, hy4_fit, hy4_flash, hy4_gguf, model_delete  # noqa: E402
+from strata_control import engine_component as ec, hy4_family, hy4_fit, hy4_flash, hy4_gguf, model_delete, provenance  # noqa: E402
 from tests.terminal.test_models import gguf_fixture  # noqa: E402
 
 
@@ -286,6 +286,14 @@ class SafeSharedShard2DeleteTests(unittest.TestCase):
             "arch": "hy4-flash",
             "args": ["--native", str(q4_s1), "--engram", str(q4_s2), "--draft-model", str(dfly), "--vision-shard", str(vis)],
         }), encoding="utf-8")
+        state = str(root / "state")                      # the download record is kept here, not in the real state folder
+        env = mock.patch.dict(os.environ, {"XDG_STATE_HOME": state, "LOCALAPPDATA": state})
+        env.start()
+        self.addCleanup(env.stop)
+        for f in (iq2_s1, q4_s1, iq2_s2, dfly, vis):
+            provenance.record_download(f)
+        if link_mode == "hardlink":                      # setup's finish mark on the file it linked (test_the_linked_shard_goes_with_the_last_build)
+            q4_s2.with_name(q4_s2.name + ".done").write_text("shared", encoding="utf-8")
         return home, cfg_iq2, cfg_q4, iq2_s1, q4_s1, iq2_s2, q4_s2, dfly, vis
 
     def test_delete_one_quant_preserves_hardlinked_shared_shard2_and_companions(self):
@@ -319,6 +327,22 @@ class SafeSharedShard2DeleteTests(unittest.TestCase):
             self.assertFalse(q4_s2.exists())
             self.assertFalse(dfly.exists())
             self.assertFalse(vis.exists())
+
+    def test_the_linked_shard_goes_with_the_last_build(self):
+        """Setup links the 59 GiB Shard 2 of a second build to the first one's. It is Strata's file too: when the first build is gone, deleting the last one frees it."""
+        import setup
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            home, _cfg_iq2, cfg_q4, iq2_s1, _q4_s1, iq2_s2, q4_s2, _dfly, _vis = self._setup_two_quants(root, "hardlink")
+            q4_s2.with_name(q4_s2.name + ".done").unlink()
+            q4_s2.unlink()
+            with mock.patch.object(hy4_gguf, "find_existing_shard2", lambda folder, **kw: iq2_s2), mock.patch.object(setup, "download", side_effect=AssertionError("it is linked, not downloaded")):
+                self.assertEqual(setup.hy4_gguf_fetch(None, q4_s2.name, q4_s2.parent, False, build="Q4_K_M"), q4_s2)
+            self.assertTrue(os.path.samefile(iq2_s2, q4_s2))
+            iq2_s1.unlink()
+            iq2_s2.unlink()                              # the first build was deleted meanwhile
+            plan = model_delete.plan_delete(cfg_q4, all_configs=[cfg_q4], managed_roots=[root / "models"])
+            self.assertIn(q4_s2.name, {p.name for p in plan["disk_files"]})
 
     def test_delete_one_quant_preserves_same_path_shared_shard2(self):
         with tempfile.TemporaryDirectory() as d:
