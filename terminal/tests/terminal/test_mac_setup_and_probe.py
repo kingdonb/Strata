@@ -3,6 +3,7 @@ M1: `setup.py --family deepseek41` (or a DeepSeek model name) on a Mac printed n
     retired names are now checked before the Mac hand-over: the same sentence and exit 2 as on Linux and Windows.
 M2: a plan on a Mac read the IOKit registry (`ioreg`) six times; the registry's static facts are read once per process and a Mac's card memory
     is the Metal working set, so one read is left.
+Beside M1, which setup a Mac run is handed to: --family decides, a size name that two families share does not.
 Both run anywhere: the Mac is named with sys.platform and the probes are counted, nothing real is started."""
 
 from __future__ import annotations
@@ -34,6 +35,48 @@ class RetiredNamesOnAMac(unittest.TestCase):
                 mock.patch.object(setup, "CONTROL", False), mock.patch.object(setup, "mac_setup", return_value=0) as mac:
             self.assertEqual(setup.main(), 0)
         mac.assert_called_once_with(["--yes"])
+
+    def road(self, *argv):
+        """The setup a Mac run with these words is handed to.  Each one is a stand-in that ends the run; the PC's steps end at the first thing they look up."""
+        import setup
+
+        class Taken(Exception):
+            pass
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(sys, "argv", ["setup.py", "--setup", *argv, "--yes"]))
+            stack.enter_context(mock.patch.object(setup.sys, "platform", "darwin"))
+            stack.enter_context(mock.patch.object(setup, "CONTROL", False))
+            stack.enter_context(mock.patch.object(setup, "move_over_old_layout", return_value=[]))      # never the files of the clone the test runs in
+            stack.enter_context(mock.patch.object(setup, "feed_models_setup", return_value=None))       # nor the network
+            for name in ("mac_setup", "mac_inkling_setup", "mac_glimmer_setup", "mac_qwen4_setup", "installed_configs"):
+                stack.enter_context(mock.patch.object(setup, name, side_effect=Taken(name)))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            with self.assertRaises(Taken) as taken:
+                setup.main()
+        return {"installed_configs": "the steps for a PC"}.get(str(taken.exception), str(taken.exception))
+
+    def test_the_family_decides_before_a_size_name_two_families_share(self):
+        for argv, want in (
+                (("--family", "unsloth"), "mac_setup"),
+                (("--family", "unsloth", "--model", "UD-Q5_K_XL"), "mac_setup"),
+                (("--family", "unsloth", "--model", "UD-Q4_K_XL"), "mac_setup"),               # these five are sizes of Inkling-2-Mini too
+                (("--family", "unsloth", "--model", "UD-Q3_K_XL"), "mac_setup"),
+                (("--family", "unsloth", "--model", "UD-Q2_K_XL"), "mac_setup"),
+                (("--family", "unsloth", "--model", "UD-IQ3_XXS"), "mac_setup"),
+                (("--family", "unsloth", "--model", "UD-IQ1_M"), "mac_setup"),
+                (("--family=unsloth", "--model=UD-Q4_K_XL"), "mac_setup"),
+                (("--family", "qwen36", "--model", "UD-Q4_K_XL"), "mac_setup"),                # (as --family qwen36 alone: the Mac setup names the families it has)
+                (("--family", "qwen4-test", "--model", "Q4_K_M"), "mac_setup"),                # a family of the signed feed, with a size name of Hy4-Flash
+                (("--family", "glimmer"), "mac_glimmer_setup"),
+                (("--family", "glimmer", "--model", "GSQ-RCO-IQ3_XXS"), "mac_glimmer_setup"),  # Inkling-2-Mini has no such size
+                (("--family", "glimmer", "--model", "GSQ-RCO-IQ3_S"), "mac_glimmer_setup"),
+                (("--family", "glimmer", "--model", "UD-Q4_K_XL"), "mac_glimmer_setup"),
+                (("--family", "inkling-2-mini", "--model", "UD-Q4_K_XL"), "mac_inkling_setup"),
+                (("--family", "qwen4-35b-a3b", "--model", "UD-Q4_K_XL"), "mac_qwen4_setup"),
+                (("--model", "UD-Q4_K_XL"), "mac_inkling_setup"),                              # no family: the size alone decides, as before
+                (("--model", "UD-Q5_K_XL"), "mac_setup")):
+            with self.subTest(argv=" ".join(argv)):
+                self.assertEqual(self.road(*argv), want)
 
 
 REGISTRY = ('+-o AGXAcceleratorG16X  <class AGXAcceleratorG16X>\n    "model" = "Apple M5 Max"\n'
