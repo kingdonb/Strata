@@ -1902,12 +1902,12 @@ class Strata:
                 if d.is_dir():
                     for c in sorted(d.iterdir()):
                         if c.is_dir():
-                            ggufs = list(c.glob("*.gguf"))
+                            files = [*c.glob("*.gguf"), *c.glob("*.strata")]
                             entry = {"folder": str(c), "size_gb": dir_size_gb(c)}
                             if sub == "models":
-                                entry["complete"] = bool(ggufs) and all(
-                                    g.with_name(g.name + ".done").exists() for g in ggufs)
-                                entry["downloading"] = bool(list(c.glob("*.part")))
+                                entry["downloading"] = any(c.glob("*.part")) or any(c.glob("*.joining"))      # .joining: a file that comes in parts, not whole yet
+                                entry["complete"] = bool(files) and not entry["downloading"] and all(
+                                    f.with_name(f.name + ".done").exists() for f in files)
                             items.setdefault(sub, []).append(entry)
         mtp = data / "mtp" / "rt" / "experts.bin"
         usage = self.disk_usage()
