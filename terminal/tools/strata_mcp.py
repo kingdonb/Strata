@@ -3832,16 +3832,33 @@ class Tools:
             why = (f"port {s.host['port']} is the Strata server this chat runs on, and this is its model: {verb} it here would take it from "
                    "under this answer. The person stops the server first, with `strata launch --stop` in a terminal")
         else:
-            served = s.read_config(config).get("model_name")
-            port = next((x["port"] for x in s.probe_many(s.ports(None), deep=False)
-                         if served and x and x.get("model") == served and x.get("loaded") is not False), None)
-            if port:
-                why = f"the Strata server on port {port} runs this model: stop it first"
-            elif s.host:
-                why = f"{verb} a model is not done from this chat: the server that runs its tools cannot tell whether a person agreed"
+            try:
+                self.check_not_running(config)
+            except ToolError as e:
+                why = str(e)
             else:
-                return
+                if not s.host:
+                    return
+                why = f"{verb} a model is not done from this chat: the server that runs its tools cannot tell whether a person agreed"
         raise ToolError(why + (". " + self.by_hand(name, config) if s.host else ""))
+
+    def check_not_running(self, config: Path) -> None:
+        """Refuse to delete or reset a model that is running, also when `strata launch`, the app or a start script started it.
+        Another model may run, and a server whose model is unloaded holds none of its files."""
+        from strata_control import engine_update
+        s = self.s
+        name = s.read_config(config).get("model_name")
+        records = engine_update.running_models()
+        managed = [m.port for m in records if m.name == name and m.state != "failed"]      # (also one that is still loading, or on a port no run config names)
+        ports = dict.fromkeys(s.ports(None) + [p for p in managed if p])
+        servers = [x for x in s.probe_many(list(ports), deep=False) if x and not x.get("other")]
+        loaded = {x["port"]: x.get("loaded") is not False for x in servers if x.get("model") == name}
+        running = [p for p, on in loaded.items() if on] + [p for p in managed if loaded.get(p, True)]
+        if running:
+            raise ToolError("this model is running" + (f" on port {running[0]}" if running[0] else "") + ": stop it first")
+        own = s.tracked_server()
+        if not servers and (not own or own.get("ended")) and any(m.kind == "server" for m in records):      # a start script loads its model before the port answers
+            raise ToolError("a Strata server is starting, or runs on a port that is not known here: stop it first")
 
     # ---- strata_scan (strata_control/model_scan.py: read only)
     def strata_scan(self, path, verify="size", dest=None, pictures=True, draft=True, loop=False) -> dict:
