@@ -1660,7 +1660,7 @@ class Strata:
             return {}
 
     # ---- what a model owns on disk (Delete, and the per-model disk usage in Storage)
-    FILE_FLAGS = ("--native", "--ple-gguf", "--embd-gguf", "--native-dense-gguf", "--model", "--vision", "--loop-adapter", "--loop-file", "--dmtp5", "--tokenizer")      # (a .strata build names its model with --model, its picture reader after --vision, its Loop file after --loop-adapter / --loop-file; a bare --vision names nothing)
+    FILE_FLAGS = ("--native", "--ple-gguf", "--embd-gguf", "--native-dense-gguf", "--model", "--vision", "--loop-adapter", "--loop-file", "--dmtp5", "--tokenizer", "--engram")      # (a .strata build names its model with --model, its picture reader after --vision, its Loop file after --loop-adapter / --loop-file, Hy4-Flash's Engram after --engram; a bare --vision names nothing)
     DIR_FLAGS = ("--pack", "--mtp")
     CONFIG_PATH_KEYS = ("qwen4_mtp", "qwen4_loop", "ling32_mtp", "nemochonk_dmtp5", "nemochonk_vision")      # a file or folder a run config names in a key of its own (the draft layer and the Loop of a Qwen4 build, Ling's draft layer): part of the model's files too
 
