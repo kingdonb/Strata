@@ -645,9 +645,9 @@ class TruncateHistoryThinkingBridge(unittest.TestCase):
     def test_the_bridge_is_applied_at_the_template_not_in_the_kwargs(self):
         from serve.frontend import preserve_kwargs
         self.assertEqual(preserve_kwargs({"preserve_thinking": True}),
-                         {"preserve_thinking": True, "preserve_reasoning": True})
+                         {"preserve_thinking": True, "preserve_reasoning": True, "preserved_thinking": True})
         self.assertEqual(preserve_kwargs({"preserve_thinking": False, "truncate_history_thinking": "true"}),
-                         {"preserve_thinking": False, "preserve_reasoning": False,
+                         {"preserve_thinking": False, "preserve_reasoning": False, "preserved_thinking": False,
                           "truncate_history_thinking": True})
         self.assertEqual(preserve_kwargs({"truncate_history_thinking": "false"}),
                          {"truncate_history_thinking": False})
