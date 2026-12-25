@@ -187,6 +187,11 @@ def site_of(src: dict) -> str:
     return str((src or {}).get("site") or "").strip().lower()
 
 
+def sites_of(sources: list) -> list:
+    """The tagged hosts of `sources`, each once, in the listed order (one host may hold a file at two addresses: a pinned commit, then the branch)."""
+    return list(dict.fromkeys(site_of(s) for s in sources if site_of(s)))
+
+
 def is_modelscope(site: str) -> bool:
     return site.startswith(SITE_MS)
 
@@ -207,7 +212,7 @@ def with_endpoint(sources: list, endpoint: str | None) -> list:
 def probe_sites(sources: list, setting: str) -> list:
     """The sites worth measuring for this setting: Automatic measures every tagged host; ModelScope measures its own sites (when it has more than one:
     which of them is faster is the only question); Hugging Face measures nothing (its order is fixed, ModelScope after it as the fallback)."""
-    sites = [site_of(s) for s in sources if site_of(s)]
+    sites = sites_of(sources)
     if setting == "auto":
         return sites if len(sites) > 1 else []
     if setting == "modelscope":
@@ -220,11 +225,10 @@ def arrange(sources: list, setting: str, rates: dict | None = None) -> list:
     """The sources in the order they are tried: the untagged ones (set by hand) first, in their order; then the tagged hosts.
     huggingface: Hugging Face, then the ModelScope sites.  modelscope: the ModelScope sites (by measured pace, else as listed), then Hugging Face.
     auto: every tagged host by measured pace (`rank`; Hugging Face keeps first place unless another is AUTO_WINS_BY times faster); not measured: as listed
-    (Hugging Face first)."""
+    (Hugging Face first).  A host with more than one address keeps them all, one after the other in the listed order."""
     rates = rates or {}
     custom = [s for s in sources if not site_of(s)]
-    tagged = {site_of(s): s for s in sources if site_of(s)}
-    listed = list(tagged)
+    listed = sites_of(sources)
     hf = [s for s in listed if not is_modelscope(s)]
     ms = [s for s in listed if is_modelscope(s)]
     if setting == "huggingface":
@@ -233,7 +237,7 @@ def arrange(sources: list, setting: str, rates: dict | None = None) -> list:
         order = rank(rates, ms) + hf
     else:
         order = rank(rates, listed, home=SITE_HF)
-    return custom + [tagged[s] for s in order]
+    return custom + [s for site in order for s in sources if site_of(s) == site]
 
 
 def switch_below(rates: dict, ordered: list) -> float | None:
