@@ -76,6 +76,16 @@ class ToolArgumentTypes(unittest.TestCase):
                 with self.subTest(declared=declared, value=value):
                     self.check_value(declared, value, value)
 
+    def test_an_optional_string_keeps_its_text(self):
+        string, null = {"type": "string"}, {"type": "null"}
+        for declared in (["string", "null"], ["null", "string"], {"anyOf": [string, null]}, {"oneOf": [null, string]}):
+            for value in ('{"a":1}', "[1, 2]", "10", "1.10", "true", "False", "None", '"10"', "  true  ", ""):
+                with self.subTest(declared=declared, value=value):
+                    self.check_value(declared, value, value)
+            self.check_value(declared, "null", None)
+        # With another type in the union the text is still read as JSON first.
+        self.check_value(["string", "object", "null"], '{"a":1}', {"a": 1})
+
     def test_untyped_and_structured(self):
         for declared in (None, {}):
             for value, expected in (('{"a":1}', {"a": 1}),
