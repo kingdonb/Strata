@@ -76,7 +76,7 @@ from strata_control import netpolicy
 
 tls.install()      # #3722: HTTPS checks the server against the operating system's certificates (what Chrome and curl.exe do)
 from strata_control import atomic
-from strata_control import private_config      # kingdonb fork: run configs with a key stay owner-only
+from strata_control import private_config
 from strata_control import prepared_files
 from strata_control import drafter_source
 from strata_control import state_epoch
@@ -4677,11 +4677,11 @@ def migrate_run_configs(folder) -> list:
         if new is None:
             continue
         try:
-            private_config.copy_keeping_mode(path, path.with_name(path.name + ".bak"))
+            private_config.prepare(path.with_name(path.name + ".bak"), path)
+            shutil.copyfile(path, path.with_name(path.name + ".bak"))
             tmp = path.with_name(path.name + ".tmp")
-            private_config.create_private(tmp, path, new)   # kingdonb fork
+            private_config.prepare(tmp, path, new)
             tmp.write_text(json.dumps(new, indent=1), encoding="utf-8")
-            private_config.chmod_for(tmp, path, new)        # kingdonb fork, as write_config
             atomic.replace(tmp, path)
             moved.append(path.name)
         except OSError:
@@ -8287,9 +8287,8 @@ def write_config(path: Path, cfg: dict):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    private_config.create_private(tmp, path, cfg)     # kingdonb fork
+    private_config.prepare(tmp, path, cfg)             # it can hold the API key: readable by its owner only
     tmp.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
-    private_config.chmod_for(tmp, path, cfg)          # kingdonb fork: a key stays owner-only, and a rewrite never widens the mode
     atomic.replace(tmp, path)
     _RUN_CONFIGS.append(Path(path))
 
@@ -8690,7 +8689,8 @@ def write_setup_config(cfg_path: Path, cfg: dict, source: Path | None = None, ex
     if cfg_path.is_file() and old != cfg:
         bak = cfg_path.with_name(cfg_path.name + ".bak")
         try:
-            private_config.copy_keeping_mode(cfg_path, bak)   # kingdonb fork: the copy keeps the config's mode
+            private_config.prepare(bak, cfg_path)
+            shutil.copyfile(cfg_path, bak)
         except OSError as e:
             warn(f"could not keep a copy of the earlier {cfg_path.name} ({e.strerror or e})")
             bak = None
@@ -8723,7 +8723,8 @@ def write_fork_config(a, cfg_path: Path, cfg: dict, source: Path | None = None) 
     if old and not cfg_path.is_file():                 # taken over from another file: a copy of that one goes first, so the new one has its mode and is never more readable
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = cfg_path.with_name(cfg_path.name + ".tmp")
-        private_config.copy_keeping_mode(old_path, tmp)
+        private_config.prepare(tmp, old_path)
+        shutil.copyfile(old_path, tmp)
         atomic.replace(tmp, cfg_path)                  # whole or not at all, as write_config
     cfg.setdefault(user_args.USER_KEY, [])             # carry_user_args fills it or takes it out, and names what it kept: carry_over must not call the whole list kept
     write_setup_config(cfg_path, cfg)
@@ -13177,9 +13178,8 @@ def qwen4_update_tier(cfg_path: Path, *, fetch=None, free_bytes=None, running=No
     if res.get("updated") and result_cfg and not was_main:                  # q4-lite -> main: the config now names the converted model (written whole, then moved over the old one)
         try:
             tmp = Path(cfg_path).with_name(Path(cfg_path).name + ".new")
-            private_config.create_private(tmp, cfg_path, result_cfg)   # kingdonb fork
+            private_config.prepare(tmp, cfg_path, result_cfg)
             tmp.write_text(json.dumps(result_cfg, indent=2), encoding="utf-8")
-            private_config.chmod_for(tmp, cfg_path, result_cfg)        # kingdonb fork
             os.replace(tmp, cfg_path)
             res["route_changed"] = True
         except OSError as e:

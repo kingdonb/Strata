@@ -3897,7 +3897,7 @@ class Runner:
             args = inkling_kind.engine_args(cfg, exe, announce=False)
             self.emit("start", "Measuring whether drafting makes this model faster on this computer (two short runs; once for this setup)…", None)
             inkling_probe.probe_run_config(cfg, exe, args, env=child_env(cfg), cwd=cfg.get("cwd"))
-            write_private(Path(self.config_path), cfg)       # kingdonb fork: it can hold the API key, as when it was written first
+            write_private(self.config_path, cfg)
         except Exception as e:                               # noqa: BLE001 - a measurement is never a reason to stop a launch
             self.emit("start", f"The drafting measurement could not be made ({type(e).__name__}: {e}); drafting stays off.", None, level="warn")
 
