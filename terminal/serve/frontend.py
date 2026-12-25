@@ -2300,9 +2300,12 @@ def coerce_value(value: str, declared, notes: list | None = None):
     """A non-string parameter's text -> its value by the tool's declared type: JSON when it parses; else an array or an
     object read with lenient_json (a note says so in `notes`); else the text itself, as before.  An array or object that
     arrived as a JSON string of itself is decoded once more.  #5493: a declared non-string parameter written empty or as
-    a null placeholder (null / None) is null when its type allows null, else _SKIP (left out, not sent as the text)."""
+    a null placeholder (null / None) is null when its type allows null, else _SKIP (left out, not sent as the text).
+    An optional string (string or null) keeps its text as a string does; only the bare word null is null."""
     if declared == "string" or declared == ["string"]:
         return value
+    if declared in (["string", "null"], ["null", "string"]):       # as muse_dialect reads it (#10887)
+        return None if value.strip() == "null" else value
     boolean = declared == "boolean" or (isinstance(declared, list) and "boolean" in declared and "string" not in declared)
     if boolean and value.strip().lower() in ("true", "false"):
         return value.strip().lower() == "true"         # #5979: the model's Python spelling (True / False) of a declared boolean is the boolean
