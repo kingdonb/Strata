@@ -519,6 +519,10 @@ def _fetch_glimmer(config: Path, cfg: dict, foot: "discovery.Footprint", *, data
         if last_err is not None:
             raise PicturesError("failed", f"{WORDS['failed']} Try again; it continues where it stopped.", str(last_err)) from None
         os.replace(partial, out)
+        try:
+            _mark(out).write_text(f"sha256 {sha}" if sha else "downloaded", encoding="utf-8")      # Strata's own download: Delete asks for this sign
+        except OSError:
+            pass
         found, fetched = out, True
     report("The picture files are ready.", size, size)
     return {"mmproj": str(found), "vision": None, "fetched": fetched, "note": "", "data_dir": str(data) if data else None, "family": glimmer_family.FAMILY}
