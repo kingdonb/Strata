@@ -76,6 +76,7 @@ from strata_control import netpolicy
 
 tls.install()      # #3722: HTTPS checks the server against the operating system's certificates (what Chrome and curl.exe do)
 from strata_control import atomic
+from strata_control import private_config
 from strata_control import prepared_files
 from strata_control import drafter_source
 from strata_control import state_epoch
@@ -4676,8 +4677,10 @@ def migrate_run_configs(folder) -> list:
         if new is None:
             continue
         try:
+            private_config.prepare(path.with_name(path.name + ".bak"), path)
             shutil.copyfile(path, path.with_name(path.name + ".bak"))
             tmp = path.with_name(path.name + ".tmp")
+            private_config.prepare(tmp, path, new)
             tmp.write_text(json.dumps(new, indent=1), encoding="utf-8")
             atomic.replace(tmp, path)
             moved.append(path.name)
@@ -8284,6 +8287,7 @@ def write_config(path: Path, cfg: dict):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
+    private_config.prepare(tmp, path, cfg)             # it can hold the API key: readable by its owner only
     tmp.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
     atomic.replace(tmp, path)
     _RUN_CONFIGS.append(Path(path))
@@ -8673,6 +8677,7 @@ def write_setup_config(cfg_path: Path, cfg: dict, source: Path | None = None, ex
     if cfg_path.is_file() and old != cfg:
         bak = cfg_path.with_name(cfg_path.name + ".bak")
         try:
+            private_config.prepare(bak, cfg_path)
             shutil.copyfile(cfg_path, bak)
         except OSError as e:
             warn(f"could not keep a copy of the earlier {cfg_path.name} ({e.strerror or e})")
@@ -13123,6 +13128,7 @@ def qwen4_update_tier(cfg_path: Path, *, fetch=None, free_bytes=None, running=No
     if res.get("updated") and result_cfg and not was_main:                  # q4-lite -> main: the config now names the converted model (written whole, then moved over the old one)
         try:
             tmp = Path(cfg_path).with_name(Path(cfg_path).name + ".new")
+            private_config.prepare(tmp, cfg_path, result_cfg)
             tmp.write_text(json.dumps(result_cfg, indent=2), encoding="utf-8")
             os.replace(tmp, cfg_path)
             res["route_changed"] = True

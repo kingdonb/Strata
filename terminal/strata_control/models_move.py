@@ -26,6 +26,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from strata_control import private_config
+
 ITEMS = ("models", "packs", "mtp")
 STATE_FILE = "models-move.json"
 MARGIN = 1.05                       # room beside the files themselves: 5 %
@@ -353,6 +355,7 @@ def repoint_config(cfg_file: Path, old: Path, new: Path) -> bool:
     if fixed == cfg:
         return False
     tmp = cfg_file.with_name(cfg_file.name + ".move-tmp")
+    private_config.prepare(tmp, cfg_file, fixed)       # it can hold the API key: readable by its owner only
     tmp.write_text(json.dumps(fixed, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, cfg_file)
     return True

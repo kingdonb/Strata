@@ -44,6 +44,8 @@ td.log
 /run-*.sh
 /terminal/strata-*.json
 /strata-*.json
+/terminal/strata-*.json.*
+/strata-*.json.*
 /terminal/strata-*.log
 /strata-*.log
 /terminal/build-strata.bat

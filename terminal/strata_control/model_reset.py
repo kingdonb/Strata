@@ -19,6 +19,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from strata_control import private_config
+
 #: keys of a run config the app and the Control capture or compute and that survive a setup run (`ui_*` and the Expert panel's own keys): listed in `was`, gone with the config
 EXPERT_KEYS = ("parallel", "drafting", "mtp", "ling_mtp", "ling_skip", "q4_mtp", "qwen4_mtp_mode", "q4_loop", "vram_elastic", "lazy_load", "idle_unload_s", "layer_split", "gpu_order",
                "prompt_cache_spread", "effort", "thinking", "reasoning_budget_tokens", "fit_max_tokens", "vision_tokens", "vision_min_tokens", "sampling", "vram_reserve_mib")
@@ -139,6 +141,7 @@ def apply(config_path: Path, *, setup_module: Any, presets_module: Any = None, p
     removed, failed = [], []
     if config_path.is_file():
         try:
+            private_config.prepare(backup, config_path)        # it can hold the API key: readable by its owner only
             backup.write_bytes(config_path.read_bytes())
             p["backup"] = str(backup)
         except OSError as e:
