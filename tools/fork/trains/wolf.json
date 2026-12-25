@@ -62,7 +62,7 @@
   "sources": {
    "terminal/data/qwen4-sources.json": {"set": {"released": false, "sources": []}},
    "terminal/data/ling32-sources.json": {"set": {"released": false, "sources": []}},
-   "terminal/data/hy4-sources.json": {"set": {"sources": []}},
+   "terminal/data/hy4-sources.json": {"set": {"sources": [], "companion_sources": []}},
    "terminal/data/nemochonk-sources.json": {
     "keep_hosts": ["huggingface.co"],
     "set": {

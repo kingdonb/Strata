@@ -731,7 +731,8 @@ class BakeTrain(Scratch):
             doc = json.loads(self.text(rel))
             self.assertIs(doc["released"], False)
             self.assertEqual(doc["sources"], [])
-        self.assertEqual(json.loads(self.text("terminal/data/hy4-sources.json"))["sources"], [])
+        hy4 = json.loads(self.text("terminal/data/hy4-sources.json"))
+        self.assertEqual((hy4["sources"], hy4["companion_sources"]), ([], []))        # companion_sources: Hy4.1-Flash's drafter and picture reader (upstream 0.2.43)
         nemo = json.loads(self.text("terminal/data/nemochonk-sources.json"))
         self.assertIs(nemo["released"], True)
         self.assertEqual([s["base"] for s in nemo["sources"]], ["https://huggingface.co/strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata/resolve/main"])
@@ -803,13 +804,14 @@ print(json.dumps({
         self.assertEqual((said["glimmer_third"], said["glimmer_own"]), ([False], [True]))
 
     def test_the_switched_sources_are_read_as_switched_by_upstreams_readers(self):
-        from strata_control import hy4_family, ling32_family, nemochonk_family, qwen4_family
+        from strata_control import hy4_family, hy4_gguf, ling32_family, nemochonk_family, qwen4_family
         data = self.tree / "terminal" / "data"
         self.assertFalse(qwen4_family.released(data / "qwen4-sources.json"))
         self.assertEqual(qwen4_family.sources({}, {}, data / "qwen4-sources.json"), [])
         self.assertFalse(ling32_family.released(data / "ling32-sources.json"))
         self.assertEqual(ling32_family.sources({}, {}, data / "ling32-sources.json"), [])
         self.assertEqual(hy4_family.sources({}, {}, data / "hy4-sources.json"), [])
+        self.assertEqual(hy4_gguf.companion_sources({}, data / "hy4-sources.json"), [])
         self.assertTrue(nemochonk_family.released(data / "nemochonk-sources.json"))
         self.assertEqual([urllib_host(s["base"]) for s in nemochonk_family.sources({}, {}, data / "nemochonk-sources.json")], ["huggingface.co"])
 
