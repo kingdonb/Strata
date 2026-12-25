@@ -12478,7 +12478,7 @@ def qwen4_repo_rates(srcs: list, sites: list, name: str, subdir: str, size: int 
         return {}
     need = [s for s in sites if s not in _REPO_RATES]
     if need and size and size >= REPO_PROBE_MIN:
-        by_site = {download_source.site_of(s): s for s in srcs if download_source.site_of(s)}
+        by_site = {download_source.site_of(s): s for s in reversed(srcs) if download_source.site_of(s)}      # a host's first address: the one that is tried first
         say("  Download source: measuring " + ", ".join(download_source.SITE_NAMES.get(s, s) for s in need) + " for a few seconds ...")
         for site in need:
             urls = qwen4_family.urls_for(name, by_site[site], subdir)
@@ -12503,7 +12503,7 @@ def qwen4_repo_plan(name: str, subdir: str = "", size: int | None = None) -> tup
         if download_source.site_of(src):
             hosted += found
     first = download_source.site_of(ordered[0]) if ordered else ""
-    sites = [download_source.site_of(s) for s in ordered if download_source.site_of(s)]
+    sites = download_source.sites_of(ordered)
     switch = download_source.switch_below(rates, sites) if first and rates and len(sites) > 1 and rates.get(first) else None
     said = (choice, tuple(sites), tuple(sorted((k, round(v or 0)) for k, v in rates.items())))
     if sites and said not in _REPO_SAID:
@@ -17120,10 +17120,10 @@ def nemochonk_fetch(a, name: str, folder: Path, own: bool) -> Path:
     if not srcs:
         fail(f"no download source for {name} is configured", f"put the file in {dst.parent} (or set {nemochonk_family.SOURCE_ENV} to a base URL that holds it) and run this again")
     dst.parent.mkdir(parents=True, exist_ok=True)
-    last = None
+    last, left = None, None                            # left: the host that was left for its pace
     for i, src in enumerate(srcs):
         urls = nemochonk_family.urls_for(name, src)
-        if not urls:
+        if not urls or (left and download_source.site_of(src) == left):      # (another address on that host is no faster)
             continue
         try:
             with next_source_follows(i + 1 < len(srcs)):
@@ -17131,7 +17131,8 @@ def nemochonk_fetch(a, name: str, folder: Path, own: bool) -> Path:
                 nemochonk_verify(dst, name, own)
             return dst
         except SourceTooSlow as e:                     # another host was measured faster: the same file goes on there (same bytes by pin), what came is kept
-            nxt = next((u for s in srcs[i + 1:] for u in nemochonk_family.urls_for(name, s)), "")
+            left = download_source.site_of(src)
+            nxt = next((u for s in srcs[i + 1:] if download_source.site_of(s) != left for u in nemochonk_family.urls_for(name, s)), "")
             warn(f"{name}: {urls[0].split('/')[2]} gives only {e.pace / 1e6:.1f} MB/s now; continuing from {nxt.split('/')[2] if nxt else 'the next host'} (the same file, checked against the same SHA-256)")
             last = None
         except SystemExit as e:                        # fail() ended this source: the next one gets its turn
@@ -17168,7 +17169,7 @@ def nemochonk_repo_rates(srcs: list, sites: list, name: str, size: int | None) -
         return {}
     need = [s for s in sites if s not in _NEMO_RATES]
     if need and size and size >= REPO_PROBE_MIN:
-        by_site = {download_source.site_of(s): s for s in srcs if download_source.site_of(s)}
+        by_site = {download_source.site_of(s): s for s in reversed(srcs) if download_source.site_of(s)}      # a host's first address: the one that is tried first
         say("  Download source: measuring " + ", ".join(download_source.SITE_NAMES.get(s, s) for s in need) + " for a few seconds ...")
         for site in need:
             urls = nemochonk_family.urls_for(name, by_site[site])
@@ -17197,7 +17198,7 @@ def nemochonk_source_plan(name: str) -> tuple[list, tuple, float | None]:
     else:
         rates = {}                                     # nothing answered (offline, every probe failed): the listed order, as before, and no line about it
         ordered = download_source.arrange(srcs, choice, rates)
-    sites = [download_source.site_of(s) for s in ordered if download_source.site_of(s)]
+    sites = download_source.sites_of(ordered)
     mirrors = tuple(u for s in ordered for u in nemochonk_family.urls_for(name, s))
     switch = download_source.switch_below(rates, sites) if sites and rates and len(sites) > 1 and rates.get(sites[0]) else None
     said = (choice, tuple(sites), tuple(sorted((k, round(v or 0)) for k, v in rates.items())))
