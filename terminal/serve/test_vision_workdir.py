@@ -4,13 +4,16 @@ so its files are invisible to it: it is started again before the next picture.
 
     python -m serve.test_vision_workdir
 """
+import base64
 import io
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -97,7 +100,7 @@ class RunningReader(unittest.TestCase):
         v.dir = self.tmp / "strata-vision-running"
         v.dir.mkdir()
         v.cache = {}
-        v.lock = threading.Lock()
+        v.lock = threading.RLock()              # as in Vision.__init__: encode() holds it while restart() takes it again
         v.max_tokens = 0
         v.proc = None
         v.stopped = True
@@ -133,6 +136,49 @@ class RunningReader(unittest.TestCase):
             self.assertFalse(v.all_cached([self.PNG]))          # its cached embeddings went with the folder
         self.assertEqual(self.started, [])                      # a check that reads nothing starts nothing
         self.assertIs(v.proc, first)
+
+    def test_a_request_reads_its_picture_after_the_folder_of_a_running_reader_was_removed(self):
+        """A request asks all_cached() before encode(), so by the time of encode() the folder is there again."""
+        svc, v = self._service()
+        with mock.patch.object(server, "popen", self.popen):
+            v.restart()                                         # a resident reader, as after the server's start
+            shutil.rmtree(v.dir)
+            self.started.clear()
+            self.assertEqual(self._request(svc, 1), b"sve")
+            self.assertEqual(self._request(svc, 2), b"sve")
+        self.assertEqual(self.started, [v.dir])                 # started again for the first picture, not for the second
+
+    def test_a_request_starts_a_reader_that_was_not_running_only_once(self):
+        """An on-demand reader starts in the folder all_cached() has just made again, so encode() has no reason to restart it."""
+        svc, v = self._service(elastic=True)
+        shutil.rmtree(v.dir)
+        with mock.patch.object(server, "popen", self.popen):
+            self.assertEqual(self._request(svc, 1), b"sve")
+        self.assertEqual(self.started, [v.dir])
+
+    def _service(self, **cfg):
+        """The server's own Service and Vision; only the reader's program and the chat template are stand-ins."""
+        v = server.Vision({"exe": "strata-vision", "mmproj": "m", "model": "m", **cfg}, lazy=True)
+        self.addCleanup(v.shutdown)
+        v.spawn = ([sys.executable, "-c", self.READER], None, None)
+        tok = server.ByteTokenizer()
+        template = SimpleNamespace(render=lambda *a, **k: server.VISION_START + server.IMAGE_PAD)
+        return server.Service(server.MockEngine(tok, "ok"), tok, template, vision=v), v
+
+    @staticmethod
+    def _png(grey: int) -> bytes:
+        """A whole picture of one grey pixel."""
+        def chunk(name, data):
+            return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+        return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(bytes([0, grey]))) + chunk(b"IEND", b""))
+
+    def _request(self, svc, grey):
+        """The embeddings the engine is given for a request with one picture (prepare() is what the chat routes call)."""
+        url = "data:image/png;base64," + base64.b64encode(self._png(grey)).decode()
+        svc.prepare([{"role": "user", "content": [{"type": "image", "source": url}]}], None, {})
+        self.addCleanup(svc.drop_embeddings)
+        return svc.embeddings.path.read_bytes()
 
     def _start(self):
         with mock.patch.object(server, "popen", self.popen):
