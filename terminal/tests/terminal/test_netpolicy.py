@@ -406,8 +406,7 @@ class TunnelReuse(Base):
     def test_two_consecutive_requests_set_tunnel_once(self):
         tunnel_calls = []
         pool = N._reuse_pool()
-        host = "origin.example.com"
-        pool.pop(host, None)
+        pool.clear()
         try:
             mixin = N._ReuseMixin()
             mixin._debuglevel = 0
@@ -424,7 +423,60 @@ class TunnelReuse(Base):
             self.assertEqual(tunnel_calls, ["proxy.example.com"],
                              "the tunnel is set up once (first request), not re-set on the reused established connection")
         finally:
-            pool.pop(host, None)
+            pool.clear()
+
+    def _sent(self, *steps):
+        """The connection each request went out on: (what it is connected to, the request's own host)."""
+        sent = []
+
+        class Resp:
+            reason, status = "OK", 200
+
+            def read(self, *a):
+                return b"body"
+
+        class Conn:
+            def __init__(self, host, timeout=None, **k):
+                self.sock, self.timeout, self.to = None, timeout, host
+
+            def set_tunnel(self, host, headers=None):
+                self.to = host
+
+            def set_debuglevel(self, level):
+                pass
+
+            def request(self, *a, **k):
+                self.sock = object()
+                sent.append((self.scheme, self.to))
+
+            def getresponse(self):
+                return Resp()
+
+        pool = N._reuse_pool()
+        pool.clear()
+        self.addCleanup(pool.clear)
+        mixin = N._ReuseMixin()
+        mixin._debuglevel = 0
+        for url, proxy in steps:
+            req = urllib.request.Request(url)
+            req.timeout = 10.0
+            if proxy:
+                req.set_proxy(proxy, "http")          # what urllib's ProxyHandler does with a request
+            mixin.do_open(type("C", (Conn,), {"scheme": url.split(":")[0]}), req).close()
+        return sent, len(pool)
+
+    def test_two_hosts_behind_one_proxy_do_not_share_a_connection(self):
+        # a release file on github.com answers with an address on another host, and both are reached through the proxy
+        proxy = "proxy.example.com:3128"
+        sent, kept = self._sent(("https://github.com/a", proxy), ("https://files.example.com/a", proxy),
+                                ("https://github.com/b", proxy))
+        self.assertEqual(sent, [("https", "github.com"), ("https", "files.example.com"), ("https", "github.com")])
+        self.assertEqual(kept, 2)                     # github.com's second request took the first one's connection
+
+    def test_https_does_not_go_out_on_the_plain_connection_of_the_same_host(self):
+        sent, kept = self._sent(("http://example.com/a", None), ("https://example.com/a", None))
+        self.assertEqual(sent, [("http", "example.com"), ("https", "example.com")])
+        self.assertEqual(kept, 2)
 
 
 if __name__ == "__main__":
