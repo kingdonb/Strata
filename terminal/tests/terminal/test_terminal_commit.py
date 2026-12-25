@@ -2,10 +2,14 @@
 the commit comes from STRATA_BUILD_COMMIT, falls back to git when it exists, and is simply left out when neither answers."""
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import re
 import subprocess
 import sys
+import tarfile
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -41,6 +45,28 @@ class SourceCommit(unittest.TestCase):
         with mock.patch.dict(os.environ, env, clear=True), \
              mock.patch.object(package_terminal.subprocess, "run", return_value=done):
             self.assertEqual(package_terminal.source_commit(), "")
+
+
+class ArchiveCarriesTheLicence(unittest.TestCase):
+    def test_stratas_own_licence_is_at_the_top_of_the_archive(self):
+        """The packager's own main, with a stand-in for the Python it would download and for the probe it would start."""
+        with tempfile.TemporaryDirectory(prefix="strata-terminal-licence-") as temp:
+            python = Path(temp) / "python.tar.gz"
+            with tarfile.open(python, "w:gz") as tar:
+                info = tarfile.TarInfo("python/bin/python3")
+                info.size = 1
+                tar.addfile(info, io.BytesIO(b"x"))
+            argv = ["package_terminal.py", "--out", temp, "--cache", temp, "--target", "linux-x86_64", "--version", "9.9.9",
+                    "--skip-deps", "--commit", SHA]
+            with mock.patch.object(package_terminal, "fetch_python", return_value=python), \
+                 mock.patch.object(package_terminal, "run_probe", return_value=mock.Mock(stdout="", stderr="", returncode=0)), \
+                 mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()):
+                package_terminal.main()
+            with tarfile.open(Path(temp) / "strata-terminal-9.9.9-linux-x86_64.tar.gz") as tar:
+                top = "strata-terminal-9.9.9-linux-x86_64/"
+                self.assertIn(top + "VERSION", tar.getnames())
+                self.assertIn(top + "LICENSE", tar.getnames())
+                self.assertEqual(tar.extractfile(top + "LICENSE").read(), (ROOT.parent / "LICENSE").read_bytes())
 
 
 class DockerPassesTheCommit(unittest.TestCase):
