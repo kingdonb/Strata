@@ -1773,8 +1773,10 @@ class StrataEngine:
                 keys += f" min_p={float(mp)!r}"
             keys += StrataEngine._penalty_keys(sampling)
             seed = sampling.get("seed")
-            if isinstance(seed, int) and seed > 0:
+            if isinstance(seed, int) and not isinstance(seed, bool) and seed > 0:
                 keys += f" seed={seed}"
+            elif "temperature=" in keys:                    # sampled and no seed named: a new one, as for NemoChonk below (the engine's own default is a fixed 42)
+                keys += f" seed={secrets.randbelow(0x7fffffff - 1) + 1}"
             for p in sampling.get("strata_hy4_images") or []:
                 keys += " image=" + muse_kind.encode_path(p)
             return keys

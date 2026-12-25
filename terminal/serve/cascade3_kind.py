@@ -7,6 +7,7 @@ and does not use Mistral's Tekken tokenizer.
 from __future__ import annotations
 
 import os
+import secrets
 import sys
 from pathlib import Path
 
@@ -210,12 +211,17 @@ def refuse(engine, req: dict) -> None:
 
 
 def sampling_keys(sampling: dict | None = None) -> str:
-    """Format GEN sampling keys supported by ``strata-cascade3`` (temperature, top_p, top_k, seed)."""
+    """Format GEN sampling keys supported by ``strata-cascade3`` (temperature, top_p, top_k, seed).
+
+    A sampled request that names no seed (none, or one <= 0: check_request_sampling's rule) gets a new one.  The
+    engine's own default is a fixed 42, so asking the same thing again gave the same answer.  A greedy request
+    needs none."""
     if not isinstance(sampling, dict):
         return ""
     keys = ""
     t = sampling.get("temperature")
-    if isinstance(t, (int, float)) and not isinstance(t, bool) and float(t) > 0.0:
+    sampled = isinstance(t, (int, float)) and not isinstance(t, bool) and float(t) > 0.0
+    if sampled:
         keys += f" temperature={float(t):g}"
         tp = sampling.get("top_p")
         if isinstance(tp, (int, float)) and not isinstance(tp, bool) and 0.0 < float(tp) < 1.0:
@@ -224,6 +230,8 @@ def sampling_keys(sampling: dict | None = None) -> str:
         if isinstance(tk, int) and not isinstance(tk, bool) and tk > 0:
             keys += f" top_k={tk}"
     seed = sampling.get("seed")
-    if isinstance(seed, int) and not isinstance(seed, bool) and seed >= 0:
+    if isinstance(seed, int) and not isinstance(seed, bool) and seed > 0:
         keys += f" seed={seed}"
+    elif sampled:
+        keys += f" seed={secrets.randbelow(0x7fffffff - 1) + 1}"
     return keys
