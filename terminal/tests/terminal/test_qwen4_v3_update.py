@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 import sys
 import tempfile
 import unittest
@@ -502,6 +503,8 @@ class SetupUpdate(unittest.TestCase):
 
     def test_a_tier_that_spills_goes_to_the_main_route_with_a_conversion_made_for_the_new_file(self):
         made = {}
+        self.addCleanup(os.umask, os.umask(0o022))
+        self.cfg_path.write_text(json.dumps({**_config(self.folder), "api_key": "k"}), encoding="utf-8")
 
         def prepare(cfg, **kw):
             made["file_then"] = (self.folder / COMPACT).read_bytes()
@@ -516,6 +519,9 @@ class SetupUpdate(unittest.TestCase):
         self.assertEqual(made, {"file_then": V3_BYTES, "rebuild": True})
         cfg = json.loads(self.cfg_path.read_text(encoding="utf-8"))
         self.assertTrue(F.is_main_converted_config(cfg))
+        self.assertEqual(cfg["api_key"], "k")
+        if os.name != "nt":                                # a config that holds the API key is readable by its owner only
+            self.assertEqual(oct(stat.S_IMODE(self.cfg_path.stat().st_mode)), "0o600")
 
     def test_the_main_rebuild_uses_the_raw_tokenizer_beside_the_runtime_copy(self):
         cfg = json.loads(self.cfg_path.read_text(encoding="utf-8"))

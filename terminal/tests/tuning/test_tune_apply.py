@@ -13,6 +13,8 @@ byte-identical afterwards**: a refusal that still wrote would be the worst outco
 from __future__ import annotations
 
 import json
+import os
+import stat
 import sys
 import tempfile
 import unittest
@@ -204,6 +206,14 @@ class TestApply(ApplyCase):
         kept = Path(result["directory"]) / "before.json"
         self.assertEqual(kept.read_bytes(), self.before,
                          "rollback needs the exact previous bytes, not a reconstruction")
+
+    @unittest.skipIf(os.name == "nt", "the mode bits do not decide who reads a file on Windows")
+    def test_the_two_copies_of_the_configuration_are_the_owners_only(self):
+        self.addCleanup(os.umask, os.umask(0o022))
+        result = ta.apply_recommendation(job=self.job_with_identity(), config_path=self.config,
+                                        current_identity=self.identity(), state_dir=self.state)
+        self.assertEqual(oct(stat.S_IMODE(Path(result["directory"]).stat().st_mode)), "0o700",
+                         "before.json and candidate.json hold the whole configuration, its API key too")
 
     def test_a_verification_failure_writes_nothing(self):
         def verify(candidate):
