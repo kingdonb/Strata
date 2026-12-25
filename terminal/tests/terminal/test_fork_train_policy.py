@@ -2500,7 +2500,8 @@ class BakedCopy(unittest.TestCase):
     @classmethod
     def child(cls, *args, stdin: str | None = None, **more_env) -> subprocess.CompletedProcess:
         env = {k: v for k, v in os.environ.items() if not k.startswith(("STRATA_INKLING_", "STRATA_NEMOCHONK_", "STRATA_GLIMMER_"))}        # (a developer's own mirror would change what is fetched from where)
-        env.update(PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8", **more_env)
+        # since 0.2.43 upstream lists Hy4-Flash only on a computer with a graphics card: listed here on every computer, so that the copy has it to leave out
+        env.update(PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8", **{"STRATA_HY4_GGUF_SHOW": "1", **more_env})
         return subprocess.run([sys.executable, *args], cwd=cls.copy, env=env, input=stdin, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
 
     @classmethod
