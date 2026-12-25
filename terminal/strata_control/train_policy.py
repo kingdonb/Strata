@@ -142,7 +142,7 @@ HOOK_NEEDS = {
               "setup_images", "inkling_fetch_dflash2", "inkling_family", "nemochonk_family", "cascade3_family", "intel_control_setup", "prepare_pack_only", "mac_setup", "mac_control_setup", "sycl_setup",
               "MODELS", "model_fit_label", "confirm_risk", "ok", "warn"),
     "server": ("main", "_main", "_autocorrect_shape_config", "child_env"),
-    "mcp": ("Strata", "Tools", "FALLBACK_FAMILIES", "ToolError", "INSTRUCTIONS", "tool_defs", "config_tag", "Strata.setup_module", "Strata.tables", "Strata.own_families",
+    "mcp": ("Strata", "Tools", "FALLBACK_FAMILIES", "ToolError", "INSTRUCTIONS", "tool_defs", "config_tag", "Strata.setup_module", "Strata.tables", "Strata.own_families", "Strata.own_size_names",
             "Strata.recommend", "Strata._mac_recommend", "Strata.model_table", "Strata.engine_gpus", "Strata.sizes_of", "Strata.installed", "Strata.configs", "Strata.find_config",
             "Strata.read_config", "Tools.install_plan", "Tools.strata_start"),
     "quantscope": ("http", "resolve", "main"),
@@ -2095,6 +2095,16 @@ def _hook_mcp(ns: dict) -> None:
             return upstream(self, model, *args, **kwargs)
         return strata_start
 
+    def own_size_names(upstream):
+        def own_size_names(self) -> list:
+            # upstream 0.2.43 also gives an assistant the sizes a family no longer offers ("legacy_models": a file of the person's own still runs, under its
+            # family's name).  The train's install tool takes the sizes on the menu only, family by family in the train's order.
+            setup, known = self.setup_module(), set(upstream(self))
+            tables = [t for name, t in vars(setup).items() if _FAMILY_TABLE.fullmatch(name) and isinstance(t, Mapping)]
+            entries = [t[family] for family in families() for t in tables if isinstance(t.get(family), Mapping)]
+            return [size for size in dict.fromkeys(size for entry in entries for size in (entry.get("models") or {})) if size in known]
+        return own_size_names
+
     def reworded(text: str) -> str:
         return f"Not used by the models of the {title()} release of Strata." if names_left_out(text) else text
 
@@ -2147,6 +2157,7 @@ def _hook_mcp(ns: dict) -> None:
     _wrap_method(strata, "setup_module", setup_module)
     _wrap_method(strata, "tables", tables)
     _wrap_method(strata, "own_families", own_families)
+    _wrap_method(strata, "own_size_names", own_size_names)
     _wrap_method(strata, "recommend", recommend)
     _wrap_method(strata, "_mac_recommend", mac_recommend)
     _wrap_method(strata, "installed", installed)

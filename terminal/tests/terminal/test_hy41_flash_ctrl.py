@@ -22,7 +22,7 @@ from serve import frontend, hy4_dialect, hy4_kind  # noqa: E402
 from serve.server_parts import http_api  # noqa: E402
 from strata_cli.launch import settings as S  # noqa: E402
 from strata_cli.launch.catalog import Computer  # noqa: E402
-from strata_control import engine_component as ec, hy4_family, hy4_fit, hy4_flash, hy4_gguf, model_delete  # noqa: E402
+from strata_control import engine_component as ec, hy4_family, hy4_fit, hy4_flash, hy4_gguf, model_delete, provenance  # noqa: E402
 from tests.terminal.test_models import gguf_fixture  # noqa: E402
 
 
@@ -286,6 +286,8 @@ class SafeSharedShard2DeleteTests(unittest.TestCase):
             "arch": "hy4-flash",
             "args": ["--native", str(q4_s1), "--engram", str(q4_s2), "--draft-model", str(dfly), "--vision-shard", str(vis)],
         }), encoding="utf-8")
+        for f in (iq2_s1, q4_s1, iq2_s2, q4_s2, dfly, vis):
+            provenance.record_download(f)      # (the fork keeps files without a mark that Strata fetched them)
         return home, cfg_iq2, cfg_q4, iq2_s1, q4_s1, iq2_s2, q4_s2, dfly, vis
 
     def test_delete_one_quant_preserves_hardlinked_shared_shard2_and_companions(self):

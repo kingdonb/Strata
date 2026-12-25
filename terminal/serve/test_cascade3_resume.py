@@ -50,6 +50,7 @@ def _chat(engine) -> dict:
         with urllib.request.urlopen(req, timeout=30) as r:
             return json.loads(r.read())
     finally:
+        httpd.shutdown()        # first: a closed socket under a running serve_forever() spins, and slows every test after this one
         httpd.server_close()
 
 
