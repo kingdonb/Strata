@@ -8890,7 +8890,8 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
         messages.append({"role": "assistant", "content": "".join(text).strip(),
                          **({"reasoning_content": "".join(reasoning).strip()} if reasoning else {}),
                          "tool_calls": [{"function": {"name": c.name, "arguments": c.arguments}} for c in calls]})
-        messages += [{"role": "tool", "content": r} for r in results]
+        # the name goes with the result: Glimmer's template refuses one without it, and Inkling's writes an empty header
+        messages += [{"role": "tool", "name": c.name, "content": r} for c, r in zip(calls, results)]
         if rounds >= max_rounds:
             finalizing = True
             tools = None
