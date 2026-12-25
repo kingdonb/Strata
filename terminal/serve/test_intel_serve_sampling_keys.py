@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import importlib.util
+import queue
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 TERMINAL = Path(__file__).resolve().parents[1]
 REPO = TERMINAL.parent
@@ -64,6 +66,14 @@ class TestIntelServeSamplingKeys(unittest.TestCase):
         self.assertEqual(S.StrataEngine.sampling_keys(None, hy4=False, inkling=False), "")
         inst = object.__new__(S.StrataEngine)
         self.assertIn("temperature=0.7", inst.sampling_keys(base, hy4=False, inkling=False))
+
+    def test_its_pump_notes_when_the_engine_printed(self):
+        # install_logprobs() puts its own _pump in place; the frozen-engine check (#1317) reads line_at from it too
+        inst = object.__new__(S.StrataEngine)
+        inst.lines, inst.slot_q = queue.Queue(), []
+        inst.proc = SimpleNamespace(stdout=iter(["PP 1 2 1 1.0\n"]))
+        inst._pump()
+        self.assertGreater(inst.line_at, 0.0)
 
 
 if __name__ == "__main__":

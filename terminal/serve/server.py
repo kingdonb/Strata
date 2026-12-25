@@ -988,6 +988,7 @@ class StrataEngine:
     silence_s = ENGINE_SILENCE_S         # #481: main() sets the config's engine_silence_s (survives restart())
     silent_note = None                   # #481: why the server ended a silent engine (death_note says it)
     gpu_busy = None                      # #1317: () -> bool, "the GPU is working" (the telemetry's reading); a GPU at work is not frozen
+    line_at = 0.0                        # #1317: when the engine last printed a line, for any request (_pump)
     last_err = None                      # #997: an ERR that was its last stdout line (death_note says it)
     batch = 0                            # --batch: the engine's batch slots (0: one request at a time)
     _ctl_mode = _RequestOwned()          # the request that has the control lines: solo / batch (see _RequestOwned)
@@ -1373,6 +1374,8 @@ class StrataEngine:
         log = getattr(self, "log", None)                # retain this process's log across a restart
         line = None
         for line in proc.stdout:
+            if self.proc is proc:                       # (not a late line of the engine before a restart)
+                self.line_at = time.monotonic()
             # stderr already reaches the log; native ERR diagnostics use the protocol pipe.
             if line.startswith("ERR ") and log not in (None, subprocess.DEVNULL):
                 try:
@@ -1998,6 +2001,7 @@ class StrataEngine:
         line here, for the request itself (its own lines: the engine's is shared by the slots' readers)."""
         stopped = False
         beat = time.monotonic()
+        since, stall_s, stall_state = beat, ENGINE_STALL_S or 0.0, {}   # #1317: the frozen-engine check
         held = NO_LINE                               # a line read while looking for a token's LP line
         lines_q = self.lines if lines_q is None else lines_q   # #4451: the request's own engine's lines (a restart makes new ones)
 
@@ -2018,6 +2022,8 @@ class StrataEngine:
                         stopped = True
                     if on_quiet is not None:
                         on_quiet()
+                    if stall_s > 0 and lines_q is self.lines:   # (never the engine that replaced this request's)
+                        self._stall_check(since, stall_state, stall_s, silence_limit=False)
                     if time.monotonic() - beat >= 10.0:
                         beat = time.monotonic()
                         yield None
@@ -2112,16 +2118,22 @@ class StrataEngine:
         a request that had failed for the whole 300 s (#1012), or read the lines of the engine that replaced it.
         `timeout` (DRAIN_TIMEOUT_S) is a NO-PROGRESS limit: it counts from the last line the engine wrote, so an engine that
         is still talking (PP / T lines of a read or a decode it was told to stop but has not yet) is never given up on;
-        only one that says nothing for that long is."""
+        only one that says nothing for that long is.  A frozen engine (#1317) is ended sooner, after ENGINE_STALL_S."""
         wait_s = self.DRAIN_TIMEOUT_S if timeout is None else timeout
         end = time.monotonic() + wait_s
         lines_q = self.lines if lines_q is None else lines_q
+        since, stall_s, stall_state = time.monotonic(), ENGINE_STALL_S or 0.0, {}
         while time.monotonic() < end:
             if born is not None and (self.gen != born or not self.alive()):
                 return None
             try:
                 line = lines_q.get(timeout=max(0.1, min(1.0, end - time.monotonic())))
             except queue.Empty:
+                if stall_s > 0 and self.gen == born:         # (only the engine this request was sent to)
+                    try:
+                        self._stall_check(since, stall_state, stall_s, silence_limit=False)
+                    except EngineSilent:
+                        return None                          # ended: the line will not come
                 continue
             if line is None:
                 return None
@@ -2832,8 +2844,8 @@ class StrataEngine:
                             with self.slot_cv:
                                 if self.pick_slot(prompt, patience_until=patience) is None:
                                     if (ENGINE_STALL_S or 0) > 0 and time.monotonic() - admit_since >= ENGINE_STALL_S:
-                                        # the stall check of #1317 only watches a request on the control lines; one
-                                        # waiting here is covered by looking for a slot nobody owns, and by saying so
+                                        # the stall check of #1317 only watches a request the engine has; one waiting
+                                        # here is covered by looking for a slot nobody owns, and by saying so
                                         if not admit_said:
                                             admit_said = True
                                             busy = [b for b, v in enumerate(self.slot_busy) if v]
@@ -2987,6 +2999,7 @@ class StrataEngine:
                             generated=len(out))
                 gen0 = len(out) - 1 if adm_tok else len(out)   # the admission's own token: the slot feeds it first
                 going_solo = False
+                since, stall_s, stall_state = time.monotonic(), ENGINE_STALL_S or 0.0, {}   # #1317: the frozen-engine check
                 while True:
                     try:
                         line = sq[slot].get(timeout=10.0)
@@ -2997,6 +3010,12 @@ class StrataEngine:
                         if cancel.is_set() and not stop_sent:
                             self._send_for(born, f"BSTOP {slot}")
                             stop_sent = True
+                        if stall_s > 0:
+                            try:
+                                self._stall_check(since, stall_state, stall_s, silence_limit=False)
+                            except EngineSilent:
+                                phase = "none"              # ended: nothing to BSTOP
+                                raise
                         yield None
                         continue
                     if line is None:
@@ -3714,10 +3733,15 @@ class StrataEngine:
         except Exception:  # noqa: BLE001 - psutil missing, the process gone, no permission: no reading
             return None
 
-    def _stall_check(self, heard: float, state: dict, stall_s: float) -> None:
+    def _stall_check(self, heard: float, state: dict, stall_s: float, silence_limit: bool = True) -> None:
         """#1317: called while the engine is silent.  Takes a baseline soon after the last line, and at stall_s of silence
-        compares: no CPU and no I/O in all that time -> the engine is ended (EngineSilent); work going on -> one warning."""
-        age = time.monotonic() - heard
+        compares: no CPU and no I/O in all that time -> the engine is ended (EngineSilent); work going on -> one warning.
+        `heard`: the caller's last line, or the start of its wait.  Any line the engine printed after that, also one for another
+        request, starts the time again.  `silence_limit`: engine_silence_s applies to the caller, so the warning names it."""
+        if self.line_at > state.get("heard", heard):
+            state.clear()
+            state["heard"] = time.monotonic()
+        age = time.monotonic() - state.get("heard", heard)
         if state.get("base") is None:
             state["base"] = self._activity()
             return
@@ -3735,8 +3759,9 @@ class StrataEngine:
             state["base"], state["next"] = now, age + stall_s
             if not state.get("warned"):
                 state["warned"] = True
-                print(f"[strata] the engine has said nothing for {age:.0f} s but is still working; it is not ended (the "
-                      "limit is engine_silence_s). If it is stuck, \"engine_silence_s\" can be set lower.", flush=True)
+                print(f"[strata] the engine has said nothing for {age:.0f} s but is still working; it is not ended"
+                      + (" (the limit is engine_silence_s). If it is stuck, \"engine_silence_s\" can be set lower."
+                         if silence_limit else "."), flush=True)
         else:
             state["next"] = float("inf")   # no reading (psutil missing): nothing to decide on
 
