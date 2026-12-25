@@ -98,6 +98,7 @@ jobs:
             terminal/tests/terminal/test_fork_train_policy.py \
             terminal/tests/terminal/test_fork_wolf_e2e.py \
             terminal/tests/terminal/test_fork_wolf_release.py \
+            terminal/tests/terminal/test_netpolicy.py \
             terminal/tests/terminal/test_tui_delete_model_files.py \
             terminal/tools/test_setup_mac_q36.py \
             terminal/tools/test_strata_mcp_host.py \
