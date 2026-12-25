@@ -185,6 +185,21 @@ class ServeParityTest(unittest.TestCase):
         self.assertIn(200001, eng.batch_eos_ids)
         self.assertEqual(eng.batch_eos_ids, svc.stop_ids)
 
+    def test_a_sampled_request_without_a_seed_gets_a_new_one(self):
+        # the engine takes 42 when a request names no seed: "regenerate" gave the same answer again
+        from serve import server
+        for named in ({}, {"seed": None}, {"seed": 0}, {"seed": -1}):
+            seeds = set()
+            for _ in range(8):
+                head, _, seed = server.StrataEngine.sampling_keys({"temperature": 1.0, **named}, muse=True).rpartition(" seed=")
+                self.assertEqual(head, " temperature=1.0", named)
+                self.assertTrue(0 < int(seed) < 2 ** 31, named)
+                seeds.add(seed)
+            self.assertGreater(len(seeds), 1, named)
+        self.assertEqual(server.StrataEngine.sampling_keys({"temperature": 1.0, "seed": 42}, muse=True), " temperature=1.0 seed=42")
+        for greedy in ({}, {"temperature": 0}, {"temperature": 0, "seed": -1}):
+            self.assertNotIn("seed", server.StrataEngine.sampling_keys(greedy, muse=True))
+
     def test_muse_sampling_keys_include_penalties_and_unclamped_top_k(self):
         from serve import server
         keys = server.StrataEngine.sampling_keys(
