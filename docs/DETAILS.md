@@ -857,6 +857,9 @@ strata serve --profile strata-<model>.json --engine remote --engine-url http://c
   filter: `--opencc` stops the start, and an `"opencc"` config key, `STRATA_OPENCC` or `opencc.txt` only prints
   that the filter is not applied here.
 
+To let people sign in with a login service instead of typing the front-end's key, put a login proxy in front of it:
+**[LOGIN_PROXY.md](LOGIN_PROXY.md)**. The front-end keeps its key.
+
 Nothing pretends. When the resident server is down, the front-end says so; it never answers from a mock.
 
 | Asked | Engine answers | Engine down |
