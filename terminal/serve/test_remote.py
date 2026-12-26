@@ -25,9 +25,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from serve.frontend import CALL_END, CALL_START, Event, THINK_END, ChatTemplate, ToolCall  # noqa: E402
-from serve.mcp import McpHub  # noqa: E402
+from serve.mcp import McpCancelled, McpHub  # noqa: E402
 from serve.responses import Assembler, request_tools  # noqa: E402
-from serve.remote import RemoteEngine, _call_name, redact  # noqa: E402
+from serve.remote import RemoteEngine, _call_name, accounted, redact, remote_openai  # noqa: E402
 from serve.server import ByteTokenizer, MockEngine, Service, serve  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1096,12 +1096,131 @@ class PassedOn(ScriptedBase):
                 self.assertEqual(cached, 80)
                 self.assertEqual({k: last.get(k) for k in self.FLAGS}, self.FLAGS)
 
+    def test_the_monitor_knows_the_cached_tokens(self):
+        for path, payloads in self.answers().items():
+            with self.subTest(path=path):
+                self.host.script(payloads)
+                post_stream(self.base, path, {**ASK[path], "stream": True})
+                self.assertEqual(last_record(self.front_svc)["reused"], 80)
+
     def test_health_and_status_say_the_host_reads_pictures(self):
         with urllib.request.urlopen(self.base + "/health", timeout=10) as r:
             health = json.loads(r.read())
         self.assertEqual((health["images"], health["family"]), (True, "qwen4"))
         with urllib.request.urlopen(self.base + "/v1/status", timeout=10) as r:
             self.assertTrue(json.loads(r.read())["vision"]["enabled"])
+
+
+def timed(prompt_n, prompt_ms, predicted_n, predicted_ms, **more):
+    """The host's `timings` of one round, in llama.cpp's names."""
+    return {"prompt_n": prompt_n, "prompt_ms": prompt_ms, "predicted_n": predicted_n, "predicted_ms": predicted_ms, **more}
+
+
+def last_record(svc):
+    """The newest finished request, as the Monitor gets it."""
+    with svc.status_lock:
+        return dict(svc.history[-1])
+
+
+class TheMonitorsNumbers(ScriptedBase):
+    """The front-end's Monitor shows how fast the host read and wrote, by the host's own clock."""
+
+    CALL = {"choices": [{"index": 0, "finish_reason": None, "delta": {"tool_calls": [
+        {"index": 0, "id": "call_0", "type": "function",
+         "function": {"name": "fake__echo", "arguments": '{"text": "hi"}'}}]}}]}
+
+    @staticmethod
+    def one_round(*chunks, prompt=100, cached=80, made=5, timings=None):
+        return [*chunks, {"choices": [], "usage": {"prompt_tokens": prompt, "completion_tokens": made,
+                                                   "prompt_tokens_details": {"cached_tokens": cached}},
+                          **({"timings": timings} if timings is not None else {})}, "[DONE]"]
+
+    def answer(self, **numbers):
+        return self.one_round(chat_chunk({"content": "Hi."}), chat_chunk({}, "stop"), **numbers)
+
+    def call(self, **numbers):
+        return self.one_round(self.CALL, chat_chunk({}, "tool_calls"), **numbers)
+
+    def ask(self, *rounds, path=CHAT, **more):
+        """The record of one request and what it added to the totals."""
+        self.host.script(*rounds)
+        with self.front_svc.status_lock:
+            before = dict(self.front_svc.totals)
+        post_stream(self.base, path, {**ASK[path], "stream": True, **more})
+        with self.front_svc.status_lock:
+            after = dict(self.front_svc.totals)
+        return last_record(self.front_svc), {k: after[k] - before[k] for k in (
+            "requests", "prompt_tokens", "reused", "output_tokens", "prompt_ms", "decode_ms")}
+
+    def speeds(self, record):
+        return record["prompt_ms"], record["decode_ms"], record["decode_tok_s"]
+
+    def test_one_answer(self):
+        record, added = self.ask(self.answer(timings=timed(20, 100.0, 5, 50.0)))
+        self.assertEqual((record["prompt_tokens"], record["reused"], record["output_tokens"]), (100, 80, 5))
+        self.assertEqual(self.speeds(record), (100.0, 50.0, 100.0))
+        # no times in the totals: another API's answer adds tokens without a time, and the run's average would be wrong
+        self.assertEqual(added, {"requests": 1, "prompt_tokens": 100, "reused": 80, "output_tokens": 5, "prompt_ms": 0,
+                                 "decode_ms": 0})
+
+    def test_a_host_that_does_not_say(self):
+        for bad in (None, "fast", {"prompt_n": "20", "prompt_ms": None}, timed(True, -1, None, "x"),
+                    timed(20, float("inf"), 5, float("nan"))):
+            with self.subTest(timings=bad):
+                record, _ = self.ask(self.answer(timings=bad))
+                self.assertEqual((record["reused"], *self.speeds(record)), (80, None, None, None))
+
+    def test_a_responses_answer(self):
+        for kind in ("response.completed", "response.incomplete"):
+            with self.subTest(kind=kind):
+                record, _ = self.ask([{"type": "response.output_text.delta", "delta": "Hi."},
+                                      {"type": kind, "timings": timed(20, 100.0, 5, 50.0), "response": {"usage": {
+                                          "input_tokens": 100, "input_tokens_details": {"cached_tokens": 80},
+                                          "output_tokens": 5}}}], path=RESPONSES)
+                self.assertEqual((record["reused"], *self.speeds(record)), (80, 100.0, 50.0, 100.0))
+
+    def with_tools(self, *rounds):
+        hub = McpHub({"fake": {"command": sys.executable, "args": [str(FAKE_MCP)]}})
+        hub.start()
+        try:
+            with mock.patch.object(self.front_svc, "mcp", hub):
+                record, _ = self.ask(*rounds, strata_mcp=True)
+        finally:
+            hub.close()
+        self.assertEqual(self.host.asked, len(rounds))
+        return record
+
+    def test_tool_rounds(self):
+        """The prompt, its cached tokens and its time are the last round's, so they fit together also when the host read
+        the whole chat again; the writing is all rounds'."""
+        record = self.with_tools(self.call(prompt=1000, cached=0, made=30, timings=timed(1000, 500.0, 30, 500.0)),
+                                 self.answer(prompt=900, cached=0, made=20, timings=timed(900, 450.0, 20, 500.0)))
+        self.assertEqual((record["prompt_tokens"], record["reused"], record["output_tokens"]), (900, 0, 50))
+        self.assertEqual(self.speeds(record), (450.0, 1000.0, 50.0))
+
+    def test_a_round_without_times(self):
+        first, last = timed(1000, 500.0, 30, 500.0), timed(100, 50.0, 20, 500.0)
+        record = self.with_tools(self.call(timings=None), self.answer(timings=last))
+        self.assertEqual(self.speeds(record), (50.0, None, None))
+        record = self.with_tools(self.call(timings=first), self.answer(timings=None))
+        self.assertEqual(self.speeds(record), (None, None, None))
+
+    def test_stopped_while_a_tool_runs(self):
+        cancel = threading.Event()
+
+        def stopped(*_):
+            cancel.set()
+            raise McpCancelled()
+
+        hub = mock.Mock(settings={"max_rounds": 5}, call=stopped, **{"routes.return_value": {}})
+        self.host.script(self.call(timings=timed(20, 100.0, 5, 50.0)))
+        with mock.patch.object(self.front_svc, "mcp", hub):
+            run = remote_openai(self.front_svc, dict(ASK[CHAT]), [], {"fake__echo"}, cancel)
+            events = list(accounted(self.front_svc, run, cancel))
+        self.assertEqual((events[-1][0], events[-1][1]["finish"]), ("done", "cancel"))
+        self.assertNotIn("round_timings", events[-1][1])              # for the Monitor alone
+        record = last_record(self.front_svc)
+        self.assertEqual((record["reused"], *self.speeds(record)), (80, 100.0, 50.0, 100.0))
 
 
 class CliPlan(unittest.TestCase):

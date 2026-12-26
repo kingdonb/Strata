@@ -841,6 +841,9 @@ strata serve --profile strata-<model>.json --engine remote --engine-url http://c
   or Responses stream: with an error in the stream). A 401 is always about the key the user sent to the front-end.
 - **What stays on the front-end:** the web UI, the MCP hub — `--mcp-config` tools are discovered and run here, so
   the engine host never needs to reach your MCP servers — the Host-header guard, the request monitor and `/metrics`.
+  The monitor's speeds and cached tokens of a finished request are the engine host's own numbers. With tool calls, the
+  reading speed is that of the last round and the writing speed that of all rounds. The Anthropic API carries no times,
+  so there only the cached tokens are shown, and the monitor shows no average of the whole run.
   Tool results that would save a picture are off: the engine host could not read a file saved on the front-end.
 - **What is delegated:** `/v1/chat/completions`, `/v1/messages` and `/v1/responses`, streaming and not; tool calls
   and `reasoning_content` pass through, and a client that hangs up cancels the upstream request too. `/v1/models`,

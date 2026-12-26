@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import math
 import queue
 import threading
 import time
@@ -419,13 +420,29 @@ def _markers(source: dict) -> dict:
     return {name: source[key] for key, name in MARKERS.items() if source.get(key)}
 
 
+def _host_times(rounds) -> tuple:
+    """(prompt_ms, decode_ms, decode_tok_s) of one request from the `timings` the host sent for each of its rounds (a
+    tool call ends a round).  The prompt's time is the last round's, as the prompt and cached tokens beside it are; the
+    writing is all rounds'.  None for what the host did not say."""
+    def spent(timings, count, ms):
+        pair = [timings.get(count), timings.get(ms)] if isinstance(timings, dict) else [None]
+        return pair if all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0
+                           for v in pair) else None
+    rounds = list(rounds or [None])
+    read = spent(rounds[-1], "prompt_n", "prompt_ms")
+    wrote = [spent(t, "predicted_n", "predicted_ms") for t in rounds]
+    made, ms = (sum(n for n, _ in wrote), sum(t for _, t in wrote)) if all(wrote) else (0, None)
+    return (round(float(read[1]), 1) if read else None, None if ms is None else round(float(ms), 1),
+            round(made / (ms / 1000), 1) if ms and made >= 2 else None)
+
+
 def accounted(svc, run, cancel: threading.Event):
     """The request's own accounting while the events pass through: the live status, then the totals,
     history record and latency histogram from the upstream's usage (the local engines do this inside
     Service._run)."""
     started = time.time()
     request_id = uuid.uuid4().hex[:12]
-    first, n, done = None, 0, None
+    first, n, done, rounds = None, 0, None, None
     try:
         with svc.status_lock:
             svc.status.update(busy=True, phase="delegating to the engine", prompt_tokens=None,
@@ -440,6 +457,7 @@ def accounted(svc, run, cancel: threading.Event):
                 with svc.status_lock:
                     svc.status["generated"] = n
             elif kind == "done":
+                rounds = x.pop("round_timings", None)       # for the record below, not for the client
                 done = x
             yield kind, x
     finally:
@@ -447,19 +465,24 @@ def accounted(svc, run, cancel: threading.Event):
         pt = int((done or {}).get("prompt_tokens") or 0)
         ct = int((done or {}).get("completion_tokens") or 0)
         finish = (done or {}).get("finish") or ("cancel" if cancel.is_set() else "error")
+        reused = (done or {}).get("reused")
+        prompt_ms, decode_ms, decode_tok_s = _host_times(rounds)
         with svc.status_lock:
             t = svc.totals
             t["requests"] += 1
             t["prompt_tokens"] += pt
             t["output_tokens"] += ct
+            t["reused"] += reused or 0
+            # no times in the totals: not every API sends them, and the run's averages would divide all tokens by some
+            # requests' time.  The Monitor shows the last request's speeds instead.
             svc.latencies.observe(first - started if first else None, ct, None, now - started)
             svc.history.append({"id": request_id, "projection": None, "time": started,
                                 "duration_s": round(now - started, 1), "finish": finish, "gen": None,
-                                "prompt_tokens": pt, "reused": None, "output_tokens": ct,
+                                "prompt_tokens": pt, "reused": reused, "output_tokens": ct,
                                 "first_engine_token_s": first - started if first else None,
                                 "prompt_total": pt, "prompt_read": None, "reasoning_recoveries": 0,
                                 "reasoning_repeat_coverage": None, "engine_generated": None,
-                                "prompt_ms": None, "decode_ms": None, "decode_tok_s": None,
+                                "prompt_ms": prompt_ms, "decode_ms": decode_ms, "decode_tok_s": decode_tok_s,
                                 "hit_rate": None, "pcie_share": None, "ram_blobs": None,
                                 "file_blobs": None, "file_mb": None,
                                 "drafts_offered": None, "drafts_accepted": None})
@@ -484,7 +507,7 @@ def remote_openai(svc, req: dict, tools, mcp_names, cancel: threading.Event):
     max_rounds = int(hub.settings["max_rounds"]) if (mcp_names and hub) else 1
     messages = list(req.get("messages") or [])
     total_ct, last_pt, reasoning_tokens, reused = 0, 0, 0, 0
-    timings = None
+    timings, clock = None, []
     rounds, finalizing = 0, False
     while True:
         body = _upstream_body(req, "openai", messages=messages, tools=None if finalizing else tools)
@@ -495,7 +518,7 @@ def remote_openai(svc, req: dict, tools, mcp_names, cancel: threading.Event):
             stream.close()
         if cancel.is_set():
             yield "done", {"finish": "cancel", "completion_tokens": total_ct, "prompt_tokens": last_pt,
-                           "reasoning_tokens": reasoning_tokens}
+                           "reasoning_tokens": reasoning_tokens, "reused": reused, "round_timings": clock}
             return
         if outcome.usage is not None:
             last_pt = int(outcome.usage.get("prompt_tokens") or 0)
@@ -504,6 +527,7 @@ def remote_openai(svc, req: dict, tools, mcp_names, cancel: threading.Event):
                                    .get("reasoning_tokens") or 0)
             reused = int((outcome.usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
         timings = outcome.timings or timings
+        clock.append(outcome.timings)
         run_them = bool(outcome.mcp_calls) and not outcome.own_calls and not finalizing and not cancel.is_set()
         for c in outcome.unfinished + ([] if run_them else outcome.mcp_calls):
             # announced, never run: close them in the client's view
@@ -511,7 +535,8 @@ def remote_openai(svc, req: dict, tools, mcp_names, cancel: threading.Event):
                           "chars": 0, "truncated": False, "ms": 0}
         if not run_them:
             done = {"finish": _finish_of(outcome.finish, cancel), "completion_tokens": total_ct,
-                    "prompt_tokens": last_pt, "reasoning_tokens": reasoning_tokens, "reused": reused}
+                    "prompt_tokens": last_pt, "reasoning_tokens": reasoning_tokens, "reused": reused,
+                    "round_timings": clock}
             done.update({"timings": timings} if timings else {})
             done.update(outcome.flags)                  # the last round's, as run_with_mcp's done
             yield "done", done
@@ -550,7 +575,7 @@ def remote_openai(svc, req: dict, tools, mcp_names, cancel: threading.Event):
                           **{k: r[k] for k in ("ok", "text", "chars", "truncated", "ms")}}
         if cancel.is_set() or len(results) < len(outcome.mcp_calls):
             yield "done", {"finish": "cancel", "completion_tokens": total_ct, "prompt_tokens": last_pt,
-                           "reasoning_tokens": reasoning_tokens}
+                           "reasoning_tokens": reasoning_tokens, "reused": reused, "round_timings": clock}
             return
         messages.append({"role": "assistant", "content": outcome.text.strip(),
                          **({"reasoning_content": outcome.reasoning.strip()} if outcome.reasoning else {}),
@@ -761,10 +786,11 @@ def remote_responses(svc, req: dict, cancel: threading.Event):
                                   + (f" ({engine.last_error})" if engine.last_error else ""))
     stream = _UpstreamStream(engine, RESPONSES_, _upstream_body(req, "responses"), engine.silence_s).start()
     try:
-        finish, usage, flags = yield from _responses_round(stream, cancel)
+        finish, usage, flags, timings = yield from _responses_round(stream, cancel)
     finally:
         stream.close()
-    done = {"finish": _finish_of(finish, cancel), "prompt_tokens": 0, "completion_tokens": 0, **flags}
+    done = {"finish": _finish_of(finish, cancel), "prompt_tokens": 0, "completion_tokens": 0,
+            "round_timings": [timings], **flags}
     if isinstance(usage, dict):
         done["prompt_tokens"] = int(usage.get("input_tokens") or 0)
         done["completion_tokens"] = int(usage.get("output_tokens") or 0)
@@ -784,9 +810,9 @@ def _call_name(item: dict) -> str:
 
 def _responses_round(stream: _UpstreamStream, cancel: threading.Event):
     """One upstream /v1/responses round: its deltas as events.  Returns (finish, usage dict or None, the tool-call
-    markers)."""
+    markers, the host's timings or None)."""
     items = {}                                      # output index -> {"kind", "id", "name", "args"}
-    usage, finish, flags = None, None, {}
+    usage, finish, flags, timings = None, None, {}, None
     for name, data in stream.events(cancel):
         if data is None:                                # ("ping", None): a keep-alive for the chunk layer
             yield "ping", None
@@ -833,12 +859,13 @@ def _responses_round(stream: _UpstreamStream, cancel: threading.Event):
             response = ev.get("response") or {}
             usage, flags = response.get("usage") or usage, _markers(response)
             finish = "length" if kind == "response.incomplete" else "stop"
+            timings = ev.get("timings")
         elif kind == "response.failed":
             err = ((ev.get("response") or {}).get("error") or {})
             raise UpstreamStatus(502, None, str(err.get("message") or "the engine failed the response"))
     if finish is None and not cancel.is_set():
         raise stream.cut()
-    return finish, usage, flags
+    return finish, usage, flags, timings
 
 
 def count_tokens(engine: RemoteEngine, req: dict) -> int:
