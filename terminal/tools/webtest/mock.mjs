@@ -4,7 +4,7 @@
 //   import { startMock } from "./mock.mjs";
 //   const mock = await startMock();           // { url, state, stop() }
 //
-// What the page asks and what it gets: GET /health /metrics /mcp /settings /config, POST /load /unload,
+// What the page asks and what it gets: GET /health /metrics /mcp /settings /skills /config, POST /load /unload,
 // POST /v1/chat/completions (streamed). The reply depends on a word in the last user message:
 //   #math   inline and display formulas, a price      #svg / #html  a fenced svg / html block     #think  reasoning first
 //   #long   a slow answer (about 6 s) to interrupt    #hold  never ends until the page stops it   #tool   an MCP tool call, then text

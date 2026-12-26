@@ -84,7 +84,8 @@ jobs:
         run: node --test app/host/tests/gate-strata-tools.test.mjs
       - name: Python packages for the tests
         run: python -m pip install -r terminal/requirements.txt -r terminal/requirements-dev.txt
-      # The three test_web_*.py files and one class of test_frontend.py pin the fork's per-round thinking on the web page.
+      # The three test_web_*.py files and one class of test_frontend.py pin the fork's per-round thinking on the web page;
+      # terminal/serve/test_web_skills.py is about the skill switches (the page half of skills).
       # TruncateHistoryThinkingBridge is the fork's too; the other classes of test_frontend.py are upstream's and not run.
       - name: The fork's own tests (Cascade-3 control and serving, the Wolf train, the fork's run configs, the web page)
         env:
