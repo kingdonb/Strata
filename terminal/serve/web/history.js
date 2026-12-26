@@ -208,6 +208,19 @@
     return {...newChat(now, rnd), messages};
   }
 
+  // The skills a chat follows live on its first text question (app.js writes them there when it sends it, and a chat
+  // that has started keeps them). `known` is the names the server has now; null means "not known yet": then everything
+  // counts as in use. Entries that are not strings are ignored.
+  function firstQuestion(messages) {
+    return messages.find((m) => m.role === "user" && !m.imageTask) || null;
+  }
+  function chatSkills(messages, known) {
+    const f = firstQuestion(messages);
+    const stored = [...new Set(f && Array.isArray(f.skills) ? f.skills.filter((n) => typeof n === "string") : [])];
+    if (known === null) return {use: stored, gone: []};
+    return {use: stored.filter((n) => known.includes(n)), gone: stored.filter((n) => !known.includes(n))};
+  }
+
   // #5508: Stop stays a plain stop. A reply Stop left with thinking and no answer can be finished on request: the last reply of the
   // chat, stopped by the person (not cut by an interjection), no error, no tool calls, not finished this way already, and nothing running.
   const FINISH_CHARS = 6000;
@@ -225,7 +238,8 @@
   }
 
   const api = {TITLE_MAX, newChat, chatTitle, cleanMessages, cleanChat, groupKey, filterChats, lostAttachments, draftOf, rewind,
-               regenerate, editAnswer, branch, THUMB_MAX_CHARS, validThumb, makeThumb, parseChatMarkdown, FINISH_CHARS, canFinishFromThinking, finishTurn};
+               regenerate, editAnswer, branch, THUMB_MAX_CHARS, validThumb, makeThumb, parseChatMarkdown, FINISH_CHARS, canFinishFromThinking, finishTurn,
+               firstQuestion, chatSkills};
   root.StrataHistory = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

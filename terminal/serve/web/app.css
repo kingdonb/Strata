@@ -446,6 +446,14 @@ h2.card-title .st-icon { width: 18px; height: 18px; color: var(--st-ink-muted); 
 .setting-pair .st-field:has(:disabled) :is(.st-label,.st-slider) { opacity: .6; }
 .st-drawer .st-label, .st-drawer .toggle-row { overflow-wrap: anywhere; }
 .st-drawer .st-toggle::before { content: ""; position: absolute; inset: -9px -2px; }
+#skills-list { display: grid; gap: 10px; }
+.skill-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.skill-row .st-toggle { flex: none; }
+.skill-row .st-toggle:disabled { opacity: .45; cursor: not-allowed; }
+.skill-row strong { font-weight: inherit; }
+#skills-note { margin: 0; }
+.skill-row__text { overflow-wrap: anywhere; min-width: 0; }
+.skill-row__note { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .st-drawer .toggle-row { gap: 14px; }
 .st-drawer .toggle-row .muted { display: inline-block; margin-top: 2px; line-height: 1.45; }
 .st-drawer .st-field:has(.st-slider) { gap: 4px; }

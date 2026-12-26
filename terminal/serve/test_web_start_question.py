@@ -61,6 +61,7 @@ function fitHeader() {}
 const requestAnimationFrame = () => {};
 async function loadHealth() { await fetch("health"); }
 async function loadMcp() { await fetch("v1/mcp"); }
+async function loadSkills() { await fetch("skills"); }   // recorded, so the test sees the page read the skill list
 function showTab(name) { focus.push("tab:" + (name || "chat")); }
 async function send() { sends.push(input.value); await fetch("v1/chat/completions", {method: "POST", headers: {Authorization: "Bearer saved-key"}}); }
 %(autosize)s
@@ -100,6 +101,7 @@ class StartQuestion(unittest.TestCase):
         generation = [c for c in r["calls"] if c["method"] != "GET" or "chat" in c["path"] or "completions" in c["path"] or "tool" in c["path"]]
         self.assertEqual(generation, [], "no model or tool request fires on navigation")
         self.assertFalse([c for c in r["calls"] if c["auth"]], "nothing went out with the saved key")
+        self.assertIn("skills", [c["path"] for c in r["calls"]], "the page read the skill list on start")
         self.assertIn("input", r["focus"], "the box is focused")
         self.assertEqual(r["url"], "/", "the question is taken out of the address")
 
