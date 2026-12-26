@@ -630,6 +630,7 @@ class Strata:
         self._hw_lock = threading.Lock()                # hardware(): one background refresh at a time (#7183)
         self._hw_refreshing = False
         self._hw_thread: threading.Thread | None = None
+        self._hy4_gguf_kept: tuple | None = None        # hy4_gguf_visible(): (the choice it was asked under, when, the answer)
         # tests: the interpreter that runs setup / the server. The app's Control runs the installer on its own Python.
         self.python_override: str | None = sys.executable if CONTROL else None
         self.health_timeout = 2.0
@@ -771,7 +772,9 @@ class Strata:
 
     def hy4_gguf_visible(self, hw: dict | None = None) -> bool:
         """Are AngelSlim's Hy4.1-Flash GGUF builds offered on this computer: supported across ALL 4 GPU vendors
-        (NVIDIA CUDA, AMD HIP, Apple Metal, Intel SYCL)."""
+        (NVIDIA CUDA, AMD HIP, Apple Metal, Intel SYCL).  Without `hw` the PC's GPU tool is asked, and the model list of `strata launch` comes here for
+        every row (354 starts of nvidia-smi for one list on Linux): the answer is kept, a yes for HW_TTL_S like the hardware, a no only for a few seconds
+        (#5427: the driver may not answer yet).  Another choice of the engine family (--backend, STRATA_ENGINE_BACKEND) is asked anew at once."""
         try:
             if os.environ.get("STRATA_HY4_GGUF_SHOW") == "1":
                 return True
@@ -783,7 +786,13 @@ class Strata:
                 if ev:
                     return ev in hy4_gguf.SUPPORTED_VENDORS
                 return any(str(g.get("vendor") or "").lower() in hy4_gguf.SUPPORTED_VENDORS for g in (hw.get("gpus") or []))
-            return hy4_gguf.runs_here()
+            from strata_control import drafting, engine_component as ec
+            choice, kept = (os.environ.get(ec.ENV_BACKEND), ec.saved_backend()), self._hy4_gguf_kept
+            if kept and kept[0] == choice and time.monotonic() - kept[1] < (self.HW_TTL_S if kept[2] else drafting.HARDWARE_MISS_S):
+                return kept[2]
+            here = hy4_gguf.runs_here()
+            self._hy4_gguf_kept = (choice, time.monotonic(), here)      # the time after the answer: a tool that hangs takes 8 s
+            return here
         except Exception:                               # noqa: BLE001 - the list never fails on this
             return False
 
@@ -2081,9 +2090,12 @@ class Strata:
                 if d.is_dir():
                     for c in sorted(d.iterdir()):
                         if c.is_dir():
+                            files = [*c.glob("*.gguf"), *c.glob("*.strata")]
                             entry = {"folder": str(c), "size_gb": dir_size_gb(c)}
                             if sub == "models":
-                                entry.update(download_state(c))
+                                entry["downloading"] = any(c.glob("*.part")) or any(c.glob("*.joining"))      # .joining: a file that comes in parts, not whole yet
+                                entry["complete"] = bool(files) and not entry["downloading"] and all(
+                                    f.with_name(f.name + ".done").exists() for f in files)
                             items.setdefault(sub, []).append(entry)
         mtp = data / "mtp" / "rt" / "experts.bin"
         usage = self.disk_usage()
@@ -3163,20 +3175,6 @@ def expected_files(S, family: str, model: str, models_dir: Path, vision: bool, n
     return out
 
 
-MODEL_FILE_SUFFIXES = (".gguf", ".strata")    # the files a model folder holds: GGUF, and Strata's own format (Hy4-Flash, Inkling-2-Mini)
-
-
-def download_state(folder: Path) -> dict:
-    """{"complete", "downloading"} of a model folder: complete when it holds model files (.gguf or .strata) and each has
-    the .done marker Strata writes after a download, and no .part is left. Counting .gguf files alone listed every
-    Hy4-Flash and Inkling-2-Mini folder as an incomplete download (kingdonb fork, seen on chudmax 2026-11-22); upstream
-    0.2.20 counts the same way."""
-    files = [f for f in folder.iterdir() if f.is_file() and f.suffix.lower() in MODEL_FILE_SUFFIXES]
-    parts = list(folder.glob("*.part"))
-    done = bool(files) and not parts and all(f.with_name(f.name + ".done").exists() for f in files)
-    return {"complete": done, "downloading": bool(parts)}
-
-
 def files_here(S, family: str, model: str, models_dir: Path, vision: bool, backend=None) -> dict | None:
     """What of an install's files is already on this computer, from the pinned sizes setup checks them against (setup.fam_pin; the picture reader's pin):
     {"complete": every file is there whole (no .part, the pinned size), "left_gb": what is still to download, "total_gb"}.  "complete" is the cheap size check;
@@ -3823,16 +3821,33 @@ class Tools:
             why = (f"port {s.host['port']} is the Strata server this chat runs on, and this is its model: {verb} it here would take it from "
                    "under this answer. The person stops the server first, with `strata launch --stop` in a terminal")
         else:
-            served = s.read_config(config).get("model_name")
-            port = next((x["port"] for x in s.probe_many(s.ports(None), deep=False)
-                         if served and x and x.get("model") == served and x.get("loaded") is not False), None)
-            if port:
-                why = f"the Strata server on port {port} runs this model: stop it first"
-            elif s.host:
-                why = f"{verb} a model is not done from this chat: the server that runs its tools cannot tell whether a person agreed"
+            try:
+                self.check_not_running(config)
+            except ToolError as e:
+                why = str(e)
             else:
-                return
+                if not s.host:
+                    return
+                why = f"{verb} a model is not done from this chat: the server that runs its tools cannot tell whether a person agreed"
         raise ToolError(why + (". " + self.by_hand(name, config) if s.host else ""))
+
+    def check_not_running(self, config: Path) -> None:
+        """Refuse to delete or reset a model that is running, also when `strata launch`, the app or a start script started it.
+        Another model may run, and a server whose model is unloaded holds none of its files."""
+        from strata_control import engine_update
+        s = self.s
+        name = s.read_config(config).get("model_name")
+        records = engine_update.running_models()
+        managed = [m.port for m in records if m.name == name and m.state != "failed"]      # (also one that is still loading, or on a port no run config names)
+        ports = dict.fromkeys(s.ports(None) + [p for p in managed if p])
+        servers = [x for x in s.probe_many(list(ports), deep=False) if x and not x.get("other")]
+        loaded = {x["port"]: x.get("loaded") is not False for x in servers if x.get("model") == name}
+        running = [p for p, on in loaded.items() if on] + [p for p in managed if loaded.get(p, True)]
+        if running:
+            raise ToolError("this model is running" + (f" on port {running[0]}" if running[0] else "") + ": stop it first")
+        own = s.tracked_server()
+        if not servers and (not own or own.get("ended")) and any(m.kind == "server" for m in records):      # a start script loads its model before the port answers
+            raise ToolError("a Strata server is starting, or runs on a port that is not known here: stop it first")
 
     # ---- strata_scan (strata_control/model_scan.py: read only)
     def strata_scan(self, path, verify="size", dest=None, pictures=True, draft=True, loop=False) -> dict:

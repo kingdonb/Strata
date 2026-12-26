@@ -76,7 +76,7 @@ from strata_control import netpolicy
 
 tls.install()      # #3722: HTTPS checks the server against the operating system's certificates (what Chrome and curl.exe do)
 from strata_control import atomic
-from strata_control import private_config      # kingdonb fork: run configs with a key stay owner-only
+from strata_control import private_config
 from strata_control import prepared_files
 from strata_control import drafter_source
 from strata_control import state_epoch
@@ -4677,11 +4677,11 @@ def migrate_run_configs(folder) -> list:
         if new is None:
             continue
         try:
-            private_config.copy_keeping_mode(path, path.with_name(path.name + ".bak"))
+            private_config.prepare(path.with_name(path.name + ".bak"), path)
+            shutil.copyfile(path, path.with_name(path.name + ".bak"))
             tmp = path.with_name(path.name + ".tmp")
-            private_config.create_private(tmp, path, new)   # kingdonb fork
+            private_config.prepare(tmp, path, new)
             tmp.write_text(json.dumps(new, indent=1), encoding="utf-8")
-            private_config.chmod_for(tmp, path, new)        # kingdonb fork, as write_config
             atomic.replace(tmp, path)
             moved.append(path.name)
         except OSError:
@@ -8287,9 +8287,8 @@ def write_config(path: Path, cfg: dict):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    private_config.create_private(tmp, path, cfg)     # kingdonb fork
+    private_config.prepare(tmp, path, cfg)             # it can hold the API key: readable by its owner only
     tmp.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
-    private_config.chmod_for(tmp, path, cfg)          # kingdonb fork: a key stays owner-only, and a rewrite never widens the mode
     atomic.replace(tmp, path)
     _RUN_CONFIGS.append(Path(path))
 
@@ -8690,7 +8689,8 @@ def write_setup_config(cfg_path: Path, cfg: dict, source: Path | None = None, ex
     if cfg_path.is_file() and old != cfg:
         bak = cfg_path.with_name(cfg_path.name + ".bak")
         try:
-            private_config.copy_keeping_mode(cfg_path, bak)   # kingdonb fork: the copy keeps the config's mode
+            private_config.prepare(bak, cfg_path)
+            shutil.copyfile(cfg_path, bak)
         except OSError as e:
             warn(f"could not keep a copy of the earlier {cfg_path.name} ({e.strerror or e})")
             bak = None
@@ -8723,7 +8723,8 @@ def write_fork_config(a, cfg_path: Path, cfg: dict, source: Path | None = None) 
     if old and not cfg_path.is_file():                 # taken over from another file: a copy of that one goes first, so the new one has its mode and is never more readable
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = cfg_path.with_name(cfg_path.name + ".tmp")
-        private_config.copy_keeping_mode(old_path, tmp)
+        private_config.prepare(tmp, old_path)
+        shutil.copyfile(old_path, tmp)
         atomic.replace(tmp, cfg_path)                  # whole or not at all, as write_config
     cfg.setdefault(user_args.USER_KEY, [])             # carry_user_args fills it or takes it out, and names what it kept: carry_over must not call the whole list kept
     write_setup_config(cfg_path, cfg)
@@ -12478,7 +12479,7 @@ def qwen4_repo_rates(srcs: list, sites: list, name: str, subdir: str, size: int 
         return {}
     need = [s for s in sites if s not in _REPO_RATES]
     if need and size and size >= REPO_PROBE_MIN:
-        by_site = {download_source.site_of(s): s for s in srcs if download_source.site_of(s)}
+        by_site = {download_source.site_of(s): s for s in reversed(srcs) if download_source.site_of(s)}      # a host's first address: the one that is tried first
         say("  Download source: measuring " + ", ".join(download_source.SITE_NAMES.get(s, s) for s in need) + " for a few seconds ...")
         for site in need:
             urls = qwen4_family.urls_for(name, by_site[site], subdir)
@@ -12503,7 +12504,7 @@ def qwen4_repo_plan(name: str, subdir: str = "", size: int | None = None) -> tup
         if download_source.site_of(src):
             hosted += found
     first = download_source.site_of(ordered[0]) if ordered else ""
-    sites = [download_source.site_of(s) for s in ordered if download_source.site_of(s)]
+    sites = download_source.sites_of(ordered)
     switch = download_source.switch_below(rates, sites) if first and rates and len(sites) > 1 and rates.get(first) else None
     said = (choice, tuple(sites), tuple(sorted((k, round(v or 0)) for k, v in rates.items())))
     if sites and said not in _REPO_SAID:
@@ -13177,9 +13178,8 @@ def qwen4_update_tier(cfg_path: Path, *, fetch=None, free_bytes=None, running=No
     if res.get("updated") and result_cfg and not was_main:                  # q4-lite -> main: the config now names the converted model (written whole, then moved over the old one)
         try:
             tmp = Path(cfg_path).with_name(Path(cfg_path).name + ".new")
-            private_config.create_private(tmp, cfg_path, result_cfg)   # kingdonb fork
+            private_config.prepare(tmp, cfg_path, result_cfg)
             tmp.write_text(json.dumps(result_cfg, indent=2), encoding="utf-8")
-            private_config.chmod_for(tmp, cfg_path, result_cfg)        # kingdonb fork
             os.replace(tmp, cfg_path)
             res["route_changed"] = True
         except OSError as e:
@@ -17120,10 +17120,10 @@ def nemochonk_fetch(a, name: str, folder: Path, own: bool) -> Path:
     if not srcs:
         fail(f"no download source for {name} is configured", f"put the file in {dst.parent} (or set {nemochonk_family.SOURCE_ENV} to a base URL that holds it) and run this again")
     dst.parent.mkdir(parents=True, exist_ok=True)
-    last = None
+    last, left = None, None                            # left: the host that was left for its pace
     for i, src in enumerate(srcs):
         urls = nemochonk_family.urls_for(name, src)
-        if not urls:
+        if not urls or (left and download_source.site_of(src) == left):      # (another address on that host is no faster)
             continue
         try:
             with next_source_follows(i + 1 < len(srcs)):
@@ -17131,7 +17131,8 @@ def nemochonk_fetch(a, name: str, folder: Path, own: bool) -> Path:
                 nemochonk_verify(dst, name, own)
             return dst
         except SourceTooSlow as e:                     # another host was measured faster: the same file goes on there (same bytes by pin), what came is kept
-            nxt = next((u for s in srcs[i + 1:] for u in nemochonk_family.urls_for(name, s)), "")
+            left = download_source.site_of(src)
+            nxt = next((u for s in srcs[i + 1:] if download_source.site_of(s) != left for u in nemochonk_family.urls_for(name, s)), "")
             warn(f"{name}: {urls[0].split('/')[2]} gives only {e.pace / 1e6:.1f} MB/s now; continuing from {nxt.split('/')[2] if nxt else 'the next host'} (the same file, checked against the same SHA-256)")
             last = None
         except SystemExit as e:                        # fail() ended this source: the next one gets its turn
@@ -17168,7 +17169,7 @@ def nemochonk_repo_rates(srcs: list, sites: list, name: str, size: int | None) -
         return {}
     need = [s for s in sites if s not in _NEMO_RATES]
     if need and size and size >= REPO_PROBE_MIN:
-        by_site = {download_source.site_of(s): s for s in srcs if download_source.site_of(s)}
+        by_site = {download_source.site_of(s): s for s in reversed(srcs) if download_source.site_of(s)}      # a host's first address: the one that is tried first
         say("  Download source: measuring " + ", ".join(download_source.SITE_NAMES.get(s, s) for s in need) + " for a few seconds ...")
         for site in need:
             urls = nemochonk_family.urls_for(name, by_site[site])
@@ -17197,7 +17198,7 @@ def nemochonk_source_plan(name: str) -> tuple[list, tuple, float | None]:
     else:
         rates = {}                                     # nothing answered (offline, every probe failed): the listed order, as before, and no line about it
         ordered = download_source.arrange(srcs, choice, rates)
-    sites = [download_source.site_of(s) for s in ordered if download_source.site_of(s)]
+    sites = download_source.sites_of(ordered)
     mirrors = tuple(u for s in ordered for u in nemochonk_family.urls_for(name, s))
     switch = download_source.switch_below(rates, sites) if sites and rates and len(sites) > 1 and rates.get(sites[0]) else None
     said = (choice, tuple(sites), tuple(sorted((k, round(v or 0)) for k, v in rates.items())))
@@ -17284,7 +17285,8 @@ def nemochonk_cards(gpu, multi, hip=False, amd=None) -> tuple[list, bool, bool]:
         chosen = [g]
     cards = []
     for i, c in enumerate(chosen):
-        cards.append({**c, "index": int(c.get("index", i)), "vram_gb": effective_vram_gb(c) or float(c.get("vram_gb") or 0.0)})
+        total_vram = float(c.get("vram_gb") or 0.0)
+        cards.append({**c, "index": int(c.get("index", i)), "vram_gb": effective_vram_gb(c) or total_vram, "total_vram_gb": total_vram})
     return cards, False, False
 
 
@@ -17329,6 +17331,16 @@ def install_nemochonk(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopt
     if backend == "metal":                              # the Mac engine reads no pictures: no Vision shard, no picture keys.  It drafts with the DMTP5 shard (on by default: DEFAULT_DMTP5_METAL; --mtp off leaves it out)
         vision = False
     folder = nemochonk_folder(a)
+    _gsq_short = {
+        "iq3_s": "GSQ-RCO-IQ3_S",
+        "iq3_xxs": "GSQ-RCO-IQ3_XXS",
+        "iq2_s": "GSQ-RCO-IQ2_S",
+        "iq2_xs": "GSQ-RCO-IQ2_XS",
+        "iq2_xxs": "GSQ-RCO-IQ2_XXS",
+    }
+    req_build = nemochonk_family.resolve_build(a.model) if a.model else None
+    if a.model and req_build not in nemochonk_family.ALL_BUILDS:
+        req_build = _gsq_short.get(str(a.model).strip().lower()) or req_build
     own = bool(getattr(a, "gguf_dir", None))
     local = None                                       # the person's own file: a pack of ours, a community GGUF or the safetensors folder
     if own:
@@ -17336,13 +17348,13 @@ def install_nemochonk(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopt
         if p.is_file() and p.suffix.lower() in (".strata", ".gguf") and not nemochonk_family.is_companion_path(p):
             local = p
         elif p.is_dir():
-            cand = nemochonk_family.local_model_in(p, build=a.model)
+            cand = nemochonk_family.local_model_in(p, build=req_build or a.model)
             local = cand
         if local is not None and local.suffix.lower() == ".gguf" and not nemochonk_family.is_gsqrco_path(local):
             fail(nemochonk_family.gguf_unsupported_words(local), "install GSQ-RCO-IQ3_S..IQ2_XXS (.gguf) or Compact / Ultra (.strata) instead")
         if local is not None and local.suffix.lower() == ".strata":
             own_strata_check(local)
-    resolved_req = nemochonk_family.resolve_build(a.model) if a.model else None
+    resolved_req = req_build
     rec_fn = nemochonk_fit.recommend_gsqrco if nemochonk_family.gsqrco_released() else nemochonk_fit.recommend
     model = (nemochonk_family.build_of_file(local) if local is not None else None) or (resolved_req if resolved_req in nemochonk_family.ALL_BUILDS else None) or (
         nemochonk_family.community_size(local) if local is not None else None) or rec_fn([c["vram_gb"] for c in cards], ram_gib, unified=unified, mac=mac, vision=vision, ram_available_gib=ram_avail)
@@ -17623,9 +17635,10 @@ def main() -> int:
     _q4_ask = _peek("--family") in QWEN4_FAMILIES or bool(_peek("--model") and model_alias(_peek("--model")) in qwen4_family.BUILDS)      # (UD-Q4_K_XL alone is Unsloth's Flash-Next size: the fourth Qwen4 build needs --family)
     _dsv41_ask = _peek("--family") in DSV41_FAMILIES or bool(_peek("--model") and dsv41_family.resolve_build(_peek("--model")) in dsv41_family.BUILDS)
     _ink_ask = _ink_ask or _q4_ask                    # Qwen4-35B-A3B goes on below like Inkling-2-Mini (its own Mac path, mac_qwen4_setup)
-    _ling_ask = _ling_ask or _nemo_ask or _dsv41_ask  # NemoChonk & DeepSeek-V4.1-Flash-1214 go on below like Ling-3.2-Air (their own Mac paths)
-    if sys.platform == "darwin" and not CONTROL and _peek("--family") == "qwen36":      # kingdonb fork: also with a --model (UD-Q2_K_XL and UD-Q4_K_XL are Inkling sizes too, so _ink_ask took them)
-        return mac_setup(sys.argv[1:])
+    _ling_ask = _ling_ask or _nemo_ask or _dsv41_ask or _peek("--family") in GLIMMER_FAMILIES      # NemoChonk, DeepSeek-V4.1-Flash-1214 & Muse-Glimmer go on below like Ling-3.2-Air (their own Mac paths)
+    if _peek("--family") and _peek("--family") not in {**HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES, **GLIMMER_FAMILIES, **DSV41_FAMILIES}:
+        # the family decides before the size: UD-Q4_K_XL is a size of --family unsloth and of Inkling-2-Mini
+        _hy4_ask = _ink_ask = _ling_ask = False
     if sys.platform == "darwin" and not CONTROL and not _hy4_ask and not _ink_ask and not _ling_ask:       # a Mac: metal/setup_mac.py (the Metal engine); the app (Control mode), Hy4-Flash and Inkling-2-Mini go on below.
         return mac_setup(sys.argv[1:])                 # (after the retired names above, so a Mac gets the same sentence and exit 2, M1 11-16)
     if (_peek("--family") and _peek("--family") not in {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES, **CASCADE3_FAMILIES, **GLIMMER_FAMILIES, **DSV41_FAMILIES}) \
@@ -17648,6 +17661,7 @@ def main() -> int:
                                                                        *(m for f in INKLING_FAMILIES.values() for m in sizes_of_family(f)),
                                                                        *(m for f in LING32_FAMILIES.values() for m in f["models"]),
                                                                        *(m for f in NEMOCHONK_FAMILIES.values() for m in f["models"]),
+                                                                       "IQ3_S", "IQ3_XXS", "IQ2_S", "IQ2_XS", "IQ2_XXS",
                                                                        *(m for f in QWEN4_FAMILIES.values() for m in f["models"]),
                                                                        *(m for f in CASCADE3_FAMILIES.values() for m in f["models"]),
                                                                        *(m for f in GLIMMER_FAMILIES.values() for m in sizes_of_family(f)),

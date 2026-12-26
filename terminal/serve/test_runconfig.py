@@ -9,6 +9,8 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
+import stat
 import tempfile
 import unittest
 import urllib.error
@@ -131,6 +133,17 @@ class Http(unittest.TestCase):
         self.assertEqual(json.loads((self.path.parent / "strata-q2_0.json.bak").read_text(encoding="utf-8")), CFG)
         status, v = self.call("POST", {"set": {"open_browser": False}})   # no Origin (a script on this PC): allowed
         self.assertEqual((status, v["changed"]), (200, []))
+
+    @unittest.skipIf(os.name == "nt", "the mode bits do not decide who reads a file on Windows")
+    def test_a_config_with_a_key_stays_readable_by_its_owner_only(self):
+        self.addCleanup(os.umask, os.umask(0o022))
+        self.path.write_text(json.dumps({**CFG, "api_key": "k"}, indent=1), encoding="utf-8")
+        os.chmod(self.path, 0o600)                      # as `strata launch` writes it
+        with contextlib.redirect_stdout(io.StringIO()):
+            status, v = self.call("POST", {"set": {"sampling.temperature": 1.0}}, {"Origin": f"http://{self.host}"})
+        self.assertEqual(status, 200, v)
+        self.assertEqual({p.name: oct(stat.S_IMODE(p.stat().st_mode)) for p in Path(self.dir.name).glob("strata-q2_0.json*")},
+                         {"strata-q2_0.json": "0o600", "strata-q2_0.json.bak": "0o600"})
 
     def test_only_from_strata_s_own_page(self):
         before = self.path.read_bytes()

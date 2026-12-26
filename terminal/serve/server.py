@@ -2173,6 +2173,16 @@ class StrataEngine:
                         self.last["drafts_offered"] = (self.last.get("drafts_offered") or 0) + int(offered)
                         self.last["drafts_accepted"] = (self.last.get("drafts_accepted") or 0) + int(accepted)
 
+    @staticmethod
+    def _err_message(text: str) -> str:
+        """Turn short machine error codes from an engine's `ERR <code>` line into a plain message (P08)."""
+        t = str(text or "").strip()
+        if t == "context_memory" or t.startswith("context_memory "):
+            detail = t[len("context_memory"):].strip()
+            msg = "not enough GPU/system memory to grow the context cache for this request; start a shorter conversation or lower --ctx"
+            return f"{msg} ({detail})" if detail else msg
+        return t
+
     def _raise_if_fatal_gpu(self, line: str) -> None:
         """#4350: the engine's ERR line "fatal GPU error: ..." means it is ending (its GPU context is gone).  The request in flight fails
         as an engine death (a 503 the client can send again), not as a bad request (400), and the engine counts as ended, so the next
@@ -3463,7 +3473,7 @@ class StrataEngine:
                         self._parse_done("DONE " + " ".join(f[2:]))
                         finish = self.last.get("finish")
                         if err_text is not None:
-                            raise ValueError(err_text)
+                            raise ValueError(self._err_message(err_text))
                         if finish == "nonfinite":
                             raise EngineNonFinite("the engine's logits became non-finite (#879)")
                         self._raise_if_closed_under(finish, cancel)
@@ -3475,7 +3485,7 @@ class StrataEngine:
                         continue
                     self._raise_if_fatal_gpu(line)
                     done = True
-                    raise ValueError(line[4:].strip())
+                    raise ValueError(self._err_message(line[4:].strip()))
         finally:
             if slot is not None:
                 if rid is not None and sent and not done:
@@ -3662,7 +3672,7 @@ class StrataEngine:
                     done = True
                     self._raise_if_fatal_gpu(line)
                     self._swallow_trailing_done(lines_q)  # an engine that ended the request on ERR may still print its DONE
-                    raise ValueError(line[4:].strip())
+                    raise ValueError(self._err_message(line[4:].strip()))
         finally:
             if not done:                                  # the consumer stopped early: stop the engine, drain to DONE
                 # the engine can be ended or restarted on another thread meanwhile: Engine.close() closes stdin (a
@@ -3957,6 +3967,7 @@ class Vision:
     sends the same picture again (every turn, with most clients) encodes it once."""
 
     cache_batches = 0   # requests inside batch(): their encoded files stay until they copied them
+    dir_remade = False  # the work folder was made again and no reader has been started in it yet (_ensure_dir)
 
     @staticmethod
     def work_dir() -> Path:
@@ -4055,16 +4066,15 @@ class Vision:
             args += ["--min-tokens", str(cfg["min_tokens"])]
         return args
 
-    def _ensure_dir(self) -> bool:
+    def _ensure_dir(self) -> None:
         """#3370: a temp cleaner (Windows Storage Sense) removes the empty work folder while the encoder is unloaded; the next
         start then failed with WinError 267 for as long as the server lived.  Make it again; pictures cached in it are gone.
-        True when it was made again: a reader that is running has its `cwd` in the removed folder (#5755), so it cannot see
-        the files of the new one and has to be started again."""
+        A reader that is running has its `cwd` in the removed folder (#5755), so it cannot see the files of the new one and has to
+        be started again.  `dir_remade` remembers that for encode(): a request asks all_cached() first, which starts no reader."""
         if not self.dir.is_dir():
             self.dir.mkdir(parents=True, exist_ok=True)
             self.cache.clear()
-            return True
-        return False
+            self.dir_remade = True
 
     def _start(self):
         """Start the reader.  When a GPU reader that has a CPU reader to fall back on does not start (the GPU runtime does not
@@ -4141,6 +4151,7 @@ class Vision:
     def _start_reader(self):
         args, log, env = self.spawn
         self._ensure_dir()
+        self.dir_remade = False                           # the reader started below runs in the folder that is there now
         # cwd is the encoder's directory: the ENC lines name the files relative to it (#480: no space in the line)
         since = vision_log_size(log)                      # this start's own lines of a log that earlier starts wrote to as well
         self.proc = popen("the image encoder", args, role="vision", stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -4495,7 +4506,8 @@ class Vision:
         data = self.normalize(source if isinstance(source, bytes) else self.load(source))
         key = hashlib.sha256(data).hexdigest()[:32]
         with self.lock:
-            if self._ensure_dir() and self.alive():
+            self._ensure_dir()
+            if self.dir_remade and self.alive():
                 self.restart()              # #5755: that reader's cwd is the removed folder, so the file written below is
                                             # invisible to it and every picture would fail until the server is restarted
             if key in self.cache:

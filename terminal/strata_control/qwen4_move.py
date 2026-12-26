@@ -16,8 +16,7 @@ import os
 import shutil
 from pathlib import Path
 
-from strata_control import qwen4_family as F, qwen4_fit
-from strata_control import private_config      # kingdonb fork: a config with a key stays owner-only
+from strata_control import private_config, qwen4_family as F, qwen4_fit
 
 #: the one-time minutes of the move, per tier, as measured (the conversion of the dense GGUF, the engine pack and its fix, the expert profile, the draft layer and the picture reader).  The line the person
 #: reads is "Preparing the model for the faster engine (one time, about N min)".  A tier that is not measured is scaled by the size of its dense part (qwen4_fit.METAL_DENSE_BYTES) against the measured tier's until it is measured.
@@ -166,10 +165,10 @@ def write_config(cfg_path, cfg: dict) -> None:
     tmp = p.with_name(p.name + ".move.tmp")
     try:
         if p.is_file():
-            private_config.copy_keeping_mode(p, bak)  # kingdonb fork
-        private_config.create_private(tmp, p, cfg)    # kingdonb fork
+            private_config.prepare(bak, p)             # it can hold the API key: readable by its owner only, the copy too
+            shutil.copyfile(p, bak)
+        private_config.prepare(tmp, p, cfg)
         tmp.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-        private_config.chmod_for(tmp, p, cfg)         # kingdonb fork
         os.replace(tmp, p)
     except OSError:
         try:

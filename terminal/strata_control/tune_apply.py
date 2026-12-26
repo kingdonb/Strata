@@ -43,6 +43,7 @@ from typing import Any, Callable, Sequence
 
 from strata_control import user_args
 from strata_control import atomic as _atomic_mod
+from strata_control.private_files import private_mkdir as _private_mkdir
 
 SCHEMA_VERSION = 1
 
@@ -344,8 +345,7 @@ def apply_recommendation(*, job: dict[str, Any], config_path: Path,
     directory = _application_dir(state_dir) / application_id
     if directory.exists():
         raise ApplyError(f"an application record already exists at {directory}")
-    directory.mkdir(parents=True)
-    directory.chmod(0o700)                                         # kingdonb fork: two copies of the run config go in here, and it can hold a key
+    _private_mkdir(directory, parents=True, exist_ok=False)        # two copies of the run config go in here, and it can hold the API key
     shutil.copy2(config_path, directory / "before.json")
     (directory / "candidate.json").write_bytes(
         (json.dumps(candidate, indent=1, ensure_ascii=False) + "\n").encode("utf-8"))

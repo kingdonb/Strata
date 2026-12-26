@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -124,7 +125,8 @@ def save_config(a, name: str, cfg: dict) -> Path:
     chat = cfg_path.with_suffix(".shared-settings.json")
     found = earlier(chat.name)
     if found not in (None, chat):
-        S.private_config.copy_keeping_mode(found, chat)
+        S.private_config.prepare(chat, found)
+        shutil.copyfile(found, chat)
     return cfg_path
 
 

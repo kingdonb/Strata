@@ -749,6 +749,98 @@ class StartStop(FakeRoot):
             httpd.server_close()
 
 
+class RemoveWhileRunning(FakeRoot):
+    """strata_remove while a server these tools did not start runs the model: `strata launch`, the app, a start script."""
+    NAME = "qwen3.8-flash-next-q2_0"
+
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(os.environ, {"STRATA_RUNTIME_DIR": str(Path(self.tmp.name) / "runtime")})     # never the real records of this PC
+        env.start()
+        self.addCleanup(env.stop)
+
+    def serve(self, model: str, loaded=True) -> int:
+        """A stand-in for a running Strata server; its port."""
+        class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({"service": "strata", "model": model, "loaded": loaded}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+        httpd = HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        return httpd.server_address[1]
+
+    def install(self, port: int) -> Path:
+        """An installed Q2_0 with a model file Strata downloaded; that file."""
+        weights = self.root / "models" / "Q2_0" / "model.gguf"
+        weights.parent.mkdir(parents=True, exist_ok=True)
+        weights.write_bytes(b"x" * 32)
+        weights.with_name("model.gguf.done").write_text("sha256 0", encoding="utf-8")
+        self.write_config("q2_0", port=port, args=["--native", str(weights)])
+        return weights
+
+    def remove(self, managed=()):
+        """strata_remove with confirm; `managed`: what Strata's own records say is running."""
+        from strata_control import engine_update
+        with mock.patch.object(engine_update, "running_models", return_value=[engine_update.RunningModel(*m) for m in managed]):
+            return self.call("strata_remove", {"model": "q2_0", "confirm": True})
+
+    def test_a_model_another_server_runs_is_not_deleted(self):
+        port = self.serve(self.NAME)
+        weights = self.install(port)
+        res, err = self.remove()
+        self.assertTrue(err, res.get("summary"))
+        self.assertIn(f"running on port {port}: stop it first", res["error"])
+        self.assertTrue(weights.is_file())
+        plan, err = self.call("strata_remove", {"model": "q2_0"})
+        self.assertFalse(err, plan)                      # the plan is still shown
+        self.assertIn("Nothing was done yet", plan["summary"])
+
+    def test_a_model_strata_launch_is_loading_on_a_port_of_its_own_is_not_deleted(self):
+        weights, port = self.install(free_port()), free_port()
+        res, err = self.remove([("launch-q2_0-32k", self.NAME, "starting", port)])
+        self.assertTrue(err, res.get("summary"))
+        self.assertIn(f"running on port {port}: stop it first", res["error"])
+        self.assertTrue(weights.is_file())
+
+    # what Strata's records say about a server from a start script or `strata serve`: that there is one, not which model
+    A_SERVER = ("a running Strata server", "a running Strata server", "serving", None, "server")
+
+    def test_a_server_that_does_not_answer_yet_keeps_the_files(self):
+        """A start script loads the model for 1-3 minutes before its port answers: which model it is cannot be told, so nothing is deleted."""
+        weights = self.install(free_port())
+        res, err = self.remove([self.A_SERVER])
+        self.assertTrue(err, res.get("summary"))
+        self.assertIn("a Strata server is starting, or runs on a port that is not known here: stop it first", res["error"])
+        self.assertTrue(weights.is_file())
+
+    def test_another_running_model_does_not_keep_this_one(self):
+        port = self.serve("qwen3.8-flash-next-iq3_s")
+        self.write_config("iq3_s", port=port)
+        for started_by, record in (("strata launch", ("launch-iq3_s-32k", "qwen3.8-flash-next-iq3_s", "ready", port)), ("a start script", self.A_SERVER)):
+            with self.subTest(started_by=started_by):
+                weights = self.install(free_port())
+                res, err = self.remove([record])
+                self.assertFalse(err, res)
+                self.assertFalse(weights.exists())
+                self.assertTrue((self.root / "strata-iq3_s.json").is_file())
+
+    def test_an_unloaded_model_and_a_start_that_failed_do_not_keep_the_files(self):
+        for state, port in (("ready", self.serve(self.NAME, loaded=False)), ("failed", free_port())):
+            with self.subTest(state=state):
+                weights = self.install(port)
+                res, err = self.remove([("launch-q2_0-32k", self.NAME, state, port)])
+                self.assertFalse(err, res)
+                self.assertFalse(weights.exists())
+
+
 # ------------------------------------------------------------------------------------------------ helpers
 class Helpers(unittest.TestCase):
     def test_progress_from_setup_output(self):
@@ -1390,6 +1482,41 @@ class DiskUsageTest(unittest.TestCase):
             desc = s.describe_config(s.configs()[0])
         self.assertEqual(desc["missing_files"], ["component:strata-engine"])      # the app's word for it: "the engine program"
         self.assertFalse(desc["ready"])
+
+
+class DownloadsInStatus(FakeRoot):
+    """strata_status lists one row per model folder ("downloads"): an assistant reads there whether a download is finished."""
+
+    def folder(self, name: str, done=(), others=()) -> None:
+        d = self.root / "models" / name
+        d.mkdir(parents=True)
+        for f in (*done, *others):
+            (d / f).write_bytes(b"x" * 32)
+        for f in done:
+            (d / (f + ".done")).write_text("sha256 0", encoding="utf-8")
+
+    def downloads(self) -> dict:
+        """{folder: (complete, downloading)} as strata_status answers it."""
+        st, err = self.call("strata_status", {"hardware": False})
+        self.assertFalse(err, st)
+        return {Path(d["folder"]).name: (d["complete"], d["downloading"]) for d in st["installed"]["downloads"]}
+
+    def test_a_finished_strata_folder_is_complete(self):
+        self.folder("inkling-2-mini", done=["Inkling-2-Mini-SQ-10.strata", "Inkling-2-Mini-Vision.strata"], others=["tokenizer.json"])
+        self.assertEqual(self.downloads(), {"inkling-2-mini": (True, False)})
+
+    def test_a_folder_with_an_unfinished_file_is_not_complete(self):
+        self.folder("IQ3_S", done=["model-00001-of-00002.gguf"], others=["model-00002-of-00002.gguf.part"])
+        self.folder("inkling-2-mini", done=["Inkling-2-Mini-SQ-10.strata"], others=["Inkling-2-Mini-Vision.strata.part"])
+        self.folder("ling-3.2-air", done=["Ling-3.2-Air-Vision.strata"], others=["Ling-3.2-Air-SQ-96.strata.joining"])      # a file that comes in parts, not whole yet
+        self.assertEqual(self.downloads(), {"IQ3_S": (False, True), "inkling-2-mini": (False, True), "ling-3.2-air": (False, True)})
+
+    def test_a_finished_gguf_folder_is_complete_and_a_file_without_its_mark_is_not(self):
+        self.folder("Q2_0", done=["model-00001-of-00002.gguf", "model-00002-of-00002.gguf"])
+        self.folder("IQ3_S", done=["model-00001-of-00002.gguf"], others=["model-00002-of-00002.gguf"])
+        self.folder("inkling-2-mini", others=["Inkling-2-Mini-SQ-10.strata"])
+        self.folder("empty")
+        self.assertEqual(self.downloads(), {"Q2_0": (True, False), "IQ3_S": (False, False), "inkling-2-mini": (False, False), "empty": (False, False)})
 
 
 class DraftLayerAndCancel(unittest.TestCase):

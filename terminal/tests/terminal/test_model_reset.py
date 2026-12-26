@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -178,11 +179,9 @@ class Apply(unittest.TestCase):
     def test_nothing_is_removed_when_the_copy_cannot_be_made(self):
         with tempfile.TemporaryDirectory() as d:
             path, _cfg = make_install(Path(d))
-            # kingdonb fork: the copy keeps the config's file mode, so it is made by private_config and not by Path.write_bytes
-            with mock.patch.object(model_reset.private_config, "copy_keeping_mode", side_effect=OSError(13, "denied")) as copy:
+            with mock.patch.object(Path, "write_bytes", side_effect=OSError(13, "denied")):
                 with self.assertRaises(OSError):
                     model_reset.apply(path, setup_module=FakeSetup())
-            copy.assert_called_once()
             self.assertTrue(path.exists())
 
 
@@ -221,6 +220,17 @@ class Cli(unittest.TestCase):
 
 class Tool(unittest.TestCase):
 
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = mock.patch.dict(os.environ, {"STRATA_RUNTIME_DIR": str(Path(tmp.name) / "runtime")})     # never the real records of this PC
+        env.start()
+        self.addCleanup(env.stop)
+        import strata_mcp as M
+        ports = mock.patch.object(M.Strata, "probe_many", return_value=[])                             # nor a server on the real port 8080
+        ports.start()
+        self.addCleanup(ports.stop)
+
     def test_the_mcp_tool_is_listed_and_plans_first(self):
         import strata_mcp as M
         with tempfile.TemporaryDirectory() as d:
@@ -239,6 +249,22 @@ class Tool(unittest.TestCase):
                 out = t.call("strata_reset_model", {"model": cfg["model_name"], "confirm": True})
             self.assertFalse(path.exists())
             self.assertTrue(Path(out["result"]["backup"]).is_file())
+
+    def test_the_mcp_tool_does_not_reset_a_model_that_is_running(self):
+        """The server these tools started was the only one they looked at: a model of `strata launch` or of the app lost its run config while it ran."""
+        import strata_mcp as M
+        from strata_control import engine_update
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            path, cfg = make_install(root)
+            s = M.Strata(root, TERMINAL)
+            real, fake = s.setup_module(), FakeSetup()
+            launched = engine_update.RunningModel("launch-iq3_s-64k", cfg["model_name"], "starting")
+            with mock.patch.object(real, "hardware_key", fake.hardware_key), mock.patch.object(real, "load_settings", fake.load_settings), \
+                    mock.patch.object(real, "save_settings", fake.save_settings), mock.patch.object(engine_update, "running_models", return_value=[launched]):
+                with self.assertRaisesRegex(M.ToolError, "this model is running: stop it first"):
+                    M.Tools(s).call("strata_reset_model", {"model": cfg["model_name"], "confirm": True})
+            self.assertTrue(path.exists())
 
 
 if __name__ == "__main__":

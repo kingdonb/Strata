@@ -432,11 +432,15 @@ class TrainFile(Scratch):
         for card in (12.0, 24.0, 48.0):                                              # what launch takes when --parallel is not given: the card's table, or fewer
             table = settings.fit_parallel(card)
             self.assertIn(inkling_fit.launch_parallel("SQ-15", card, 64.0, 32768, table), range(1, table + 1), card)
-        # --mtp: NemoChonk's DMTP5 file, off unless asked for on a PC and on unless turned off on a Mac; nothing of an Inkling start reads it
+        # --mtp: NemoChonk's DMTP5 file, on where the card drafts well (0.1.96's rule) and on a Mac, off elsewhere; nothing of an Inkling start reads it
         self.assertIn("NemoChonk's drafter, DMTP5, a 1 GiB file beside the model.", mtp)
         self.assertEqual(round(nemochonk_family.FILES[nemochonk_family.DMTP5_FILE][0] / 2 ** 30, 2), 1.0)
         self.assertIn("`on` starts with it when the file is there, and `off` starts without it.", mtp)
-        self.assertIn("Default: on on a Mac, off elsewhere.", mtp)
+        self.assertIn("Default: on where the card drafts well (a 12 GB RTX 50 card or larger, a 24 GB RTX 30 or 40 card) and on a Mac, off elsewhere.", mtp)
+        drafts = {(name, gb): nemochonk_family.default_dmtp5("cuda", {"vendor": "nvidia", "name": f"NVIDIA GeForce {name}"}, vram_gib=gb)
+                  for name, gb in (("RTX 5060 Ti", 7.96), ("RTX 5070", 11.99), ("RTX 5060 Ti", 15.93), ("RTX 5090", 31.84),
+                                   ("RTX 4080", 15.99), ("RTX 4090", 23.99), ("RTX 3080", 11.99), ("RTX 3090", 24.0), ("RTX 2080 Ti", 11.0))}
+        self.assertEqual({card for card, on in drafts.items() if on}, {("RTX 5070", 11.99), ("RTX 5060 Ti", 15.93), ("RTX 5090", 31.84), ("RTX 4090", 23.99), ("RTX 3090", 24.0)})
         self.assertEqual((nemochonk_family.DEFAULT_DMTP5, nemochonk_family.DEFAULT_DMTP5_METAL), (False, True))
         self.assertEqual([nemochonk_family.default_dmtp5(b) for b in ("metal", "cuda", "hip", "sycl", None)], [True, False, False, False, False])
         home = self.folder("dmtp5")
