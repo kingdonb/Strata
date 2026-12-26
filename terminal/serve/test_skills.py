@@ -500,6 +500,8 @@ class Files(unittest.TestCase):
             with mock.patch.dict(os.environ, {"STRATA_SKILLS_DIR": "~/skills"}):
                 self.assertEqual(skills.skills_dir(), Path.home() / "skills")
             self.assertEqual(skills.skills_dir(), profiles.profile_dir().parent / "skills")
+            for name in ("STRATA_PROFILE_DIR", "XDG_CONFIG_HOME", "APPDATA"):       # nothing else says where the settings are
+                os.environ.pop(name, None)
             with mock.patch("pathlib.Path.home", side_effect=RuntimeError("no home")):
                 self.assertIsNone(skills.skills_dir())
 

@@ -1156,6 +1156,7 @@ async function loadMcp() {
   renderMcp();
   clearTimeout(mcpRetry);                          // right after the start, servers may still be starting (npx downloads)
   if ((mcpInfo.servers || []).some((s) => s.status === "starting")) mcpRetry = setTimeout(loadMcp, 3000);
+  else if ((mcpInfo.servers || []).some((s) => s.status === "failed" && s.transport === "http")) mcpRetry = setTimeout(loadMcp, 30000);   // asking makes the server try the address again
 }
 const MCP_STATE = {ready: ["st-badge--generating", "Connected"], starting: ["st-badge--reading", "Starting"],
                    failed: ["st-badge--error", "Failed"], stopped: ["st-badge--queued", "Stopped"], idle: ["", "Waiting"]};

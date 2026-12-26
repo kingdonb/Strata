@@ -114,6 +114,11 @@ jobs:
             terminal/serve/test_frontend.py::PerRoundThinkingIsCarriedOntoTheRedesign \
             terminal/serve/test_frontend.py::TruncateHistoryThinkingBridge \
             terminal/serve/test_mcp_result_names.py \
+            terminal/serve/test_mcp_shared.py \
+            terminal/serve/test_mcp.py::HttpClient \
+            terminal/serve/test_mcp.py::HttpLateServer \
+            terminal/serve/test_mcp.py::HttpNameFromAnotherDns \
+            terminal/serve/test_mcp.py::HttpSessionRestart \
             terminal/serve/test_muse_dialect.py \
             terminal/serve/test_muse_history_as_written.py \
             terminal/serve/test_muse_kind.py \

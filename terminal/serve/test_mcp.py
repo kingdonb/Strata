@@ -5,8 +5,14 @@ the fake MCP server in serve/mcp_fake_server.py (no GPU, no pack, no MCP SDK).
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
+import shutil
+import socket
+import ssl
+import subprocess
 import sys
 import tempfile
 import threading
@@ -15,9 +21,10 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from serve import mcp_fake_server as fake  # noqa: E402
+from serve import mcp, mcp_fake_server as fake  # noqa: E402
 from serve.frontend import ChatTemplate  # noqa: E402
 from serve.mcp import McpCancelled, McpHub, builtin_strata_server, hub_from_config  # noqa: E402
 from serve.server import ByteTokenizer, MockEngine, Service, serve  # noqa: E402
@@ -199,6 +206,329 @@ class HttpClient(unittest.TestCase):
         self.assertIn("timed out", r["text"])
         self.assertEqual(self.hub.servers["down"].status, "failed")
         self.assertIn("could not reach", self.hub.servers["down"].error)
+
+
+class HttpLateServer(unittest.TestCase):
+    """An address that does not answer when Strata starts, or for a moment later, is not lost until Strata is started
+    again: it is tried in the background when somebody asks for the tools, at most every RETRY_S seconds."""
+
+    def setUp(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            self.port = s.getsockname()[1]
+        out = contextlib.redirect_stdout(io.StringIO())
+        self.said = out.__enter__()
+        self.addCleanup(out.__exit__, None, None, None)
+        self.hub = McpHub({"late": {"url": f"http://127.0.0.1:{self.port}/mcp"},
+                           "broken": {"command": "strata-no-such-program"}}, {"timeout_s": 5.0, "start_timeout_s": 5.0})
+        self.late, self.broken = self.hub.servers["late"], self.hub.servers["broken"]
+        self.addCleanup(self.hub.close)
+
+    def serve(self):
+        httpd = fake.http_server(self.port)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        return httpd
+
+    def pause_over(self):
+        for server in (self.late, self.broken):
+            server.last_start = time.monotonic() - mcp.RETRY_S - 1
+
+    def settled(self):
+        until = time.monotonic() + 10
+        while self.late.status == "starting" and time.monotonic() < until:
+            time.sleep(0.02)
+        return self.late.status
+
+    def test_a_server_that_comes_up_later_is_found(self):
+        self.hub.start(wait=True)
+        self.assertEqual((self.late.status, self.broken.status), ("failed", "failed"))
+        self.serve()
+        self.assertEqual({s["name"]: s["status"] for s in self.hub.status()["servers"]}["late"], "failed")   # not at once
+        self.pause_over()
+        tried = self.broken.last_start
+        listed = {s["name"]: s["status"] for s in self.hub.status()["servers"]}
+        self.assertEqual(listed, {"late": "starting", "broken": "failed"})      # the page asks again after "starting"
+        self.assertEqual(self.settled(), "ready", self.late.error)
+        self.assertIn("late__echo", [t["name"] for t in self.hub.template_tools()])
+        self.assertEqual(self.hub.call("late__echo", {"text": "hello"})["text"], "hello")
+        self.assertEqual(self.broken.last_start, tried)                         # a program fails the same way each time
+
+    def test_a_chat_that_asks_for_tools_does_not_wait_for_it(self):
+        self.hub.start(wait=True)
+        self.pause_over()
+        with mock.patch.object(self.late, "_start", side_effect=lambda: time.sleep(1.5)):
+            t0 = time.monotonic()
+            self.assertEqual(self.hub.template_tools(), [])
+            self.assertLess(time.monotonic() - t0, 1.0)
+
+    def test_one_try_however_many_ask(self):
+        self.hub.start(wait=True)
+        self.pause_over()
+        go = threading.Event()
+        with mock.patch.object(self.late, "_start", side_effect=lambda: go.wait(5)):
+            for _ in range(5):
+                self.hub.routes()
+            tries = [t for t in threading.enumerate() if t.name == "mcp-late"]
+            go.set()
+            for t in tries:
+                t.join(5)
+            self.assertEqual(self.late._start.call_count, 1)
+
+    def test_a_ready_server_is_left_alone(self):
+        self.serve()
+        self.hub.start(wait=True)
+        session = self.late.transport
+        self.pause_over()
+        self.hub.routes()
+        self.late.start_again()                                                 # a call started it while this waited
+        self.assertIs(self.late.transport, session)
+
+    def test_a_server_that_hangs(self):
+        """Each try ends at start_timeout_s.  The reason is there to read before the next one, and Strata stops at once."""
+        self.hub.settings["start_timeout_s"] = self.late.settings["start_timeout_s"] = 0.5
+        with socket.create_server(("127.0.0.1", self.port)), mock.patch.object(mcp, "RETRY_S", 0.4):
+            self.hub.start(wait=True)
+            self.assertEqual({s["name"]: (s["status"], s["error"]) for s in self.hub.status()["servers"]}["late"],
+                             ("failed", "initialize timed out after 0.5 s"))
+            time.sleep(0.5)
+            self.late.settings["start_timeout_s"] = 20
+            self.hub.routes()
+            self.assertEqual(self.late.status, "starting")
+            time.sleep(0.1)
+            t0 = time.monotonic()
+            self.hub.close()
+            self.assertLess(time.monotonic() - t0, 2)
+
+    def test_the_end_of_an_old_call_does_not_hide_a_failure(self):
+        self.serve()
+        self.hub.start(wait=True)
+        self.hub.routes()
+        old = self.late.transport
+
+        def cut_off(*_):                                                        # meanwhile another call started it anew: in vain
+            self.late.transport, self.late.status, self.late.error = mcp.HttpTransport("late", self.late.cfg), "failed", "HTTP 503"
+            old.broken = mcp.McpError("cut off")
+            raise old.broken
+        with mock.patch.object(old, "request", side_effect=cut_off):
+            self.assertFalse(self.hub.call("late__echo", {"text": "x"})["ok"])
+        self.assertEqual((self.late.status, self.late.error), ("failed", "HTTP 503"))
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_the_open_page_asks_again(self):
+        """Without any tool the page's questions do not ask for tools, so the page itself has to look again."""
+        app = (Path(mcp.__file__).parent / "web" / "app.js").read_text(encoding="utf-8")
+        load = app[app.index("async function loadMcp()"):app.index("const MCP_STATE")]
+        page = """let mcpInfo = {}, mcpRetry = null, mcpVersion = 0, authBlocked = false, apiKey = "", waits = [];
+            const renderMcp = () => {}, clearTimeout = () => {}, setTimeout = (f, ms) => waits.push(ms);
+            let servers; const metadata = async () => ({ok: true, json: async () => ({servers, tools: 0})});
+            """ + load + """
+            (async () => { const out = [];
+              for (const [status, transport] of [["starting", "http"], ["starting", "stdio"], ["failed", "http"], ["failed", "stdio"], ["ready", "http"]]) {
+                servers = [{name: "a", status, transport}]; waits = []; await loadMcp(); out.push(waits); }
+              console.log(JSON.stringify(out)); })();"""
+        r = subprocess.run([shutil.which("node"), "-e", page], capture_output=True, text=True, timeout=30)
+        self.assertEqual(json.loads(r.stdout or "null"), [[3000], [3000], [30000], [], []], r.stderr)
+
+    def test_a_server_that_was_away_during_a_call_comes_back(self):
+        httpd = self.serve()
+        self.hub.start(wait=True)
+        self.assertEqual(self.late.status, "ready", self.late.error)
+        httpd.shutdown()
+        httpd.server_close()
+        self.late.transport.close()
+        self.late.transport = None
+        self.assertFalse(self.hub.call("late__echo", {"text": "x"})["ok"])
+        self.assertEqual(self.late.status, "failed")
+        self.serve()
+        self.pause_over()
+        self.hub.routes()
+        self.assertEqual(self.settled(), "ready", self.late.error)
+        self.assertEqual(self.hub.call("late__echo", {"text": "back"})["text"], "back")
+
+    def test_an_answer_cut_off_is_a_failure_and_tried_again(self):
+        for answer in (b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{", b"what?\r\n\r\n",
+                       b"HTTP/1.1 503 Wait\r\nContent-Length: 100\r\n\r\n{"):
+            with self.subTest(answer=answer):
+                with socket.create_server(("127.0.0.1", self.port)) as listener:
+                    def reply():
+                        c, _ = listener.accept()
+                        with c:
+                            c.recv(65536)
+                            c.sendall(answer)
+                    threading.Thread(target=reply, daemon=True).start()
+                    self.late.start()
+                self.assertEqual(self.late.status, "failed", answer)
+        self.serve()
+        self.pause_over()
+        self.hub.routes()
+        self.assertEqual(self.settled(), "ready", self.late.error)
+
+    def test_the_same_failure_is_said_once(self):
+        self.hub.start(wait=True)
+        for _ in range(3):
+            self.pause_over()
+            self.hub.routes()
+            self.assertEqual(self.settled(), "failed")
+            self.hub.routes()
+            self.assertEqual(self.late.status, "failed")                        # a pause after each try
+        self.assertEqual(self.said.getvalue().count("MCP server 'late' did not start"), 1, self.said.getvalue())
+
+
+def dns_server(known, answer=None):
+    """A DNS server on loopback -> (its "address:port", the names it was asked).  `known`: {name: IPv4 address}, read at
+    each question; `answer(question packet)` -> the packets to send instead."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(("127.0.0.1", 0))
+    asked = []
+
+    def reply(q):
+        labels, i = [], 12
+        while q[i]:
+            labels.append(q[i + 1:i + 1 + q[i]].decode())
+            i += q[i] + 1
+        asked.append(".".join(labels))
+        address = known.get(asked[-1])
+        if address is None:                                                      # NXDOMAIN
+            return [q[:2] + b"\x81\x83" + q[4:6] + b"\0\0" * 3 + q[12:]]
+        alias = b"\xc0\x0c\0\x05\0\x01\0\0\0\x05\0\x04\x01a\xc0\x0c"        # a CNAME first: a.<the name>
+        there = b"\x01a\xc0\x0c\0\x01\0\x01\0\0\0\x05\0\x04" + socket.inet_aton(address)
+        return [q[:2] + b"\x81\x80" + q[4:6] + b"\0\x02" + b"\0\0" * 2 + q[12:] + alias + there]
+
+    def run():
+        while True:
+            try:
+                q, who = s.recvfrom(512)
+            except OSError:
+                return
+            for packet in (answer or reply)(q):
+                s.sendto(packet, who)
+    threading.Thread(target=run, daemon=True).start()
+    return f"127.0.0.1:{s.getsockname()[1]}", asked, s
+
+
+class HttpNameFromAnotherDns(unittest.TestCase):
+    """"dns" in an entry: the host name of its "url" is looked up there, for each connection.  A program on a Kubernetes
+    node reaches the cluster's services, but only the cluster's own DNS knows their names."""
+    NAME = "tickets.tools.svc.cluster.local"
+
+    def dns(self, known=None, answer=None):
+        address, asked, s = dns_server(known if known is not None else {}, answer)
+        self.addCleanup(s.close)
+        return address, asked
+
+    def hub(self, dns, scheme="http"):
+        httpd = fake.http_server(0)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        self.hosts = hosts = []
+        plain = httpd.RequestHandlerClass
+
+        class Noting(plain):
+            def do_POST(self):
+                hosts.append(self.headers["Host"])
+                plain.do_POST(self)
+        httpd.RequestHandlerClass = Noting
+        self.port = httpd.server_address[1]
+        hub = McpHub({"web": {"url": f"{scheme}://{self.NAME}:{self.port}/mcp", "dns": dns}},
+                     {"timeout_s": 5.0, "start_timeout_s": 5.0})
+        self.addCleanup(hub.close)
+        with contextlib.redirect_stdout(io.StringIO()):
+            hub.start(wait=True)
+        return hub, hub.servers["web"]
+
+    def test_the_name_is_looked_up_for_each_connection(self):
+        dns, asked = self.dns({self.NAME: "127.0.0.1"})
+        with mock.patch.dict(os.environ, {"http_proxy": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9"}):
+            hub, server = self.hub(dns)                                          # a proxy would not know the name either
+            self.assertEqual(server.status, "ready", server.error)
+            before = len(asked)
+            hub.routes()
+            self.assertEqual(hub.call("web__echo", {"text": "found"})["text"], "found")
+        self.assertGreater(len(asked), before)                                   # a service made anew has a new address
+        self.assertEqual(set(asked), {self.NAME})
+        self.assertEqual(set(self.hosts), {f"{self.NAME}:{self.port}"})          # the server still sees the name
+
+    def test_a_name_that_is_not_there_yet(self):
+        known = {}
+        dns, _ = self.dns(known)
+        hub, server = self.hub(dns)
+        self.assertEqual(server.status, "failed")
+        self.assertIn(f"the DNS server {dns} does not know {self.NAME}", server.error)
+        known[self.NAME] = "127.0.0.1"
+        server.last_start = time.monotonic() - mcp.RETRY_S - 1
+        with contextlib.redirect_stdout(io.StringIO()):
+            hub.routes()
+            until = time.monotonic() + 10
+            while server.status == "starting" and time.monotonic() < until:
+                time.sleep(0.02)
+        self.assertEqual(server.status, "ready", server.error)
+
+    def test_tls_still_asks_for_the_name(self):
+        dns, _ = self.dns({self.NAME: "127.0.0.1"})
+        with socket.create_server(("127.0.0.1", 0)) as listener:
+            hello = []
+
+            def take():
+                c, _ = listener.accept()
+                with c:
+                    hello.append(c.recv(4096))
+            t = threading.Thread(target=take, daemon=True)
+            t.start()
+            with self.assertRaises(OSError):
+                mcp.opener(dns)(f"https://{self.NAME}:{listener.getsockname()[1]}/", timeout=5)
+            t.join(5)
+        self.assertIn(self.NAME.encode(), hello[0])
+
+    def test_answers_that_cannot_be_used(self):
+        for what, packets in (("nothing", lambda q: []), ("another question's", lambda q: [b"xx" + q[2:]]),
+                              ("cut off", lambda q: [q[:2] + b"\x81\x80\0\x01\0\x01\0\0\0\0" + q[12:] + b"\xc0"]),
+                              ("a name without end", lambda q: [q[:2] + b"\x81\x80\0\x01\0\x01\0\0\0\0\x3f"]),
+                              ("has no IPv4 address", lambda q: [q[:2] + b"\x81\x80" + q[4:6] + b"\0\0" * 3 + q[12:]]),
+                              ("does not know", lambda q: [q[:2] + b"\x81\x83" + q[4:6] + b"\0\0" * 3 + q[12:]]),
+                              ("(code 2)", lambda q: [q[:2] + b"\x81\x82" + q[4:6] + b"\0\0" * 3 + q[12:]])):
+            with self.subTest(what):
+                dns, _ = self.dns(answer=packets)
+                t0 = time.monotonic()
+                with self.assertRaises(OSError) as e:
+                    mcp.lookup(self.NAME, dns, timeout=0.3)
+                self.assertIn(dns, str(e.exception))
+                if what[0] in "hd(":                                             # what the person reads
+                    self.assertIn(what, str(e.exception))
+                self.assertLess(time.monotonic() - t0, 3)
+
+    def test_an_address_is_not_looked_up(self):
+        dns, asked = self.dns()
+        for name, address in (("10.43.12.7", "10.43.12.7"), ("::1", "::1")):
+            self.assertEqual(mcp.lookup(name, dns), address)
+        self.assertEqual(asked, [])
+
+    def test_the_certificate_is_checked(self):
+        made = []
+
+        def connect(connection):
+            made.append(connection)
+            raise OSError("far enough")
+        with mock.patch.object(mcp.http.client.HTTPSConnection, "connect", connect), self.assertRaises(OSError):
+            mcp.opener("127.0.0.1")(f"https://{self.NAME}/", timeout=5)
+        self.assertEqual((made[0]._context.verify_mode, made[0]._context.check_hostname), (ssl.CERT_REQUIRED, True))
+
+    def test_a_lost_question_is_asked_again(self):
+        seen = []
+
+        def answer(q):
+            seen.append(q)
+            return [] if len(seen) == 1 else [b"xx" + q[2:], q[:2] + b"\x81\x80" + q[4:6] + b"\0\x01\0\0\0\0" + q[12:]
+                                              + b"\xc0\x0c\0\x01\0\x01\0\0\0\x05\0\x04\x0a\x2b\x01\x02"]
+        dns, _ = self.dns(answer=answer)
+        self.assertEqual(mcp.lookup(self.NAME, dns, timeout=0.3), "10.43.1.2")
+
+    def test_a_wrong_entry_stops_the_start(self):
+        for dns in ("coredns", "10.43.0.10:x", "10.43.0.10:0", 53, ["10.43.0.10"], ""):
+            with self.subTest(dns=dns), self.assertRaisesRegex(SystemExit, '"dns"'):
+                hub_from_config({"mcp_servers": {"a": {"url": "http://a.b/mcp", "dns": dns}}})
+        for dns in ("10.43.0.10", "10.43.0.10:5353"):
+            self.assertIsNotNone(hub_from_config({"mcp_servers": {"a": {"url": "http://a.b/mcp", "dns": dns}}}))
 
 
 class HttpSessionRestart(unittest.TestCase):
