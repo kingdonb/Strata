@@ -1214,8 +1214,8 @@ List the servers in `strata-<model>.json` under `"mcp_servers"`, the same shape 
 
 That is for one model. **For every model,** write the same fields into `~/.config/strata/mcp.json`
 (`%APPDATA%\Strata\mcp.json` on Windows): every start of every model reads it, also of a model you set up later. An entry of the
-same name in `strata-<model>.json` comes before the shared one, `"disabled": true` there leaves it out for that model, and so
-does each value under `"mcp"`. The steps are in [MCP_NEW_MODEL.md](MCP_NEW_MODEL.md). For a server you run by hand,
+same name in `strata-<model>.json` comes before the shared one, and `"disabled": true` there leaves it out for that model. A value
+under `"mcp"` there comes before the shared value. The steps are in [MCP_NEW_MODEL.md](MCP_NEW_MODEL.md). For a server you run by hand,
 `--mcp-config path\to\claude_desktop_config.json` names one more file, which comes before both. Restart Strata after a change.
 
 - A **program** (`command`, `args`, optional `env` and `cwd`) is started by Strata and spoken to over stdin and stdout. Node.js is
@@ -1241,6 +1241,7 @@ does each value under `"mcp"`. The steps are in [MCP_NEW_MODEL.md](MCP_NEW_MODEL
 - Servers start with Strata. The server window says what each offers or why it did not start. The Monitor tab lists them, and
   Chat settings has **Use tools from MCP servers** (on by default). A server that stops later is started again at its next call.
   An address that did not answer is tried again when the page or a question asks for the tools, at most every 30 seconds.
+  `start_timeout_s` (120) is how long a server may take to start, with the first download of an `npx` package.
 - In the chat each call shows as a small block. The model reads the result and goes on, up to `max_rounds` rounds of calls (one round can hold several calls). At the limit
   the model gets one final reply with no tools, using the results already found, so the answer is not cut off. A tool
   that fails or takes longer than `timeout_s` gives the model an `error: ...` result. Results longer than `max_result_chars` are

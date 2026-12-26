@@ -353,6 +353,10 @@ def _dns_address(dns) -> tuple[str, int]:
 
 def lookup(name: str, dns: str, timeout: float = 2.0) -> str:
     """The IPv4 address of `name`, asked at the DNS server `dns` and not at this computer's own; OSError without one."""
+    try:
+        return str(ipaddress.ip_address(name.strip("[]")))   # an address already
+    except ValueError:
+        pass
     ident = os.urandom(2)
     question = b"".join(bytes([len(part)]) + part for part in name.rstrip(".").encode("idna").split(b".")) + b"\0\0\x01\0\x01"
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
@@ -373,8 +377,11 @@ def lookup(name: str, dns: str, timeout: float = 2.0) -> str:
                         address = _address_in(data)
                     except (IndexError, struct.error):
                         raise OSError(f"the DNS server {dns} sent an answer that cannot be read") from None
+                    code = data[3] & 15                    # 0: it knows the name, 3: there is no such name
                     if address is None:
-                        raise OSError(f"the DNS server {dns} does not know {name}")
+                        raise OSError(f"the DNS server {dns} does not know {name}" if code == 3 else
+                                      f"the DNS server {dns} has no IPv4 address for {name}" if code == 0 else
+                                      f"the DNS server {dns} could not answer for {name} (code {code})")
                     return address
     raise OSError(f"the DNS server {dns} did not answer")
 
@@ -487,7 +494,7 @@ class HttpTransport:
             body = ""
             try:
                 body = e.read(65536).decode("utf-8", "replace")
-            except OSError:
+            except (OSError, http.client.HTTPException):
                 pass
             detail = body[:300]
             gone = bool(self.session) and (e.code == 404 or (e.code == 400 and _session_gone_text(body)))
@@ -497,7 +504,7 @@ class HttpTransport:
             if slot is None:
                 raise err from None
             slot.error = err
-        except (OSError, ValueError, McpError) as e:
+        except (OSError, ValueError, McpError, http.client.HTTPException) as e:   # the last: an answer cut off, or no HTTP at all
             err = e if isinstance(e, McpError) else McpError(f"could not reach {self.url}: {e}")
             if slot is None:
                 raise err from None
@@ -621,6 +628,7 @@ class McpServer:
                   f"{' (' + names + ')' if tools else ''}", flush=True)
             return True
         except McpError as e:
+            self.last_start = time.monotonic()             # the pause counts from here: a server that hangs has one too
             self.status, self.error, self.tools = "failed", str(e), []
             t.close()
             if self.said != self.error:
@@ -653,11 +661,13 @@ class McpServer:
                 if attempt == 2:
                     raise
             except McpError as e:
-                if not t.alive():
+                if self.transport is t and not t.alive():  # not when another call has started it anew meanwhile
                     self.status, self.error = "stopped", str(e)
                 raise
 
     def close(self):
+        if self.kind == "http" and self.status == "starting":
+            return                       # a try holds the lock, up to start_timeout_s, and there is no session to end
         with self.lock:
             if self.transport is not None:
                 self.transport.close()

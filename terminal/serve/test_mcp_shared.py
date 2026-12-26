@@ -70,14 +70,14 @@ class Shared(unittest.TestCase):
 
     def test_the_command_line_file_comes_before_it(self):
         other = self.file.with_name("other.json")
-        other.write_text(json.dumps({"mcpServers": {"search": {"command": "line"}}}), encoding="utf-8")
-        servers, _, _ = self.hub({"mcpServers": {"search": {"command": "shared"}, "tickets": TICKETS}}, mcp_config_path=str(other))
-        self.assertEqual(servers["search"]["command"], "line")
-        self.assertIn("tickets", servers)
+        other.write_text(json.dumps({"mcpServers": {"search": {"command": "line"}, "off": {"disabled": True}}}), encoding="utf-8")
+        servers, _, _ = self.hub({"mcpServers": {"search": {"command": "shared"}, "off": TICKETS, "tickets": TICKETS}},
+                                 mcp_config_path=str(other))
+        self.assertEqual({name: entry.get("command") for name, entry in servers.items()}, {"search": "line", "tickets": None})
 
     def test_a_damaged_file_stops_the_start_and_names_itself(self):
         for text in ('{"mcpServers": {', '[]', '{"servers": {}}', '{"mcpServers": []}', '{"mcpServers": {"a": {}}}',
-                     '{"mcpServers": {}, "mcp": {"max_rounds": 0}}'):
+                     '{"mcpServers": {}, "mcp": {"max_rounds": 0}}', '{"mcpServers": {}, "mcp": [1]}'):
             with self.subTest(text=text):
                 with self.assertRaises(SystemExit) as stopped:
                     self.hub(text)
@@ -85,7 +85,8 @@ class Shared(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "the mode bits do not decide on Windows")
     def test_a_key_that_others_can_read_is_said(self):
-        for servers, mode, loud in (({"tickets": TICKETS}, 0o644, True), ({"tickets": TICKETS}, 0o600, False),
+        for servers, mode, loud in (({"tickets": TICKETS}, 0o644, True), ({"tickets": TICKETS}, 0o640, True),
+                                    ({"tickets": TICKETS}, 0o600, False),
                                     ({"search": {"command": "x"}}, 0o644, False)):
             with self.subTest(servers=list(servers), mode=oct(mode)):
                 self.hub({"mcpServers": servers})
@@ -95,9 +96,22 @@ class Shared(unittest.TestCase):
                 self.assertEqual("WARNING" in out.getvalue(), loud, out.getvalue())
                 self.assertEqual(f"chmod 600 {self.file}" in out.getvalue(), loud)
 
+    def test_a_file_saved_by_windows_notepad(self):
+        self.assertIn("tickets", self.hub("\ufeff" + json.dumps({"mcpServers": {"tickets": TICKETS}}))[0])
+
+    @unittest.skipIf(os.name == "nt", "a link needs a right of its own on Windows")
+    def test_a_link_to_nothing_is_not_no_file(self):
+        self.file.symlink_to(self.file.with_name("gone.json"))
+        with self.assertRaisesRegex(SystemExit, "mcp.json"):
+            self.hub(None)
+
     def test_where_the_file_is(self):
         from strata_control import profiles
         self.assertEqual(mcp.shared_config(), profiles.profile_dir().parent / "mcp.json")
+        if os.name != "nt":
+            with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": ""}):           # set and empty is not set: never the working folder
+                os.environ.pop("STRATA_PROFILE_DIR", None)
+                self.assertEqual(mcp.shared_config(), Path.home() / ".config" / "strata" / "mcp.json")
         with mock.patch("pathlib.Path.home", side_effect=RuntimeError("no home")), mock.patch.dict(os.environ):
             for name in ("XDG_CONFIG_HOME", "APPDATA", "STRATA_PROFILE_DIR"):
                 os.environ.pop(name, None)
