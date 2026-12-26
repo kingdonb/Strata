@@ -22,16 +22,20 @@ of a step comes before that step's code commit. Commit and push after every step
 
 ## Step 2 — `skills.py`: find and read
 
-- [~] `Files.test_front_matter` first: table of parse cases — one line, wrapped lines, `>`, `|`, both quote kinds, a
+- [x] `Files.test_front_matter` first: table of parse cases — one line, wrapped lines, `>`, `|`, both quote kinds, a
       colon in the text, CRLF, BOM, no front matter, no closing `---`, a `---` rule in the body, a bad byte
-- [~] `Files.test_which_folders_count`: skipped — no `SKILL.md`, empty body, dot name, plain file; found — a linked
-      folder, a decomposed-Unicode name (NFC key); a missing folder gives an empty dict
-- [~] `Files.test_where_the_folder_is`: the env var, a relative path (`ValueError`), the default folder
+- [x] `Files.test_which_folders_count`: skipped — no `SKILL.md`, empty body, dot name, plain file; found — a linked
+      folder, a linked SKILL.md, a decomposed-Unicode name (NFC key); a missing folder gives an empty dict; `listing`
+      answers `limit` also with skills present
+- [x] `Files.test_size_limits` (added with the reviewer's second point): the file at the limit passes; over on the
+      bytes read is a `problem`; at the limit in bytes but over once decoded (one bad byte → three of U+FFFD) is a
+      `problem`
+- [x] `Files.test_where_the_folder_is`: the env var, a relative path (`ValueError`), the default folder
       (`profiles.profile_dir().parent / "skills"`), no home folder (`None`)
-- [~] Then the code: `terminal/serve/skills.py` — `MAX_BYTES = 64_000`, `skills_dir()`, `parse(text)`, `find(folder)`,
+- [x] Then the code: `terminal/serve/skills.py` — `MAX_BYTES = 64_000`, `skills_dir()`, `parse(text)`, `find(folder)`,
       `listing(folder)` exactly as `design.md` specifies (no PyYAML, lines split on `"\n"` only, links followed, names
       NFC, no path in any answer)
-- [ ] `.venv/bin/python -m pytest -q -p no:cacheprovider terminal/serve/test_skills.py` green for the Files class.
+- [x] `.venv/bin/python -m pytest -q -p no:cacheprovider terminal/serve/test_skills.py` green for the Files class.
       Commit the tests before the code (`test(serve): skills folder and front matter`, then
       `feat(serve): skills module`)
 
