@@ -7,7 +7,7 @@ of a step comes before that step's code commit. Commit and push after every step
 
 ## Step 0 — setup
 
-- [ ] `tools/fork/sandbox_setup.sh`, then `.venv/bin/python -m pip install -r terminal/requirements-dev.txt`
+- [~] `tools/fork/sandbox_setup.sh`, then `.venv/bin/python -m pip install -r terminal/requirements-dev.txt`
       (no GPU, no model needed)
 
 ## Step 1 — pin today's behaviour (passes on unchanged `main`)

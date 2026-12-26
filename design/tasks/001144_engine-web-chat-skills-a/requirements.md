@@ -24,8 +24,9 @@ All line numbers are at `main`, commit `4a068ec3d`.
 
 ## The contract with the page half
 
-- `GET /skills` answers `{"skills": [{"name", "description", "size"}, …]}`, sorted by name; a skill that is too long
-  has `"problem"` instead of `"size"`. No skills: `{"skills": []}`.
+- `GET /skills` answers `{"limit": 64000, "skills": [{"name", "description", "size"}, …]}`, sorted by name; a
+  skill that is too long has `"problem"` instead of `"size"`. No skills: `{"limit": 64000, "skills": []}`. The page
+  half reads `limit`.
 - `POST /v1/chat/completions` takes `"strata_skills": ["name", …]`. An unknown name is a 400, and the sentence starts
   with `strata_skills`.
 

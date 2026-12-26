@@ -51,11 +51,14 @@ commit `4a068ec3d`; where this checkout differs from the review text, the code w
     field is ignored.
   - Skips: names starting with a dot, names where `str.isprintable()` is false, folders without a regular `SKILL.md`
     (a link to one counts — links are followed), skills with an empty body.
-  - Read bytes with `read(MAX_BYTES + 1)`: a longer file stays in the list with a `problem` text
-    ("too long: the limit is 64,000 bytes") and without a body.
+  - Read bytes with `read(MAX_BYTES + 1)`. A file can be under 64,000 bytes and still decode to a body over the
+    limit, because one bad byte becomes three bytes of U+FFFD: the limit is checked **twice**, on the bytes read and
+    on the UTF-8 size of the decoded body. Over the limit in either case: the skill stays in the list with a
+    `problem` text ("too long: the limit is 64,000 bytes") and without a body.
   - Decode UTF-8 with `errors="replace"`, remove one BOM, CRLF → LF, strip blanks around the body.
   - An unreadable skill is skipped; a missing or unreadable folder gives an empty dict. Only `SKILL.md` is ever opened.
-- `listing(folder) -> {"skills": [...]}`: each entry `{"name", "description", "size"}`; `size` is the UTF-8 byte count
+- `listing(folder) -> {"limit": 64000, "skills": [...]}`: `limit` is always `MAX_BYTES` (the page half reads it; it is
+  answered also when there are no skills); each entry `{"name", "description", "size"}`; `size` is the UTF-8 byte count
   of the **body**; the description is cut to 500 characters; a skill with a problem has `"problem"` instead of
   `"size"`. No disk path anywhere.
 - `add_to_request(req, folder) -> dict` — see below.
@@ -88,7 +91,8 @@ Returns a **new** request dict without the field `strata_skills`; it never chang
 4. `folder is None` → `ValueError` ("no skills folder on this server"). Every requested name (NFC form) is looked up in
    the dict `find()` built — never joined to a path.
 5. Drop duplicates and sort the names (canonical order). Refuse unknown names, skills with a `problem`, and bodies
-   totalling more than `MAX_BYTES`.
+   totalling more than `MAX_BYTES` — the sum is the sum of the skills' `size` (the UTF-8 body bytes); the
+   `## Skill: NAME` headings do not count.
 6. Build the text; it holds no date, count or path:
 
    ```
