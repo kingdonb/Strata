@@ -1096,12 +1096,103 @@ class PassedOn(ScriptedBase):
                 self.assertEqual(cached, 80)
                 self.assertEqual({k: last.get(k) for k in self.FLAGS}, self.FLAGS)
 
+    def test_the_monitor_knows_the_cached_tokens(self):
+        for path, payloads in self.answers().items():
+            with self.subTest(path=path):
+                self.host.script(payloads)
+                post_stream(self.base, path, {**ASK[path], "stream": True})
+                self.assertEqual(last_record(self.front_svc)["reused"], 80)
+
     def test_health_and_status_say_the_host_reads_pictures(self):
         with urllib.request.urlopen(self.base + "/health", timeout=10) as r:
             health = json.loads(r.read())
         self.assertEqual((health["images"], health["family"]), (True, "qwen4"))
         with urllib.request.urlopen(self.base + "/v1/status", timeout=10) as r:
             self.assertTrue(json.loads(r.read())["vision"]["enabled"])
+
+
+def timed(prompt_n, prompt_ms, predicted_n, predicted_ms, **more):
+    """The host's `timings` of one round, in llama.cpp's names."""
+    return {"prompt_n": prompt_n, "prompt_ms": prompt_ms, "predicted_n": predicted_n, "predicted_ms": predicted_ms, **more}
+
+
+def last_record(svc):
+    """The newest finished request, as the Monitor gets it."""
+    with svc.status_lock:
+        return dict(svc.history[-1])
+
+
+class TheMonitorsNumbers(ScriptedBase):
+    """The front-end's Monitor shows how fast the host read and wrote: the host's own clock, over every tool round."""
+
+    def one_round(self, *chunks, prompt, made, timings):
+        return [*chunks, {"choices": [], "usage": {"prompt_tokens": prompt, "completion_tokens": made,
+                                                   "prompt_tokens_details": {"cached_tokens": 80}},
+                          **({"timings": timings} if timings is not None else {})}, "[DONE]"]
+
+    def ask(self, timings, path=CHAT):
+        """One answer of 5 tokens to 100 prompt tokens, 80 of them cached: its record and what it added to the totals."""
+        self.host.script(self.one_round(chat_chunk({"content": "Hi."}), chat_chunk({}, "stop"), prompt=100, made=5,
+                                        timings=timings))
+        with self.front_svc.status_lock:
+            before = dict(self.front_svc.totals)
+        payloads = post_stream(self.base, path, {**ASK[path], "stream": True})
+        with self.front_svc.status_lock:
+            after = dict(self.front_svc.totals)
+        added = {k: after[k] - before[k] for k in ("requests", "prompt_tokens", "reused", "output_tokens", "prompt_ms",
+                                                   "decode_ms")}
+        return last_record(self.front_svc), added, payloads
+
+    def test_one_answer(self):
+        record, added, payloads = self.ask(timed(20, 100.0, 5, 50.0))
+        self.assertEqual((record["prompt_tokens"], record["reused"], record["prompt_ms"]), (100, 80, 100.0))
+        self.assertEqual((record["output_tokens"], record["decode_ms"], record["decode_tok_s"]), (5, 50.0, 100.0))
+        self.assertEqual(added, {"requests": 1, "prompt_tokens": 100, "reused": 80, "output_tokens": 5,
+                                 "prompt_ms": 100.0, "decode_ms": 50.0})
+        self.assertNotIn("round_timings", "".join(payloads))          # for the Monitor alone, not for the client
+
+    def test_a_host_without_a_clock(self):
+        record, added, _ = self.ask(None)
+        self.assertEqual((record["reused"], record["prompt_ms"], record["decode_ms"], record["decode_tok_s"]),
+                         (80, None, None, None))
+        self.assertEqual((added["prompt_ms"], added["decode_ms"]), (0, 0))
+
+    def test_numbers_that_are_none(self):
+        for bad in ("fast", {"prompt_n": "20", "prompt_ms": None}, timed(True, -1, None, "x"),
+                    timed(20, float("inf"), 5, float("nan"))):
+            with self.subTest(timings=bad):
+                record, added, _ = self.ask(bad)
+                self.assertEqual((record["prompt_ms"], record["decode_ms"], record["decode_tok_s"]), (None, None, None))
+                self.assertEqual((record["reused"], added["prompt_ms"], added["decode_ms"]), (80, 0, 0))
+
+    def test_every_tool_round_counts(self):
+        with mock.patch.object(self.front_svc, "mcp", McpHub({"fake": {"command": sys.executable,
+                                                                       "args": [str(FAKE_MCP)]}})) as hub:
+            hub.start()
+            try:
+                call = {"choices": [{"index": 0, "finish_reason": None, "delta": {"tool_calls": [
+                    {"index": 0, "id": "call_0", "type": "function",
+                     "function": {"name": "fake__echo", "arguments": '{"text": "hi"}'}}]}}]}
+                self.host.script(
+                    self.one_round(call, chat_chunk({}, "tool_calls"), prompt=1000, made=30, timings=timed(900, 450.0, 30, 500.0)),
+                    self.one_round(chat_chunk({"content": "Done."}), chat_chunk({}, "stop"), prompt=1130, made=20,
+                                   timings=timed(100, 50.0, 20, 500.0)))
+                post_stream(self.base, CHAT, {**ASK[CHAT], "stream": True, "strata_mcp": True})
+            finally:
+                hub.close()
+        self.assertEqual(self.host.asked, 2)
+        record = last_record(self.front_svc)
+        # 1,000 tokens read in 500 ms over the two rounds: the page makes 2,000 tokens a second of it
+        self.assertEqual((record["prompt_tokens"] - record["reused"], record["prompt_ms"]), (1000, 500.0))
+        self.assertEqual((record["output_tokens"], record["decode_ms"], record["decode_tok_s"]), (50, 1000.0, 50.0))
+
+    def test_a_responses_answer(self):
+        self.host.script([{"type": "response.output_text.delta", "delta": "Hi."},
+                          {"type": "response.completed", "timings": timed(20, 100.0, 5, 50.0), "response": {"usage": {
+                              "input_tokens": 100, "input_tokens_details": {"cached_tokens": 80}, "output_tokens": 5}}}])
+        post_stream(self.base, RESPONSES, {**ASK[RESPONSES], "stream": True})
+        record = last_record(self.front_svc)
+        self.assertEqual((record["reused"], record["prompt_ms"], record["decode_tok_s"]), (80, 100.0, 100.0))
 
 
 class CliPlan(unittest.TestCase):
