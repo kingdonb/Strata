@@ -20,6 +20,8 @@ const blockCut = () => { const i = src.indexOf("Skills (GET /skills)"); assert.o
   return src.slice(src.lastIndexOf("//", i), src.indexOf("Model settings (GET / POST /config", i)); };
 const DEFAULTS_CUT = cutOf(src, "const DEFAULTS", "let settings");
 const CHAT_CUT = cutOf(src, "const qwen4CacheReplies =", "function busyHint()");
+const SEND_CUT = cutOf(src, "async function send(payload)", "const canFinishFromThinking");
+const DRAWER_CUT = cutOf(src, "function loadDrawer(", '// "Use for other apps too"');
 const REPLY_CUT = cutOf(src, "async function generateReply(", '$("composer").onsubmit');
 // the DEFAULTS object itself, out of the cut, to build every case's settings from
 const dCtxt = {};
@@ -29,9 +31,11 @@ const DEFAULTS = dCtxt.__D;
 // vm-realm values: compare through JSON so the two realms do not matter
 const same = (actual, expected, msg) => assert.deepEqual(JSON.parse(JSON.stringify(actual === undefined ? null : actual)), expected, msg);
 // stand-ins for the drawer's rows: querySelectorAll reads them back out of the innerHTML the block wrote
+const focused = [];
 const parseRows = (text) => (text.match(/<button[^>]*role="switch"[^>]*>/g) || []).map((tag) => {
-  const row = {dataset: {skill: (/data-skill="([^"]*)"/.exec(tag) || [])[1] || ""}, attrs: {},
-               setAttribute(n, v) { this.attrs[n] = String(v); }, getAttribute(n) { return this.attrs[n]; }};
+  const row = {dataset: {skill: (/data-skill="([^"]*)"/.exec(tag) || [])[1] || ""}, attrs: {}, disabled: /\sdisabled(?=[\s>])/.test(tag),
+               setAttribute(n, v) { this.attrs[n] = String(v); }, getAttribute(n) { return this.attrs[n]; },
+               focus() { focused.push(this.dataset.skill); }};
   const c = (/aria-checked="([^"]*)"/.exec(tag) || [])[1];
   if (c != null) row.attrs["aria-checked"] = c;
   return row;
@@ -43,7 +47,7 @@ function harness(opts = {}) {
   const sent = [], toasts = [], calls = [];
   let servedList = opts.served === undefined ? null : opts.served;
   const els = {};
-  const makeEl = (id) => ({id, hidden: true, innerHTML: "", textContent: "", onclick: null, disabled: false, dataset: {},
+  const makeEl = (id) => ({id, hidden: true, innerHTML: "", textContent: "", onclick: null, disabled: false, dataset: {}, children: [],
     attrs: {}, setAttribute(n, v) { this.attrs[n] = String(v); }, getAttribute(n) { return this.attrs[n]; },
     querySelectorAll() { return parseRows(this.innerHTML); },
     classList: {toggle() {}, add() {}, remove() {}}, appendChild() {}, focus() {}});
@@ -54,10 +58,17 @@ function harness(opts = {}) {
   const $ = (id) => els[id] || (els[id] = id === "skills-list" ? makeListEl() : makeEl(id));
   const metadata = async (endpoint) => { calls.push(endpoint);
     if (endpoint !== "skills") return {ok: true, json: async () => ({})};
+    if (holdSkills) await new Promise((r) => held.push(r));
     if (servedList === null) return {ok: false, status: 404};          // an older server: GET /skills is a 404
     return {ok: true, json: async () => Array.isArray(servedList) ? {skills: servedList} : servedList}; };
-  const ctxt = {messages: [], settings: {...DEFAULTS, ...(opts.settings || {})}, busy: null, pending: null,
+  const held = [];
+  let holdSkills = false;
+  const docEl = {};
+  const ctxt = {messages: [], settings: {...DEFAULTS, ...(opts.settings || {})}, busy: null, pending: null, panel: null,
     health: {family: "qwen4", model: "test-model", images: false}, mcpInfo: {tools: 0}, StrataHistory: H,
+    chatsLoading: false, imageMode: false, attachments: [], readingFiles: () => false,
+    park() {}, clearUndo() {}, renderAttachments() {}, autosize() {}, returnToComposer() {}, syncThinkingUI() {}, outputs() {},
+    sharedOn: false,
     esc, fileSize: (b) => b == null ? "" : b >= 1000 ? Math.round(b / 1000) + " KB" : b + " B",
     tr: (_k, s) => s, fmt: (n) => String(n), toast: (kind, title, text) => toasts.push([kind, title, text]),
     metadata, $, authBlocked: false, apiKey: "k", AbortController, TextEncoder, TextDecoder, performance,
@@ -65,7 +76,8 @@ function harness(opts = {}) {
     setBusy() {}, paintLive() {}, projectionLoaded: () => false, headers: () => ({}), scrollDown() {}, saveChat() {},
     settlePending() {}, updateAssistant() {}, refreshAfterReply() {}, renderChat() {}, thinkingForFamily: (v) => v,
     appendReply: () => ({lastElementChild: {}}), userText: (m) => m.text,
-    window: {addEventListener() {}, removeEventListener() {}}, document: {addEventListener() {}, removeEventListener() {}},
+    window: {addEventListener() {}, removeEventListener() {}},
+    document: {addEventListener() {}, removeEventListener() {}, get activeElement() { return docEl.active || null; }},
     fetch: async (_u, o) => { sent.push(JSON.parse(o.body));
       const events = [{choices: [{delta: {content: "Answer"}}]}, {choices: [{delta: {}, finish_reason: "stop"}], usage: {completion_tokens: 5}}];
       const data = events.map((x) => "data: " + JSON.stringify(x) + "\n").join("") + "data: [DONE]\n";
@@ -74,21 +86,21 @@ function harness(opts = {}) {
         (read = true, {value: new TextEncoder().encode(data), done: false}), cancel: async () => {}})}};
     }};
   vm.createContext(ctxt);
-  vm.runInContext(DEFAULTS_CUT + "\n" + SKILLS_BLOCK + "\n" + CHAT_CUT + "\n" + REPLY_CUT + "\n" +
+  vm.runInContext(DEFAULTS_CUT + "\n" + SKILLS_BLOCK + "\n" + CHAT_CUT + "\n" + SEND_CUT + "\n" + DRAWER_CUT + "\n" + REPLY_CUT + "\n" +
     "globalThis.__probe = {get skillsInfo() { return skillsInfo; }, set skillsInfo(v) { skillsInfo = v; },\n" +
-    "  get drawerSkills() { return drawerSkills; }, set drawerSkills(v) { drawerSkills = v; }};\n", ctxt, {filename: "app-harness.js"});
+    "  get drawerSkills() { return drawerSkills; }, set drawerSkills(v) { drawerSkills = v; },\n" +
+    "  get skillsHeld() { return skillsHeld; }, set skillsHeld(v) { skillsHeld = v; }};\n", ctxt, {filename: "app-harness.js"});
   const inner = ctxt.__probe;                        // closes over the block's own let bindings
-  const probe = {sent, toasts, calls, els,
+  const probe = {sent, toasts, calls, els, focused, doc: docEl,
     get skillsInfo() { return inner.skillsInfo; }, set skillsInfo(v) { inner.skillsInfo = v; },
     get drawerSkills() { return inner.drawerSkills; }, set drawerSkills(v) { inner.drawerSkills = v; },
-    get served() { return servedList; }, set served(v) { servedList = v; }};
+    get skillsHeld() { return inner.skillsHeld; }, set skillsHeld(v) { inner.skillsHeld = v; },
+    get served() { return servedList; }, set served(v) { servedList = v; },
+    hold: () => { holdSkills = true; }, release: () => { holdSkills = false; for (const r of held.splice(0)) r(); }};
   return {ctxt, probe, sent, toasts, calls, els, loadSkills: () => ctxt.loadSkills(),
-    // what send() does with the box's text: the question gets the skills for a first text question, then the reply is asked for
-    ask: async (text = "A question") => {
-      const sk = ctxt.newQuestionSkills();
-      ctxt.messages.push({role: "user", text, time: 1, ...(sk.length ? {skills: sk} : {})});
-      await ctxt.generateReply();
-    }};
+    // the composer's own submit, with the box's text as the payload: the page's own send()
+    ask: async (text = "A question") => ctxt.send({text, images: [], files: []}),
+  };
 }
 
 async function names_live_on_the_first_text_question() {
@@ -232,27 +244,63 @@ async function too_many_bytes_never_block_a_chat() {
 
 async function a_gone_skill_keeps_a_switch_to_turn_it_off() {
   const h = harness({served: [{name: "beta", size: 10}, {name: "big", problem: "too long for the server"}],
-                     settings: {skills: ["alpha", "beta", "big"]}});
-  h.probe.drawerSkills = new Set(["alpha", "beta", "big"]);      // what loadDrawer filled from the settings
+                     settings: {skills: ["alpha", "beta"]}});
+  h.ctxt.loadDrawer(h.ctxt.settings);                  // the drawer opens: the chosen names are remembered
   await h.loadSkills();
   const list = h.els["skills-list"];
   const rows = () => list.querySelectorAll("button[role=switch]");
   const alpha = rows()[2];                             // a chosen name the server does not list any more
   assert.ok(list.innerHTML.includes("not on this server now"), "the ghost row's text");
   assert.equal(alpha.attrs["aria-checked"], "true");
-  assert.ok(!("disabled" in alpha.attrs), "it can be switched off");
-  list.onclick({target: {closest: () => alpha}});
+  assert.ok(!alpha.disabled, "it can be switched off");
+  assert.equal(rows()[1].disabled, true, "a skill with a problem, off at open: its switch is disabled");
+  same(h.ctxt.skillNames(), ["beta"], "a skill with a problem is not usable");
+}
+
+async function a_new_chat_warns_for_the_names_it_loses() {
+  const h = harness({served: [{name: "a", size: 60000}, {name: "b", size: 30000}, {name: "c", size: 10000}],
+                     settings: {skills: ["a", "b", "c"]}});
   await h.loadSkills();
-  assert.ok(!list.innerHTML.includes("alpha"), "switched off, its row is gone");
-  // a skill with a problem switches off while it is on, and is disabled only when it is off
-  const big = rows()[1];
-  assert.ok(!("disabled" in big.attrs), "on: it can be switched off");
-  list.onclick({target: {closest: () => big}});
-  assert.equal(rows()[1].disabled, true, "off: its switch is disabled");
-  h.probe.served = [{name: "beta", size: 10}, {name: "big", problem: "too long for the server"}, {name: "new", size: 1}];
-  await h.loadSkills();                                // a rebuild bakes the disabled state in
-  assert.ok(list.innerHTML.includes(" disabled"), "off: its switch is disabled");
-  same([...h.probe.drawerSkills], ["beta"]);
+  await h.ask();                                       // a new chat: b and c do not fit next to a
+  same(h.ctxt.messages[0].skills, ["a"]);
+  same(h.toasts, [["warn", "Skill not available", "b, c: this chat goes on without them."]]);
+  h.probe.served = [{name: "b", size: 10}];            // later the server loses "a": the chat is not warned again
+  await h.loadSkills();
+  await h.ask("second");
+  assert.equal(h.toasts.length, 1, "one warning per chat");
+  assert.ok(!("strata_skills" in h.sent[1]));
+  // a name the server lost and one it marks with a problem are named too, in the stored order
+  const lost = harness({served: [{name: "b", size: 10}, {name: "big", problem: "too long for the server"}],
+                        settings: {skills: ["gone", "big", "b"]}});
+  await lost.loadSkills();
+  await lost.ask();
+  same(lost.ctxt.messages[0].skills, ["b"]);
+  same(lost.toasts, [["warn", "Skill not available", "gone, big: this chat goes on without them."]]);
+}
+
+async function a_click_never_rebuilds_and_never_disables() {
+  const h = harness({served: [{name: "beta", size: 10}, {name: "big", problem: "too long for the server"}],
+                     settings: {skills: ["alpha", "beta", "big"]}});
+  h.ctxt.loadDrawer(h.ctxt.settings);                  // the drawer opens: the chosen names are remembered
+  await h.loadSkills();
+  const list = h.els["skills-list"];
+  const rows = () => list.querySelectorAll("button[role=switch]");
+  assert.equal(rows().length, 3);
+  assert.ok(list.innerHTML.includes("not on this server now"), "the ghost row is there");
+  const alpha = rows()[2], big = rows()[1];
+  list.onclick({target: {closest: () => alpha}});      // switch the ghost row off
+  assert.equal(alpha.attrs["aria-checked"], "false");
+  assert.equal(rows().length, 3, "the click did not rebuild: the row stays");
+  assert.ok(!alpha.disabled, "and stays usable");
+  list.onclick({target: {closest: () => big}});        // switch the skill with a problem off
+  assert.ok(!big.disabled, "a click never disables");
+  h.ctxt.loadDrawer(h.ctxt.settings);                  // the drawer opens again: the choice is read from the settings anew
+  assert.equal(rows()[2].attrs["aria-checked"], "true", "the row is on again");
+  h.probe.focused.length = 0;
+  h.probe.doc.active = {dataset: {skill: "beta"}};
+  h.probe.served = [{name: "beta", size: 10}, {name: "big", problem: "too long for the server"}, {name: "gamma", size: 30}];
+  await h.loadSkills();                                // a late answer rebuilds the list
+  same(h.probe.focused, ["beta"], "the focus is back on the button with the same data-skill");
 }
 
 async function a_refused_list_is_reread_before_the_error() {
@@ -288,12 +336,29 @@ async function the_page_pins() {
   const SKILLS_BLOCK = blockCut();
   // DEFAULTS gains skills before chatList; the drawer fills its choice from the settings, Apply reads it back
   assert.ok(src.includes('skills: [], chatList: false, chatEdit: false, whileBusy: "wait"'), "DEFAULTS: skills before chatList");
-  assert.ok(/drawerSkills = new Set\(s\.skills \|\| \[\]\)/.test(cutOf(src, "function loadDrawer(", '// "Use for other apps too"')),
-            "loadDrawer fills drawerSkills from the settings");
+  assert.ok(/drawerSkills = new Set\(s\.skills \|\| \[\]\)/.test(cutOf(src, "function loadDrawer(", '// "Use for other apps too"')) &&
+            /skillsHeld = new Set\(drawerSkills\)/.test(cutOf(src, "function loadDrawer(", '// "Use for other apps too"')),
+            "loadDrawer fills drawerSkills and remembers the names that were on");
   assert.ok(cutOf(src, '$("s-apply").onclick', "// the engine was started").includes("skills: [...drawerSkills]"),
             "Apply reads the drawer's choice");
-  assert.ok(cutOf(src, "async function send(payload)", "const canFinishFromThinking").includes("newQuestionSkills()"),
-            "send() puts the skills on the first question");
+  assert.ok(cutOf(src, "async function send(payload)", "const canFinishFromThinking").includes("newQuestionSkills()") &&
+            cutOf(src, "async function send(payload)", "const canFinishFromThinking").includes("skillsWarned.add(user)"),
+            "send() puts the skills on the first question and warns for the names it loses");
+  // the list is read where the tools are, and again once health answers while it is still unknown
+  assert.equal((src.match(/loadHealth\(\)\.then\(\(\) => \{ loadMcp\(\); loadSkills\(\); \}\);/g) || []).length, 2,
+               "poll and start both read the list after health");
+  assert.ok(cutOf(src, "async function loadHealth", "// ------------------------------------------------------------------ Monitor")
+            .includes("if (skillsInfo === null) loadSkills();"), "a server that was down: the list is read once health answers");
+  assert.ok(cutOf(src, "function openDrawer", "function cycleFocus").includes("loadSkills()"), "the drawer reads the list when it opens");
+  const reset = cutOf(src, "function resetModelInfo", "function thinkingForFamily");
+  assert.ok(reset.includes("skillsInfo = null;") && reset.includes("skillsVersion++") && reset.includes("renderSkills()"),
+            "a model change forgets the list, raises the version and redraws");
+  // the meta line reads the stored names the way the requests do, so a broken field cannot stop the page
+  assert.ok(cutOf(src, "function msgEl(", "// One MCP tool call").includes("StrataHistory.chatSkills([m], null).use"),
+            "msgEl reads the stored names with chatSkills");
+  const css = readFileSync(path.join(__dirname, "web", "app.css"), "utf8");
+  assert.ok(css.includes(".skill-row .st-toggle { flex: none; }") && /\.skill-row__text \{[^}]*min-width: 0/.test(css),
+            "a long description does not squeeze the switch");
   assert.ok(!/\btr\(/.test(SKILLS_BLOCK), "the new texts are English only, the block never translates");
   // index.html: the group sits before the Chats group, starts hidden, its texts are pinned and not translated
   const group = cutOf(html, "skills-group", '<div class="drawer-group" role="group" aria-labelledby="g-chats">');
@@ -303,21 +368,27 @@ async function the_page_pins() {
             "the note's text");
   assert.ok(group.includes("hidden") && !group.includes("data-i18n"), "hidden, and no translations for the new texts");
   assert.ok(html.indexOf("skills-group") < html.indexOf('aria-labelledby="g-chats"'), "the group is before Chats");
-  // every server text is escaped, the row carries dir="auto", a problem is shown and its switch is disabled
-  const h = harness({served: [{name: "<b>x</b>", description: "<i>d</i>", size: 5},
-                              {name: "big", problem: "too long for the server"}]});
+  // every server text is escaped (name, description, problem, and every attribute), the direction is per text, a
+  // problem's switch is disabled while it is off
+  const h = harness({served: [{name: '"x" <img src=x>', description: '"d" <img src=x>', size: 5},
+                              {name: "big", problem: '"p" <img src=x>'}]});
   await h.loadSkills();
   const rows = h.els["skills-list"].innerHTML;
-  assert.ok(rows.includes("&lt;b&gt;x&lt;/b&gt;") && rows.includes("&lt;i&gt;d&lt;/i&gt;"), "server texts are escaped");
-  assert.ok(rows.includes('dir="auto"') && rows.includes('aria-label="&lt;b&gt;x&lt;/b&gt;"'), "the row's direction and label");
-  assert.ok(rows.includes("5 B") && rows.includes("too long for the server"), "the size, and the problem's text");
-  assert.ok(rows.includes(" disabled"), "a skill with a problem has a disabled switch");
-  same(h.ctxt.skillNames(), ["<b>x</b>"], "a skill with a problem is not usable");
+  assert.ok(!rows.includes("<img"), "no tag survives from the server's texts");
+  assert.ok(rows.includes('&quot;x&quot; &lt;img src=x&gt;') && rows.includes('aria-label="&quot;x&quot; &lt;img src=x&gt;"') &&
+            rows.includes('data-skill="&quot;x&quot; &lt;img src=x&gt;"'), "the name, its label and its switch's key are escaped");
+  assert.ok(rows.includes('&quot;d&quot; &lt;img src=x&gt;') && rows.includes('&quot;p&quot; &lt;img src=x&gt;'),
+            "the description and the problem are escaped");
+  assert.ok(rows.includes('<strong dir="auto">') && rows.includes('note muted small" dir="auto"') &&
+            !rows.includes('<div class="skill-row" dir="auto"'), "the direction is on the texts, not on the row");
+  assert.ok(rows.includes("5 B") && rows.includes(" disabled"), "the size, and a problem's switch disabled while it is off");
+  same(h.ctxt.skillNames(), ['"x" <img src=x>'], "a skill with a problem is not usable");
 }
 
 const cases = [names_live_on_the_first_text_question, store_and_branch_keep_them, no_skills_no_new_field,
   a_started_chat_keeps_its_skills, a_gone_skill_is_left_out_with_one_warning, an_unknown_list_sends_all_names,
-  a_late_answer_keeps_the_clicks, too_many_bytes_never_block_a_chat, a_gone_skill_keeps_a_switch_to_turn_it_off,
+  a_late_answer_keeps_the_clicks, too_many_bytes_never_block_a_chat, a_new_chat_warns_for_the_names_it_loses,
+  a_gone_skill_keeps_a_switch_to_turn_it_off, a_click_never_rebuilds_and_never_disables,
   a_refused_list_is_reread_before_the_error, a_refused_skill_list_is_not_a_bad_picture, the_page_pins];
 (async () => {
   for (const fn of cases) { await fn(); console.log("ok - " + fn.name); }

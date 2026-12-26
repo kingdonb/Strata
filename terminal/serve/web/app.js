@@ -298,6 +298,7 @@ async function loadHealth() {
     expertReady = true;
     StrataExperts.init({headers, timeStr, model: engineName || health.model});
     connectExperts();
+    if (skillsInfo === null) loadSkills();           // a server that was down at the start: the list is read once health answers
   } catch {
     if (request === healthEpoch && !authBlocked) healthRetry = setTimeout(loadHealth, 3000);
   }
@@ -1183,7 +1184,10 @@ function renderMcp() {
 // started keeps the skills it started with; with no skills on the server, or every switch off, nothing changes.
 let skillsInfo = null, skillsVersion = 0, skillsDrawn = "";   // null: not known yet (older server); {skills: []}: there are none
 let drawerSkills = new Set();                       // the drawer's own choice; "Apply" reads it into settings.skills
+let skillsHeld = new Set();                         // the names that were on when the drawer opened: their rows stay usable until it opens again
+let skillsLost = [];                                // the names the chat's first question is about to lose (newQuestionSkills)
 const SKILL_BYTES = 64000, skillsWarned = new WeakSet();      // first questions already warned about a lost skill
+const skillLostText = (lost) => `${lost.join(", ")}: this chat goes on without ${lost.length > 1 ? "them" : "it"}.`;
 async function loadSkills() {
   if (authBlocked) return;
   const version = ++skillsVersion;
@@ -1205,43 +1209,46 @@ function skillNames() {
 function renderSkills() {
   if (skillsInfo === null) { $("skills-group").hidden = true; skillsDrawn = ""; return; }
   const skills = skillsInfo.skills || [];
-  // a chosen skill the server does not list any more keeps its row (switch on) so the person can switch it off
-  const rows = skills.concat([...drawerSkills].filter((n) => !skills.some((s) => s.name === n)).map((name) => ({name, ghost: true})));
+  // a chosen skill the server does not list any more keeps its row while the drawer is open, so the person can switch it off
+  const rows = skills.concat([...skillsHeld].filter((n) => !skills.some((s) => s.name === n)).map((name) => ({name, ghost: true})));
   $("skills-group").hidden = !rows.length;
   if (!rows.length) { skillsDrawn = ""; return; }
   const sig = JSON.stringify(rows.map((s) => [s.name, s.description || "", s.problem || "", s.size || 0, !!s.ghost]));
   const list = $("skills-list");
-  if (sig !== skillsDrawn) { skillsDrawn = sig; list.innerHTML = rows.map(skillRow).join(""); }   // a late answer redraws from drawerSkills
-  const byName = new Map(rows.map((s) => [s.name, s]));
-  for (const b of list.querySelectorAll("button[role=switch]")) {
-    const s = byName.get(b.dataset.skill);
-    if (!s) continue;
-    const on = drawerSkills.has(s.name);
-    b.setAttribute("aria-checked", String(on));
-    b.disabled = !!(s.problem && !on);               // a skill with a problem is switched off only
-  }
+  if (sig !== skillsDrawn) {
+    const had = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.skill : null;
+    skillsDrawn = sig;
+    list.innerHTML = rows.map(skillRow).join("");
+    if (had) for (const b of list.querySelectorAll("button[role=switch]")) if (b.dataset.skill === had) { b.focus(); break; }
+  }                                                 // a late answer redraws the rows from drawerSkills
+  for (const b of list.querySelectorAll("button[role=switch]")) b.setAttribute("aria-checked", String(drawerSkills.has(b.dataset.skill)));
 }
 function skillRow(s) {
   const note = s.ghost ? "not on this server now" : s.problem ? s.problem : (s.description || "");
   const head = s.ghost || s.problem ? "" : ` <span class="muted small">· ${esc(fileSize(s.size))}</span>`;
+  const held = skillsHeld.has(s.name);                // a row that was on when the drawer opened stays usable
   const off = !drawerSkills.has(s.name);
-  return `<div class="skill-row" dir="auto"><span class="skill-row__text"><strong>${esc(s.name)}</strong>${head}` +
-    `<span class="skill-row__note muted small" title="${esc(note)}">${esc(note)}</span></span>` +
+  return `<div class="skill-row"><span class="skill-row__text"><strong dir="auto">${esc(s.name)}</strong>${head}` +
+    `<span class="skill-row__note muted small" dir="auto" title="${esc(note)}">${esc(note)}</span></span>` +
     `<button type="button" class="st-toggle" role="switch" data-skill="${esc(s.name)}" aria-label="${esc(s.name)}"` +
-    ` aria-checked="${!off}"${s.problem && off ? " disabled" : ""}></button></div>`;
+    ` aria-checked="${!off}"${s.problem && off && !held ? " disabled" : ""}></button></div>`;
 }
 $("skills-list").onclick = (e) => {
   const b = e.target.closest("button[role=switch]");
-  if (!b || b.disabled) return;
+  if (!b || b.disabled) return;                       // a click never rebuilds and never disables: the focused button stays
   if (drawerSkills.has(b.dataset.skill)) drawerSkills.delete(b.dataset.skill); else drawerSkills.add(b.dataset.skill);
-  renderSkills();                                     // the row's own state, and a ghost row that is gone
+  b.setAttribute("aria-checked", String(drawerSkills.has(b.dataset.skill)));
 };
-// the skills for the chat's next text question: empty once the chat has a first one (the names are then kept on it)
+// the skills for the chat's next text question: empty once the chat has a first one (the names are then kept on it).
+// The names it loses (the server dropped or marked them, or they pass the byte limit) are remembered for one warning.
 function newQuestionSkills() {
-  if (StrataHistory.firstQuestion(messages)) return [];
+  if (StrataHistory.firstQuestion(messages)) { skillsLost = []; return []; }
+  const chosen = [...new Set(settings.skills || [])];
   const known = skillNames();
-  const want = known === null ? [...new Set(settings.skills || [])] : (settings.skills || []).filter((n) => known.includes(n));
-  return skillPack(want).fit;
+  const want = known === null ? chosen : chosen.filter((n) => known.includes(n));
+  const {fit, rest} = skillPack(want);
+  skillsLost = known === null ? [] : chosen.filter((n) => !want.includes(n)).concat(rest);
+  return fit;
 }
 // the skills the chat's requests send: the stored names, in the stored order, that the server still has and that fit
 function chatSkillNames() {
@@ -1252,7 +1259,7 @@ function chatSkillNames() {
     const f = StrataHistory.firstQuestion(messages);
     if (f && !skillsWarned.has(f)) {
       skillsWarned.add(f);
-      toast("warn", "Skill not available", `${lost[0]}: this chat goes on without it.`);
+      toast("warn", "Skill not available", skillLostText(lost));
     }
   }
   return fit;
@@ -1571,8 +1578,9 @@ function msgEl(m, i) {
     el.appendChild(b);
     const meta = document.createElement("div");
     meta.className = "st-msg__meta";
+    const sk = StrataHistory.chatSkills([m], null).use;   // the stored names, or nothing when the field is not a list of strings
     meta.textContent = `${m.imageTask ? tr("image.create", "Create image") : tr("chat.you", "You")} · ${timeStr(m.time)}` +
-      (m.skills && m.skills.length ? ` · Skills: ${m.skills.join(", ")}` : "");
+      (sk.length ? ` · Skills: ${sk.join(", ")}` : "");
     el.appendChild(meta);
   } else if (m.imageTask) {
     renderImageResult(el, m, messages[i-1]?.text || "");
@@ -2102,6 +2110,11 @@ async function send(payload) {
   clearUndo();
   const sk = newQuestionSkills();
   const user = {role: "user", text: p.text, images: p.images, files: p.files, time: Date.now(), ...(sk.length ? {skills: sk} : {})};
+  if (skillsLost.length) {                            // what this chat's first question loses: one warning, the chat goes on
+    skillsWarned.add(user);
+    toast("warn", "Skill not available", skillLostText(skillsLost));
+    skillsLost = [];
+  }
   messages.push(user);
   saveChat();  // Commit the question before waiting for the server.
   if (own) {
@@ -2694,6 +2707,7 @@ const checked = (id) => $(id).getAttribute("aria-checked") === "true";
 const segValue = (id) => { const b = [...$(id).children].find((x) => x.getAttribute("aria-checked") === "true"); return b ? b.dataset.v : null; };
 function loadDrawer(s = settings) {
   drawerSkills = new Set(s.skills || []);            // the switches start from the settings as they are now
+  skillsHeld = new Set(drawerSkills);                // the rows that were on stay, and stay usable, until the drawer opens again
   renderSkills();
   syncThinkingUI();
   const curThink = thinkingForFamily(s.thinking);
