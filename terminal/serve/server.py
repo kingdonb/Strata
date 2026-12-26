@@ -9036,10 +9036,16 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
             tools = None
             system_end = next((index for index, message in enumerate(messages)
                                if message.get("role") not in ("system", "developer")), len(messages))
-            messages.insert(system_end, {"role": "system", "content":
-                f"The tool-use limit of {max_rounds} rounds has been reached. No tools are available for this final "
-                "reply. Answer the user's original request in their language using the results already obtained. "
-                "Explain any gaps in the available evidence. Do not request or emit further tool calls."})
+            note = (f"The tool-use limit of {max_rounds} rounds has been reached. No tools are available for this final "
+                    "reply. Answer the user's original request in their language using the results already obtained. "
+                    "Explain any gaps in the available evidence. Do not request or emit further tool calls.")
+            if system_end and getattr(svc, "nemochonk", False):   # its template writes only the last system message: one, with both
+                own = messages[system_end - 1]
+                text = own.get("content") or ""
+                messages[system_end - 1] = {**own, "content": f"{text}\n\n{note}" if isinstance(text, str) else
+                                            [*text, {"type": "text", "text": f"\n\n{note}"}]}
+            else:
+                messages.insert(system_end, {"role": "system", "content": note})
             yield "mcp", {"event": "limit", "max_rounds": max_rounds}
         try:
             ids, thinking, max_new = svc.prepare(messages, tools, kw, max_req, cancel=cancel)
