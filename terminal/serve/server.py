@@ -425,6 +425,7 @@ from serve import remote as remote_api  # noqa: E402
 from serve.remote import RemoteEngine, UpstreamError, UpstreamUnreachable  # noqa: E402,F401
 from serve import muse_vision
 from serve import images as images_api  # noqa: E402
+from serve import skills  # noqa: E402
 
 
 # Opt-in "reasoning_soft_landing": true.  Whatever set the budget (the config, the request, POST /settings, or the
@@ -5685,6 +5686,7 @@ class Service:
         self.status_lock = threading.Lock()
         self.admission_changed = threading.Condition(self.status_lock)
         self.mcp = None                                  # serve/mcp.py's McpHub when MCP servers are configured
+        self.skills = None                               # the skills folder (serve/skills.py) when there is one
         self.offline = False                             # no image URL fetch or MCP subprocess in strict local mode
         self.telemetry_key = ""                         # optional read-only key, valid only on /v1/telemetry
         # sharing the GPU with other programs (all off by default): unload the engine after this many idle seconds,
@@ -9994,6 +9996,12 @@ def make_handler(svc: Service):
                 if self._authorized():
                     self._json(200, svc.mcp.status() if svc.mcp else {"servers": [], "tools": 0})
                 return
+            if path == "/skills":
+                # the skills the chat can be given (serve/skills.py): the same access rule as /mcp, and, the route
+                # staying outside /v1/, no CORS headers for it (_cors adds those to /v1/* only)
+                if self._authorized():
+                    self._json(200, skills.listing(svc.skills))
+                return
             if path == "/v1/mcp/tools":                      # the chat's ask mode: the same tools as OpenAI schemas
                 if self._authorized():
                     self._json(200, svc.mcp.openai_tools() if svc.mcp else [])
@@ -12511,6 +12519,13 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
               file=sys.stderr, flush=True)
         return 2
     hub = hub_from_config(cfg, a.mcp_config, defaults={"strata": strata_default} if strata_default else None)   # before the minutes of loading: a bad entry stops here
+    try:
+        skills_folder = skills.skills_dir()              # before loading: a bad STRATA_SKILLS_DIR stops here too
+    except ValueError as e:
+        ap.error(str(e))
+    if os.environ.get("STRATA_SKILLS_DIR") and skills_folder is not None and not skills_folder.is_dir():
+        print(f"[strata] skills: the STRATA_SKILLS_DIR folder {skills_folder} does not exist; going on without skills",
+              flush=True)
     if a.offline and (hub is not None or cfg.get("before_load") or a.before_load):
         ap.error("--offline requires MCP servers and before_load commands to be disabled in this profile")
     if a.offline:
@@ -12976,6 +12991,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         if svc.shared:
             print("[strata] other apps use the Chat settings: " +
                   ", ".join(f"{k}={v}" for k, v in svc.shared.items()), flush=True)
+    svc.skills = skills_folder                           # outside the hub block: skills need no MCP servers
     if hub is not None:
         import atexit
         svc.mcp = hub
