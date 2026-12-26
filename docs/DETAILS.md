@@ -10,7 +10,7 @@ New here? Start with the [README](../README.md). Installing is in [INSTALL.md](I
 
 > **On this page:** [Quick start](#quick-start) · [Speed](#speed-measured) · [Which model?](#which-model) ·
 > [Windows](#windows) · [Linux](#linux) · [Memory modes](#memory-modes) · [Sharing the GPU](#sharing-the-gpu-with-other-programs-optional) ·
-> [API](#using-it) · [MCP tools](#tools-from-mcp-servers) · [MCP server](#manage-strata-from-your-ai-assistant-mcp-server) ·
+> [API](#using-it) · [MCP tools](#tools-from-mcp-servers) · [Skills](#skills-for-the-web-chat) · [MCP server](#manage-strata-from-your-ai-assistant-mcp-server) ·
 > [Images](#images-vision) · [Speed settings](#speed-settings) · [CPU workers](#cpu-workers-and-thread-placement) ·
 > [Per-card defaults](#rtx-30-series-sm_86-and-tesla-p100-sm_60-bitwise-decode-switches-on-by-default) ·
 > [Troubleshooting](#troubleshooting) · [How it works](#how-it-works) · [Credits](#credits-and-licenses) ·
@@ -497,6 +497,7 @@ The server listens on `http://127.0.0.1:8080` (`--port` in setup, or edit the ru
 | The same for Prometheus with vLLM's metric names | `GET /metrics` with `Accept: text/plain` or `?format=prometheus` |
 | Request totals in llama-server's metric names | `GET /metrics/prometheus` |
 | The MCP servers, their state and tools ([below](#tools-from-mcp-servers)) | `GET /mcp` |
+| The skills a chat can use ([below](#skills-for-the-web-chat)) | `GET /skills` |
 | API request monitor ([below](#api-request-monitor)) | `GET /api-monitor`, `GET /api/requests` |
 
 `POST /v1/completions` takes one string `prompt` verbatim, including special tokens, and returns the raw
@@ -1247,6 +1248,51 @@ computer; after saving, it is shown masked.
 **Security.** MCP tools run on your PC with your user's rights, and the model decides when to call them, also because of what
 it reads (a web page or file can contain instructions). Give a filesystem server only the folders it needs, prefer read-only
 tools and add only servers you trust. If Strata is reachable from other devices, set an API key.
+
+## Skills for the web chat
+
+A skill is a short text with standing instructions for the model: how you like your answers, how a job is done in your house,
+which words to avoid. You write it once, as a file, and switch it on in the web page's **Chat settings**. Every new chat then
+follows it, also when the model uses [tools](#tools-from-mcp-servers). Nothing is switched on by itself.
+
+**Add one.** Make a folder with the skill's name in the skills folder, and put a file `SKILL.md` in it:
+
+| System | Skills folder |
+|---|---|
+| Linux, Mac | `~/.config/strata/skills` |
+| Windows | `%APPDATA%\Strata\skills` |
+
+For example `~/.config/strata/skills/short-answers/SKILL.md`:
+
+```markdown
+---
+name: short-answers
+description: Short answers in plain words.
+---
+Answer in at most five sentences. Use plain words. If you are not sure, say so.
+```
+
+The page reads the folder again each time you open Chat settings; no restart is needed. The folder is the same for every model
+and stays when Strata is updated. To use another one, set `STRATA_SKILLS_DIR` to its full path before you start Strata.
+
+- The skill's name is the **name of its folder**. The `description` is shown next to the switch. The text below the second `---` is
+  what the model reads. The lines between the two `---` may be left out.
+- One `SKILL.md`, and all skills of a chat together, may have up to 64,000 bytes. A longer one is listed as too long and cannot be used.
+  A skill takes room in the context of every chat that uses it.
+- Links to folders are followed, so one folder can serve several programs that read `SKILL.md` files.
+- If you edit a skill, the chats that use it follow the new text from their next question on. Strata then reads each of those chats
+  again once from the start.
+- Only `SKILL.md` is read. Other files in the folder, for example `scripts/`, are not read, run or sent.
+- The page can only read skills. Adding, changing and deleting is done in the folder.
+- The desktop app has its own skills in another folder.
+
+**Put nothing secret in a skill.** Everyone who can open the page can switch it on and have the model read it out.
+
+For other programs: `GET /skills` answers `{"limit": 64000, "skills": [{"name", "description", "size"}]}`; a skill that cannot be used
+has `problem` instead of `size`. A request to `/v1/chat/completions` names its skills with `"strata_skills": ["short-answers"]`. Strata
+puts their text in front of the request's system message, always in the same order. An unknown name is a 400, and so is
+`strata_skills` together with `strata_prefix`. As with `strata_mcp`, a page of another site cannot use it. A request without the field
+is not changed.
 
 ## Manage Strata from your AI assistant (MCP server)
 

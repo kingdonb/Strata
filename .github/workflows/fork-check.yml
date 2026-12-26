@@ -116,6 +116,7 @@ jobs:
             terminal/serve/test_muse_history_as_written.py \
             terminal/serve/test_muse_kind.py \
             terminal/serve/test_remote.py \
+            terminal/serve/test_skills.py \
             terminal/serve/test_server.py::SilentEngine \
             terminal/serve/test_intel_serve_sampling_keys.py \
             tools/test_cascade3_reference.py \
