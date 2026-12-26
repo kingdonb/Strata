@@ -834,6 +834,8 @@ strata serve --profile strata-<model>.json --engine remote --engine-url http://c
   shown.
 - **The upstream's key:** when the resident server runs with `--api-key`, give the front-end `--engine-api-key` (or
   the `STRATA_ENGINE_API_KEY` environment variable): it sends `Authorization: Bearer ...` on every delegated call.
+  When that key is missing or wrong, the front-end says so at its start, and every request fails with a 502 (a stream:
+  with an error in the stream) that names the variable. A 401 is always about the key the user sent.
   The token is read once at start, kept in memory, never written to a file or a plan, and never printed. Your users
   still authenticate against the front-end's own `--api-key` and Host/CORS settings (above).
 - **What stays on the front-end:** the web UI, the MCP hub — `--mcp-config` tools are discovered and run here, so

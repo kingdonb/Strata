@@ -90,6 +90,17 @@ class UpstreamStatus(UpstreamError):
         super().__init__(message or f"the engine answered {self.status}", self.status, self.body)
 
 
+class EngineKeyRefused(UpstreamStatus):
+    """The engine answered 401: it does not take the key THIS front-end sends.  A 502, never the 401 itself: the
+    front-end has already checked the client's own key, and the web page reads a 401 as "the key you typed is wrong"."""
+
+    def __init__(self, engine):
+        why = "the one it was started with is wrong" if engine.api_key else "none is set"
+        super().__init__(502, None, f"the engine at {engine.redacted_url()} does not take this front-end's API key "
+                                    f"({why}). Your own key is not the problem. Start the front-end with the engine's "
+                                    "key in STRATA_ENGINE_API_KEY.")
+
+
 class RemoteEngine:
     """The engine shell for a `--engine remote` front-end: health probing and the bookkeeping surface
     Service reads (max_context, batch, info, alive).  Generation is never asked of it - the request
@@ -164,6 +175,16 @@ class RemoteEngine:
     def reachable(self) -> bool:
         return self.probe() is not None
 
+    def key_problem(self) -> str | None:
+        """The sentence for the start when the engine refuses this front-end's key (/health answers without one)."""
+        try:
+            http_json(self, "/v1/models", timeout=PROBE_TIMEOUT_S)
+        except EngineKeyRefused as e:
+            return str(e)
+        except UpstreamError:                           # down, or busy: the health probe and the requests say that
+            pass
+        return None
+
     def learn_props(self, props: dict) -> None:
         """What the /props proxy saw: the engine's slots and context."""
         if not isinstance(props, dict):
@@ -197,7 +218,7 @@ def _headers(engine: RemoteEngine, extra: dict | None = None) -> dict:
 def http_json(engine: RemoteEngine, path: str, body: dict | None = None, timeout: float = CALL_TIMEOUT_S,
               query: str = "") -> tuple[int, object]:
     """One delegated JSON call: -> (status, parsed body).  Raises UpstreamUnreachable (transport) or
-    UpstreamStatus (a non-200 with the upstream's own error body)."""
+    UpstreamStatus (a non-200 with the upstream's own error body; a 401 is EngineKeyRefused)."""
     url = engine.url + path + (("?" + query) if query else "")
     data = json.dumps(body).encode("utf-8") if body is not None else None
     request = urllib.request.Request(url, data=data, headers=_headers(engine), method="POST" if data else "GET")
@@ -211,11 +232,15 @@ def http_json(engine: RemoteEngine, path: str, body: dict | None = None, timeout
             raw = e.read()
         except Exception:                               # noqa: BLE001 - the body is best-effort
             pass
-        raise UpstreamStatus(e.code, _json_of(raw), _body_message(raw, e.code)) from None
+        raise _status_error(engine, e.code, raw) from None
     except (urllib.error.URLError, OSError, ValueError) as e:
         raise UpstreamUnreachable(f"the engine at {engine.redacted_url()} did not answer: "
                                   f"{type(e).__name__}") from None
     return status, _json_of(raw)
+
+
+def _status_error(engine: RemoteEngine, code: int, raw: bytes) -> UpstreamStatus:
+    return EngineKeyRefused(engine) if code == 401 else UpstreamStatus(code, _json_of(raw), _body_message(raw, code))
 
 
 def _json_of(raw):
@@ -268,7 +293,7 @@ class _UpstreamStream:
                 raw = e.read()
             except Exception:                           # noqa: BLE001
                 pass
-            raise UpstreamStatus(e.code, _json_of(raw), _body_message(raw, e.code)) from None
+            raise _status_error(self.engine, e.code, raw) from None
         except (urllib.error.URLError, OSError, ValueError) as e:
             raise UpstreamUnreachable(f"the engine at {self.engine.redacted_url()} did not answer: "
                                       f"{type(e).__name__}") from None
