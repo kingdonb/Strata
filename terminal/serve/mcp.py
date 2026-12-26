@@ -36,12 +36,16 @@ if sys.platform == "win32":
 import collections
 import base64
 import hashlib
+import http.client
+import ipaddress
 from pathlib import Path
 import json
 import os
 import re
 import shutil
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -336,6 +340,92 @@ class StdioTransport:
             pass
 
 
+def _dns_address(dns) -> tuple[str, int]:
+    """("10.43.0.10", 53) from "10.43.0.10" or "10.43.0.10:53"; ValueError for anything else."""
+    if not isinstance(dns, str):
+        raise ValueError("not a text")
+    host, colon, port = dns.partition(":")
+    number = int(port) if colon else 53
+    if not 0 < number < 65536:
+        raise ValueError("no such port")
+    return str(ipaddress.IPv4Address(host)), number
+
+
+def lookup(name: str, dns: str, timeout: float = 2.0) -> str:
+    """The IPv4 address of `name`, asked at the DNS server `dns` and not at this computer's own; OSError without one."""
+    ident = os.urandom(2)
+    question = b"".join(bytes([len(part)]) + part for part in name.rstrip(".").encode("idna").split(b".")) + b"\0\0\x01\0\x01"
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.connect(_dns_address(dns))                       # connected: only that server's packets arrive
+        for _ in range(2):                                 # a packet can be lost
+            s.send(ident + b"\x01\0\0\x01" + b"\0\0" * 3 + question)
+            end = time.monotonic() + timeout
+            while (left := end - time.monotonic()) > 0:
+                s.settimeout(left)
+                try:
+                    data = s.recv(4096)
+                except TimeoutError:
+                    break
+                except OSError as e:
+                    raise OSError(f"the DNS server {dns} did not answer: {e}") from None
+                if data[:2] == ident:
+                    try:
+                        address = _address_in(data)
+                    except (IndexError, struct.error):
+                        raise OSError(f"the DNS server {dns} sent an answer that cannot be read") from None
+                    if address is None:
+                        raise OSError(f"the DNS server {dns} does not know {name}")
+                    return address
+    raise OSError(f"the DNS server {dns} did not answer")
+
+
+def _address_in(data: bytes) -> str | None:
+    """The first IPv4 address in a DNS answer (RFC 1035)."""
+    def after_name(i):
+        while data[i]:
+            if data[i] >= 0xC0:                            # a pointer to an earlier name ends this one
+                return i + 2
+            i += data[i] + 1
+        return i + 1
+    questions, answers = struct.unpack_from("!HH", data, 4)
+    at = 12
+    for _ in range(questions):
+        at = after_name(at) + 4
+    for _ in range(answers):
+        at = after_name(at)
+        kind, _, _, size = struct.unpack_from("!HHIH", data, at)
+        at += 10
+        if kind == 1 and size == 4 and len(data) >= at + 4:
+            return socket.inet_ntoa(data[at:at + 4])
+        at += size
+    return None
+
+
+def opener(dns: str | None):
+    """urllib's urlopen; with `dns`, one whose connections go to the address that DNS server gives for the host name.
+    It is looked up for each connection, so a service that was made anew is found.  The Host header and the TLS check
+    keep the name, and no proxy is used: it would not know the name either."""
+    if not dns:
+        return urllib.request.urlopen
+
+    def connection(kind):
+        def make(host, **more):
+            c = kind(host, **more)
+            c._create_connection = lambda address, *rest, **named: socket.create_connection(
+                (lookup(address[0], dns), address[1]), *rest, **named)
+            return c
+        return make
+
+    class Http(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(connection(http.client.HTTPConnection), req)
+
+    class Https(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(connection(http.client.HTTPSConnection), req)
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), Http, Https).open
+
+
 class HttpTransport:
     """A server at an address (Streamable HTTP): every message is a POST; the answer is JSON or an event stream that
     carries it.  The session id the server hands out at `initialize` rides on every later request."""
@@ -344,6 +434,7 @@ class HttpTransport:
     def __init__(self, name: str, cfg: dict):
         self.name, self.url = name, str(cfg["url"])
         self.headers = {str(k): str(v) for k, v in (cfg.get("headers") or {}).items()}
+        self.open = opener(cfg.get("dns"))
         self.session = None
         self.protocol = None                             # sent as MCP-Protocol-Version once negotiated
         self.next_id = 0
@@ -369,7 +460,7 @@ class HttpTransport:
         try:
             req = urllib.request.Request(self.url, data=json.dumps(msg, ensure_ascii=False).encode("utf-8"),
                                          headers=self._headers(), method="POST")
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with self.open(req, timeout=timeout) as r:
                 if r.headers.get("Mcp-Session-Id"):
                     self.session = r.headers["Mcp-Session-Id"]
                 if slot is None:                         # a notification: 202, nothing to read
@@ -466,7 +557,7 @@ class HttpTransport:
             return
         try:                                             # end the session on the server (it may not allow that)
             req = urllib.request.Request(self.url, headers=self._headers(), method="DELETE")
-            urllib.request.urlopen(req, timeout=3).close()
+            self.open(req, timeout=3).close()
         except (OSError, ValueError):
             pass
 
@@ -781,6 +872,12 @@ def _check_server(name, cfg, where) -> dict:
                              "Strata speaks Streamable HTTP - most servers offer it at /mcp")
         if not isinstance(cfg.get("headers") or {}, dict):
             raise SystemExit(f"[strata] {where}: MCP server {name!r}: \"headers\" must be an object")
+        if cfg.get("dns") is not None:
+            try:
+                _dns_address(cfg["dns"])
+            except ValueError:
+                raise SystemExit(f"[strata] {where}: MCP server {name!r}: \"dns\" must be the address of a DNS server, "
+                                 f"such as \"10.43.0.10\" (got {cfg['dns']!r})") from None
         return cfg
     if not isinstance(cfg.get("command"), str) or not cfg["command"].strip():
         raise SystemExit(f"[strata] {where}: MCP server {name!r} needs \"command\" (a program to start) or \"url\"")
