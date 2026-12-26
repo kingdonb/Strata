@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -490,10 +491,12 @@ class UpstreamAuth(unittest.TestCase):
         cls.ok_svc, cls.ok_httpd, cls.ok_base = make_server(cls.ok_engine, cls.tok)
         cls.bad_engine = RemoteEngine(cls.upstream_base, api_key="not-the-key")
         cls.bad_svc, cls.bad_httpd, cls.bad_base = make_server(cls.bad_engine, cls.tok)
+        cls.none_svc, cls.none_httpd, cls.none_base = make_server(RemoteEngine(cls.upstream_base), cls.tok,
+                                                                  api_key="the-persons-key")
 
     @classmethod
     def tearDownClass(cls):
-        for httpd in (cls.ok_httpd, cls.bad_httpd, cls.upstream_httpd):
+        for httpd in (cls.ok_httpd, cls.bad_httpd, cls.none_httpd, cls.upstream_httpd):
             httpd.shutdown()
             httpd.server_close()
 
@@ -503,11 +506,61 @@ class UpstreamAuth(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body["choices"][0]["message"]["content"], "Hello from the mock engine.")
 
-    def test_the_wrong_key_is_passed_through_as_401(self):
-        status, body = post(self.bad_base, "/v1/chat/completions",
-                            {"messages": [{"role": "user", "content": "hi"}]})
-        self.assertEqual(status, 401)
-        self.assertIn("error", body)
+    def test_a_refused_engine_key_is_not_the_persons_fault(self):
+        """The page reads a 401 as "the key you typed is wrong".  A key the ENGINE refuses is the front-end's own, so
+        the answer is another status, on every delegated route, and it says whose key it is and where it goes."""
+        chat = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 16}
+        asks = {"chat": ("/v1/chat/completions", chat), "messages": ("/v1/messages", chat),
+                "responses": ("/v1/responses", {"input": "hi"}), "count": ("/v1/messages/count_tokens", chat),
+                "models": ("/v1/models", None), "props": ("/props", None)}
+        for base, key, why in ((self.bad_base, None, "the one it was started with is wrong"),
+                               (self.none_base, "the-persons-key", "none is set")):
+            for what, (path, body) in asks.items():
+                with self.subTest(what=what, why=why):
+                    request = urllib.request.Request(base + path, data=None if body is None else json.dumps(body).encode(),
+                                                     headers={"Content-Type": "application/json",
+                                                              **({"Authorization": f"Bearer {key}"} if key else {})})
+                    with self.assertRaises(urllib.error.HTTPError) as caught:
+                        urllib.request.urlopen(request, timeout=30)
+                    with caught.exception as e:
+                        said = json.loads(e.read().decode())["error"]["message"]
+                        self.assertEqual(e.code, 502, said)
+                    self.assertIn(why, said)
+                    self.assertIn("STRATA_ENGINE_API_KEY", said)
+                    self.assertNotIn("not-the-key", said)
+            with self.subTest(what="a streamed chat, what the page asks for", why=why):   # its error is in the stream
+                request = urllib.request.Request(base + "/v1/chat/completions", data=json.dumps({**chat, "stream": True}).encode(),
+                                                 headers={"Content-Type": "application/json",
+                                                          **({"Authorization": f"Bearer {key}"} if key else {})})
+                with urllib.request.urlopen(request, timeout=30) as r:
+                    said = r.read().decode()
+                self.assertIn(why, said)
+                self.assertIn("STRATA_ENGINE_API_KEY", said)
+                self.assertNotIn("missing or wrong API key", said)
+
+    def test_the_persons_own_wrong_key_is_still_a_401(self):
+        request = urllib.request.Request(self.none_base + "/v1/models", headers={"Authorization": "Bearer something-else"})
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(request, timeout=30)
+        with caught.exception as e:
+            self.assertEqual(e.code, 401)
+
+    def test_the_start_says_it(self):
+        """One loud line when the front-end starts, not only at a person's first question."""
+        for key, expected in ((None, True), ("not-the-key", True), (self.KEY, False)):
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as temp:
+                cfg = Path(temp) / "remote-model.json"        # the bad "think_eos_ban" ends the start after that step
+                cfg.write_text(json.dumps({"tokenizer": "pack/full/tokenizer", "remote_url": self.upstream_base,
+                                           "think_eos_ban": "stop here"}), encoding="utf-8")
+                env = {k: v for k, v in os.environ.items() if k not in ("STRATA_ENGINE_API_KEY", "STRATA_API_KEY")}
+                if key:
+                    env["STRATA_ENGINE_API_KEY"] = key
+                done = subprocess.run([sys.executable, str(SERVER), "--engine", "remote", "--config", str(cfg),
+                                       "--host", "127.0.0.1", "--port", str(dead_port())],
+                                      capture_output=True, text=True, timeout=60, cwd=str(ROOT), env=env)
+                self.assertIn("the engine is remote", done.stdout, done.stderr)
+                self.assertEqual("WARNING: the engine at" in done.stdout, expected, done.stdout)
+                self.assertNotIn(key or "not-the-key", done.stdout + done.stderr)
 
     def test_the_key_never_appears_in_a_response(self):
         for base in (self.ok_base, self.bad_base):
