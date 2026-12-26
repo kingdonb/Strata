@@ -215,11 +215,14 @@ function resetModelInfo() {
   if (pending) { if (busy) busy.cutAfterTool = false; pending.mode = "manual"; renderPending(); }
   healthEpoch++;
   mcpVersion++;
+  skillsVersion++;
   clearTimeout(healthRetry);
   clearTimeout(mcpRetry);
   health = unknownModel;
   mcpInfo = {};
   renderMcp();
+  skillsInfo = null;
+  renderSkills();
   renderEmptyChat();
   setImageMode(imageMode);
   for (const b of $("chat").querySelectorAll("[data-ask],[data-reuse]")) b.hidden = true;
@@ -464,7 +467,7 @@ async function poll() {
             $("cfg-msg").textContent = "The model changed. Your edits are still here. Discard them to load the new settings.";
           } else $("cfg-card").hidden = true;
         }
-        loadHealth().then(loadMcp);
+        loadHealth().then(() => { loadMcp(); loadSkills(); });
         if (!$("scrim").hidden) loadShared();
         if (tab === "about") loadConfig();
       }
@@ -1174,6 +1177,88 @@ function renderMcp() {
   }).join("");
 }
 
+// ------------------------------------------------------------------ Skills (GET /skills)
+// Standing instructions for the model (<name>/SKILL.md on the server), one switch per skill. While a skill is on, every
+// new chat follows it: the names ride on the chat's first text question (history.js keeps them there). A chat that has
+// started keeps the skills it started with; with no skills on the server, or every switch off, nothing changes.
+let skillsInfo = null, skillsVersion = 0, skillsDrawn = "";   // null: not known yet (older server); {skills: []}: there are none
+let drawerSkills = new Set();                       // the drawer's own choice; "Apply" reads it into settings.skills
+const SKILL_BYTES = 64000, skillsWarned = new WeakSet();      // first questions already warned about a lost skill
+async function loadSkills() {
+  if (authBlocked) return;
+  const version = ++skillsVersion;
+  const credentials = apiKey;
+  try {
+    const r = await metadata("skills");
+    if (!r.ok) return;                              // an older server: no /skills, the page shows nothing
+    const info = await r.json();
+    if (version !== skillsVersion || credentials !== apiKey || authBlocked || !info || !Array.isArray(info.skills)) return;
+    skillsInfo = {skills: info.skills.filter((s) => s && typeof s.name === "string")};
+  } catch (e) { return; }
+  renderSkills();
+}
+// the names the server has now (a skill with a problem is not usable); null while the list is not known
+function skillNames() {
+  return skillsInfo === null ? null : (skillsInfo.skills || []).filter((s) => !s.problem).map((s) => s.name);
+}
+function renderSkills() {
+  const skills = skillsInfo === null ? [] : (skillsInfo.skills || []);
+  $("skills-group").hidden = !skills.length;
+  if (!skills.length) { skillsDrawn = ""; return; }
+  const sig = JSON.stringify(skills.map((s) => [s.name, s.description || "", s.problem || "", s.size || 0]));
+  const list = $("skills-list");
+  if (sig !== skillsDrawn) { skillsDrawn = sig; list.innerHTML = skills.map(skillRow).join(""); }   // a late answer redraws from drawerSkills
+  for (const b of list.querySelectorAll("button[role=switch]")) b.setAttribute("aria-checked", String(drawerSkills.has(b.dataset.skill)));
+}
+function skillRow(s) {
+  const note = s.problem ? s.problem : (s.description || "");
+  const head = s.problem ? "" : ` <span class="muted small">· ${esc(fileSize(s.size))}</span>`;
+  return `<div class="skill-row" dir="auto"><span class="skill-row__text"><strong>${esc(s.name)}</strong>${head}` +
+    `<span class="skill-row__note muted small" title="${esc(note)}">${esc(note)}</span></span>` +
+    `<button type="button" class="st-toggle" role="switch" data-skill="${esc(s.name)}" aria-label="${esc(s.name)}"` +
+    ` aria-checked="${drawerSkills.has(s.name)}"${s.problem ? " disabled" : ""}></button></div>`;
+}
+$("skills-list").onclick = (e) => {
+  const b = e.target.closest("button[role=switch]");
+  if (!b || b.disabled) return;
+  if (drawerSkills.has(b.dataset.skill)) drawerSkills.delete(b.dataset.skill); else drawerSkills.add(b.dataset.skill);
+  b.setAttribute("aria-checked", String(drawerSkills.has(b.dataset.skill)));
+};
+// the skills for the chat's next text question: empty once the chat has a first one (the names are then kept on it)
+function newQuestionSkills() {
+  if (StrataHistory.firstQuestion(messages)) return [];
+  const known = skillNames();
+  const want = known === null ? [...new Set(settings.skills || [])] : (settings.skills || []).filter((n) => known.includes(n));
+  return skillPack(want).fit;
+}
+// the skills the chat's requests send: the stored names, in the stored order, that the server still has and that fit
+function chatSkillNames() {
+  const {use, gone} = StrataHistory.chatSkills(messages, skillNames());
+  const {fit, rest} = skillPack(use);
+  const lost = gone.concat(rest);
+  if (lost.length) {
+    const f = StrataHistory.firstQuestion(messages);
+    if (f && !skillsWarned.has(f)) {
+      skillsWarned.add(f);
+      toast("warn", "Skill not available", `${lost[0]}: this chat goes on without it.`);
+    }
+  }
+  return fit;
+}
+// The server refuses more than SKILL_BYTES bytes of skills together. Take the names in sorted order while they fit;
+// the rest is treated like a gone skill: left out, one warning. This also covers a skill file that grew later.
+function skillPack(names) {
+  if (skillsInfo === null) return {fit: [...new Set(names)], rest: []};
+  const sizeOf = (n) => { const s = (skillsInfo.skills || []).find((x) => x.name === n); return s && typeof s.size === "number" ? s.size : null; };
+  let sum = 0; const take = new Set();
+  for (const n of [...new Set(names)].sort()) {
+    const size = sizeOf(n);
+    if (size == null || sum + size > SKILL_BYTES) continue;
+    sum += size; take.add(n);
+  }
+  return {fit: names.filter((n) => take.has(n)), rest: names.filter((n) => !take.has(n))};
+}
+
 // ------------------------------------------------------------------ Model settings (GET / POST /config, #564)
 // A few documented keys of the run config (strata-<model>.json), for every client, from the next start on.  The
 // server lists them, checks every value and keeps every other key of the file as it is.
@@ -1423,7 +1508,7 @@ function markdown(text) {
 // 0.7 / 0.8 / 20 with a presence penalty). Before 0.1.45 the page sent 0.6 itself; a stored 0.6 with the other two
 // values untouched counts as "not set" too.
 const DEFAULTS = {thinking: "high", temperature: 1.0, top_p: 0.95, top_k: 20, max: "", seed: "", show: true, esp: true, mcp: true, math: false,
-                  chatList: false, chatEdit: false, whileBusy: "wait"};
+                  skills: [], chatList: false, chatEdit: false, whileBusy: "wait"};
 const OLD_DEFAULT_TEMPERATURE = 0.6;
 function samplingUntouched(s) {
   const t = +s.temperature;
@@ -1473,7 +1558,8 @@ function msgEl(m, i) {
     el.appendChild(b);
     const meta = document.createElement("div");
     meta.className = "st-msg__meta";
-    meta.textContent = `${m.imageTask ? tr("image.create", "Create image") : tr("chat.you", "You")} · ${timeStr(m.time)}`;
+    meta.textContent = `${m.imageTask ? tr("image.create", "Create image") : tr("chat.you", "You")} · ${timeStr(m.time)}` +
+      (m.skills && m.skills.length ? ` · Skills: ${m.skills.join(", ")}` : "");
     el.appendChild(meta);
   } else if (m.imageTask) {
     renderImageResult(el, m, messages[i-1]?.text || "");
@@ -2001,7 +2087,8 @@ async function send(payload) {
   if (panel) return;                                  // something is open above (an edit): finish it first
   if (busy) { park(p, own); return; }
   clearUndo();
-  const user = {role: "user", text: p.text, images: p.images, files: p.files, time: Date.now()};
+  const sk = newQuestionSkills();
+  const user = {role: "user", text: p.text, images: p.images, files: p.files, time: Date.now(), ...(sk.length ? {skills: sk} : {})};
   messages.push(user);
   saveChat();  // Commit the question before waiting for the server.
   if (own) {
@@ -2062,6 +2149,8 @@ async function generateReply(opts = {}) {
   }
   if (projectionLoaded()) body.experimental_speed_projection = !!settings.esp;
   if (settings.mcp !== false && mcpInfo.tools > 0) body.strata_mcp = true;   // this server may run MCP tools for it
+  const sk = chatSkillNames();
+  if (sk.length) body.strata_skills = sk;              // the names this chat follows, in the stored order
 
   const cacheKey = qwen4CacheKey(health.family, body.model, body.reasoning_effort);
   let finishReason = null, streamDone = false;
@@ -2096,7 +2185,9 @@ async function generateReply(opts = {}) {
       } catch (e) { /* A proxy can return a plain 413 without JSON. */ }
       const user = opts.user;
       const tooLarge = r.status === 413 && (user?.images.length || user?.files.length);
-      const badPicture = user?.images.length && [400, 415, 422].includes(r.status) && /image|picture|vision/i.test(msg);
+      const skillsRefused = r.status === 400 && msg.startsWith("strata_skills");
+      const badPicture = !skillsRefused && user?.images.length && [400, 415, 422].includes(r.status) && /image|picture|vision/i.test(msg);
+      if (skillsRefused) loadSkills();                 // the list is stale: read it again so the next question works
       if ((tooLarge || badPicture) && messages.at(-2) === user) {
         // An attachment rejected by the server would block every subsequent request if left in history.
         messages.splice(-2);
@@ -2564,7 +2655,7 @@ function openDrawer(open) {
   drawer.inert = !open;
   drawer.setAttribute("aria-hidden", String(!open));
   if (open) {
-    loadDrawer(); loadShared(); loadMcp();
+    loadDrawer(); loadShared(); loadMcp(); loadSkills();
     drawer.querySelector(".st-drawer__body").scrollTop = 0;
     $("drawer-close").focus({preventScroll: true});
   }
@@ -2587,6 +2678,8 @@ document.addEventListener("keydown", e => {
 const checked = (id) => $(id).getAttribute("aria-checked") === "true";
 const segValue = (id) => { const b = [...$(id).children].find((x) => x.getAttribute("aria-checked") === "true"); return b ? b.dataset.v : null; };
 function loadDrawer(s = settings) {
+  drawerSkills = new Set(s.skills || []);            // the switches start from the settings as they are now
+  renderSkills();
   syncThinkingUI();
   const curThink = thinkingForFamily(s.thinking);
   for (const b of $("s-thinking").children) b.setAttribute("aria-checked", String(b.dataset.v === curThink));
@@ -2702,6 +2795,7 @@ $("s-apply").onclick = async () => {
   settings = {thinking: segValue("s-thinking") || "high", temperature: +$("s-temp").value, top_p: +$("s-topp").value,
               top_k: +$("s-topk").value, max: $("s-max").value.trim(), seed: $("s-seed").value.trim(),
               math: checked("s-math"), show: checked("s-show"), esp: checked("s-esp"), mcp: checked("s-mcp"),
+              skills: [...drawerSkills],
               chatList: locked ? !!prev.chatList : checked("s-list"), chatEdit: locked ? !!prev.chatEdit : checked("s-edit"),
               whileBusy: segValue("s-busy") || "wait"};
   const saved = store.set("sampling", {...settings, samplingVersion:1});
@@ -2788,7 +2882,7 @@ async function start() {
     $("input").value = startQuestion;
     autosize();
   }
-  loadHealth().then(loadMcp);
+  loadHealth().then(() => { loadMcp(); loadSkills(); });
   showTab(location.hash.slice(1) || "chat");
   if (startQuestion && tab === "chat" && !matchMedia("(pointer: coarse)").matches) $("input").focus();
   poll();

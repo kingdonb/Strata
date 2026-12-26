@@ -16,7 +16,9 @@ const src = readFileSync(path.join(__dirname, "web", "app.js"), "utf8");
 const html = readFileSync(path.join(__dirname, "web", "index.html"), "utf8");
 
 const cutOf = (text, a, b) => { const i = text.indexOf(a); assert.ok(i >= 0, a); return text.slice(i, text.indexOf(b, i)); };
-const SKILLS_BLOCK = cutOf(src, "Skills (GET /skills)", "Model settings (GET / POST /config");
+// the skills block: from the `//` that opens its heading comment (the cut would otherwise start mid-line) to the next block
+const blockCut = () => { const i = src.indexOf("Skills (GET /skills)"); assert.ok(i >= 0, "Skills (GET /skills)");
+  return src.slice(src.lastIndexOf("//", i), src.indexOf("Model settings (GET / POST /config", i)); };
 const DEFAULTS_CUT = cutOf(src, "const DEFAULTS", "let settings");
 const CHAT_CUT = cutOf(src, "const qwen4CacheReplies =", "function busyHint()");
 const REPLY_CUT = cutOf(src, "async function generateReply(", '$("composer").onsubmit');
@@ -34,9 +36,12 @@ const parseRows = (html) => (html.match(/<button[^>]*role="switch"[^>]*>/g) || [
   if (c != null) row.attrs["aria-checked"] = c;
   return row;
 });
-const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const esc = (s) => String(s).replace(/[&<>'"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+// vm-realm values: compare through JSON so the two realms do not matter
+const same = (actual, expected, msg) => assert.deepEqual(JSON.parse(JSON.stringify(actual === undefined ? null : actual)), expected, msg);
 
 function harness(opts = {}) {
+  const SKILLS_BLOCK = blockCut();
   const sent = [], toasts = [], calls = [];
   let servedList = opts.served === undefined ? null : opts.served;
   const els = {};
@@ -44,7 +49,15 @@ function harness(opts = {}) {
     attrs: {}, setAttribute(n, v) { this.attrs[n] = String(v); }, getAttribute(n) { return this.attrs[n]; },
     querySelectorAll() { return parseRows(this.innerHTML); },
     classList: {toggle() {}, add() {}, remove() {}}, appendChild() {}, focus() {}});
-  const $ = (id) => els[id] || (els[id] = makeEl(id));
+  // the skills list: its rows are stable objects, as live nodes are - a rebuild makes them anew, a patch changes them
+  const makeListEl = () => {
+    const el = makeEl("skills-list");
+    let rows = [];
+    Object.defineProperty(el, "innerHTML", {get() { return el.html || ""; }, set(v) { el.html = String(v); rows = parseRows(el.html); }});
+    el.querySelectorAll = () => rows;
+    return el;
+  };
+  const $ = (id) => els[id] || (els[id] = id === "skills-list" ? makeListEl() : makeEl(id));
   const metadata = async (endpoint) => { calls.push(endpoint);
     if (endpoint !== "skills") return {ok: true, json: async () => ({})};
     if (servedList === null) return {ok: false, status: 404};          // an older server: GET /skills is a 404
@@ -96,49 +109,49 @@ async function names_live_on_the_first_text_question() {
   assert.equal(H.firstQuestion([imageJob]), null);
   assert.equal(H.firstQuestion([imageJob, q]), q);
   assert.equal(H.firstQuestion([{role: "assistant", text: "x"}]), null);
-  assert.deepEqual(H.chatSkills([{role: "user", text: "q", skills: ["a", 5, null, {}, ["b"], "b"]}], null).use, ["a", "b"]);
-  assert.deepEqual(H.chatSkills([{role: "user", text: "q", skills: "a"}], null), {use: [], gone: []});
+  same(H.chatSkills([{role: "user", text: "q", skills: ["a", 5, null, {}, ["b"], "b"]}], null).use, ["a", "b"]);
+  same(H.chatSkills([{role: "user", text: "q", skills: "a"}], null), {use: [], gone: []});
   // app.js: an image job at the start does not stop the next text question from carrying the skills
   const h = harness({served: [{name: "a", description: "d", size: 10}], settings: {skills: ["a"]}});
   h.ctxt.messages.push(imageJob, {role: "assistant", text: "pic", time: 1});
-  assert.deepEqual(h.ctxt.newQuestionSkills(), ["a"]);
+  same(h.ctxt.newQuestionSkills(), ["a"]);
   await h.ask("now text");
-  assert.deepEqual(h.ctxt.messages[2].skills, ["a"]);
-  assert.deepEqual(h.sent[0].strata_skills, ["a"]);
+  same(h.ctxt.messages[2].skills, ["a"]);
+  same(h.sent[0].strata_skills, ["a"]);
 }
 
 function store_and_branch_keep_them() {
   const q = {role: "user", text: "q", skills: ["a", "b"], images: [{name: "p", url: "data:image/png;base64,x"}], time: 1};
   const a = {role: "assistant", text: "ok", time: 2};
-  assert.deepEqual(H.cleanMessages([q, a])[0].skills, ["a", "b"]);
+  same(H.cleanMessages([q, a])[0].skills, ["a", "b"]);
   const copy = H.branch({id: "c1", title: "t", messages: [q, a]}, [q, a], 2, "Branch of t");
-  assert.deepEqual(copy.messages[0].skills, ["a", "b"]);
-  assert.deepEqual(H.regenerate([q, a], 1).keep[0].skills, ["a", "b"]);
+  same(copy.messages[0].skills, ["a", "b"]);
+  same(H.regenerate([q, a], 1).keep[0].skills, ["a", "b"]);
 }
 
 async function no_skills_no_new_field() {
   const h = harness({});                              // default settings, no skills anywhere, list not known
-  assert.deepEqual(h.ctxt.newQuestionSkills(), []);
+  same(h.ctxt.newQuestionSkills(), []);
   await h.ask();
-  assert.deepEqual(Object.keys(h.sent[0]).sort(), ["messages", "model", "reasoning_effort", "stream"]);
+  same(Object.keys(h.sent[0]).sort(), ["messages", "model", "reasoning_effort", "stream"]);
   // an empty list on the server is the same for the request, and it is a state of its own
   h.probe.served = [];
   await h.loadSkills();
-  assert.deepEqual(h.probe.skillsInfo, {skills: []});
-  assert.deepEqual(h.ctxt.skillNames(), []);
-  assert.deepEqual(h.ctxt.newQuestionSkills(), []);
+  same(h.probe.skillsInfo, {skills: []});
+  same(h.ctxt.skillNames(), []);
+  same(h.ctxt.newQuestionSkills(), []);
 }
 
 async function a_started_chat_keeps_its_skills() {
   const h = harness({served: [{name: "a", size: 10}, {name: "b", size: 10}], settings: {skills: ["a", "b"]}});
   await h.loadSkills();
   await h.ask("first");
-  assert.deepEqual(h.ctxt.messages[0].skills, ["a", "b"]);
-  assert.deepEqual(h.sent[0].strata_skills, ["a", "b"]);
+  same(h.ctxt.messages[0].skills, ["a", "b"]);
+  same(h.sent[0].strata_skills, ["a", "b"]);
   h.ctxt.settings.skills = ["b", "a"];                // the person changed the switches and pressed Apply
   await h.ask("second");
-  assert.deepEqual(h.sent[1].strata_skills, ["a", "b"], "the stored order, not the new switch state");
-  assert.deepEqual(h.ctxt.messages[0].skills, ["a", "b"]);
+  same(h.sent[1].strata_skills, ["a", "b"], "the stored order, not the new switch state");
+  same(h.ctxt.messages[0].skills, ["a", "b"]);
 }
 
 async function a_gone_skill_is_left_out_with_one_warning() {
@@ -146,31 +159,31 @@ async function a_gone_skill_is_left_out_with_one_warning() {
   await h.loadSkills();
   h.ctxt.messages.push({role: "user", text: "q", skills: ["a", "b"], time: 1});
   await h.ctxt.generateReply();
-  assert.deepEqual(h.sent[0].strata_skills, ["b"]);
-  assert.deepEqual(h.toasts, [["warn", "Skill not available", "a: this chat goes on without it."]]);
-  assert.deepEqual(h.ctxt.messages[0].skills, ["a", "b"], "the stored names stay");
+  same(h.sent[0].strata_skills, ["b"]);
+  same(h.toasts, [["warn", "Skill not available", "a: this chat goes on without it."]]);
+  same(h.ctxt.messages[0].skills, ["a", "b"], "the stored names stay");
   await h.ask("second");
-  assert.deepEqual(h.sent[1].strata_skills, ["b"]);
+  same(h.sent[1].strata_skills, ["b"]);
   assert.equal(h.toasts.length, 1, "one warning per chat");
   // a second chat warns again: the memory is of first questions, not of names
   h.ctxt.messages = [{role: "user", text: "q2", skills: ["a", "b"], time: 2}];
   await h.ctxt.generateReply();
   assert.equal(h.toasts.length, 2);
-  assert.deepEqual(h.sent[2].strata_skills, ["b"]);
+  same(h.sent[2].strata_skills, ["b"]);
 }
 
 async function an_unknown_list_sends_all_names() {
   const h = harness({settings: {skills: ["a", "b"]}});   // skillsInfo stays null: GET /skills never answered
   assert.equal(h.probe.skillsInfo, null);
   assert.equal(h.ctxt.skillNames(), null);
-  assert.deepEqual(h.ctxt.newQuestionSkills(), ["a", "b"]);
+  same(h.ctxt.newQuestionSkills(), ["a", "b"]);
   await h.ask();
-  assert.deepEqual(h.ctxt.messages[0].skills, ["a", "b"]);
-  assert.deepEqual(h.sent[0].strata_skills, ["a", "b"]);
+  same(h.ctxt.messages[0].skills, ["a", "b"]);
+  same(h.sent[0].strata_skills, ["a", "b"]);
   // an old chat too: with the list not known, every stored name is sent
   h.ctxt.messages = [{role: "user", text: "q", skills: ["a", "b"], time: 1}];
   await h.ctxt.generateReply();
-  assert.deepEqual(h.sent[1].strata_skills, ["a", "b"]);
+  same(h.sent[1].strata_skills, ["a", "b"]);
 }
 
 async function a_late_answer_keeps_the_clicks() {
@@ -181,7 +194,7 @@ async function a_late_answer_keeps_the_clicks() {
   // the drawer's choice grows by a click on the row's switch (one handler on the container)
   const alphaRow = list.querySelectorAll("button[role=switch]")[0];
   list.onclick({target: {closest: () => alphaRow}});
-  assert.deepEqual([...h.probe.drawerSkills], ["alpha"]);
+  same([...h.probe.drawerSkills], ["alpha"]);
   assert.equal(alphaRow.attrs["aria-checked"], "true");
   // a late answer that brings a third skill: the rows are rebuilt from drawerSkills, the click is still there
   h.probe.served = [{name: "alpha", size: 10}, {name: "beta", size: 20}, {name: "gamma", size: 30}];
@@ -192,7 +205,7 @@ async function a_late_answer_keeps_the_clicks() {
   // a chosen name that is not on screen any more is kept, and comes back checked when the list has it again
   h.probe.served = [{name: "beta", size: 20}, {name: "gamma", size: 30}];
   await h.loadSkills();
-  assert.deepEqual([...h.probe.drawerSkills], ["alpha"]);
+  same([...h.probe.drawerSkills], ["alpha"]);
   h.probe.served = [{name: "alpha", size: 10}, {name: "beta", size: 20}];
   await h.loadSkills();
   assert.equal(list.querySelectorAll("button[role=switch]")[0].attrs["aria-checked"], "true");
@@ -212,19 +225,19 @@ async function too_many_bytes_never_block_a_chat() {
   await h.loadSkills();
   // a new chat stores only what fits; the request sends it
   await h.ask();
-  assert.deepEqual(h.ctxt.messages[0].skills, ["a", "b"]);
-  assert.deepEqual(h.sent[0].strata_skills, ["a", "b"]);
+  same(h.ctxt.messages[0].skills, ["a", "b"]);
+  same(h.sent[0].strata_skills, ["a", "b"]);
   // an old chat whose stored names no longer fit (the file grew): the request has only those that fit, one warning
   const old = harness({served, settings: {skills: []}});
   await old.loadSkills();
   old.ctxt.messages = [{role: "user", text: "q", skills: ["a", "b", "c"], time: 1}];
   await old.ctxt.generateReply();
-  assert.deepEqual(old.sent[0].strata_skills, ["a", "b"]);
-  assert.deepEqual(old.toasts, [["warn", "Skill not available", "c: this chat goes on without it."]]);
-  assert.deepEqual(old.ctxt.messages[0].skills, ["a", "b", "c"], "the stored names stay");
+  same(old.sent[0].strata_skills, ["a", "b"]);
+  same(old.toasts, [["warn", "Skill not available", "c: this chat goes on without it."]]);
+  same(old.ctxt.messages[0].skills, ["a", "b", "c"], "the stored names stay");
   await old.ctxt.generateReply();
   assert.equal(old.toasts.length, 1, "one warning per chat");
-  assert.deepEqual(old.sent[1].strata_skills, ["a", "b"]);
+  same(old.sent[1].strata_skills, ["a", "b"]);
 }
 
 async function a_refused_skill_list_is_not_a_bad_picture() {
@@ -233,13 +246,15 @@ async function a_refused_skill_list_is_not_a_bad_picture() {
   h.ctxt.messages.push({role: "user", text: "q", skills: ["a"], images: [{name: "p", url: "data:image/png;base64,x"}], time: 1});
   h.ctxt.fetch = async (_u, o) => { h.sent.push(JSON.parse(o.body));
     return {ok: false, status: 400, json: async () => ({error: {message: "strata_skills: unknown skill 'a'"}})}; };
-  await assert.rejects(h.ctxt.generateReply(), /strata_skills/);
+  await h.ctxt.generateReply();
   await new Promise((r) => setImmediate(r));
+  assert.match(h.ctxt.messages[1].error, /^strata_skills/);
   assert.equal(h.ctxt.messages.length, 2, "the question is not pulled back out of the chat");
   assert.ok(h.calls.includes("skills"), "the page reads the list again so the next question works");
 }
 
 function the_page_pins() {
+  const SKILLS_BLOCK = blockCut();
   // DEFAULTS gains skills before chatList; the drawer fills its choice from the settings, Apply reads it back
   assert.ok(src.includes('skills: [], chatList: false, chatEdit: false, whileBusy: "wait"'), "DEFAULTS: skills before chatList");
   assert.ok(/drawerSkills = new Set\(s\.skills \|\| \[\]\)/.test(cutOf(src, "function loadDrawer(", '// "Use for other apps too"')),
@@ -259,7 +274,7 @@ function the_page_pins() {
   assert.ok(group.includes("hidden") && !group.includes("data-i18n"), "hidden, and no translations for the new texts");
   assert.ok(html.indexOf("skills-group") < html.indexOf('aria-labelledby="g-chats"'), "the group is before Chats");
   // every server text is escaped, the row carries dir="auto", a problem is shown and its switch is disabled
-  const h = harness({served: [{name: "<b>x</b>", description: "<i>d</i>", size: 500},
+  const h = harness({served: [{name: "<b>x</b>", description: "<i>d</i>", size: 5},
                               {name: "big", problem: "too long for the server"}]});
   return h.loadSkills().then(() => {
     const rows = h.els["skills-list"].innerHTML;
@@ -267,7 +282,7 @@ function the_page_pins() {
     assert.ok(rows.includes('dir="auto"') && rows.includes('aria-label="&lt;b&gt;x&lt;/b&gt;"'), "the row's direction and label");
     assert.ok(rows.includes("5 B") && rows.includes("too long for the server"), "the size, and the problem's text");
     assert.ok(rows.includes(" disabled"), "a skill with a problem has a disabled switch");
-    assert.deepEqual(h.ctxt.skillNames(), ["<b>x</b>"], "a skill with a problem is not usable");
+    same(h.ctxt.skillNames(), ["<b>x</b>"], "a skill with a problem is not usable");
   });
 }
 

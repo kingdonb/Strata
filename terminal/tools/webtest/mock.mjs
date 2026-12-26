@@ -53,6 +53,7 @@ export async function startMock({ port = 0, root = WEB, loaded = true, csp = tru
       if (p === "/metrics") return json(200, metrics(state));
       if (p === "/mcp") return json(200, { servers: [], tools: 0 });
       if (p === "/settings") return json(200, { shared: false, defaults: null });
+      if (p === "/skills") return json(200, { skills: [] });
       return json(404, { error: { message: "not found" } });
     }
     let body = "";
