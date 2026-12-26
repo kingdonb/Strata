@@ -1,166 +1,182 @@
-# Design: Add skills to the web chat
+# Design: Add skills to the web chat, the server half
 
-One new server module, one new endpoint, one request field, and a drawer section on the page. Every check below was
-verified against the code at `main` (commit `4a068ec3d`); line numbers are that checkout's.
+One new server module, one new endpoint, one request field — and nothing on the page. The web page's switches are a
+second ticket, built against the contract in `requirements.md`. Every line number was checked against `main` at
+commit `4a068ec3d`; where this checkout differs from the review text, the code wins and the difference is named.
 
-## Answers the plan must give (with proof)
+## What changed from the first plan (review findings, verified)
 
-**1. Default folder and override.** The default skills folder is `<folder of the run config>/skills/` — the folder where
-`strata-<model>.json` lives. Proof: every real launch passes `--config` (`terminal/strata_control/run_shortcuts.py:12`
-matches `"--engine" "strata" "--config" "<path>" "--port" N`), so the config's folder always exists; it is the
-person's own space that survives a model/preset change (different `strata-<model>.json` in the same folder) and an
-update of Strata (the data folder is outside the code). The same idea is already used for the built-in MCP server
-(`builtin_strata_server`, `terminal/serve/mcp.py:69-78`: "the Strata folder the tools work in is the folder that config
-is in"). Override: one config key, `"skills": {"folder": "<path>"}`, read at start next to `hub_from_config`
-(`server.py:12514`). No **lists, registers or snapshots need changing**: the key is a user key — setup never writes it,
-so it is not in `SETUP_KEYS` (`terminal/setup.py:8299`), `carry_over` keeps it when setup runs again
-(`setup.py:8322-8325`), the snapshot step compares only what the entry points write (`terminal/tests/snapshot/
-test_entry_points_agree.py:28-31` reads golden `config_file` entries that setup produced), and the Settings view
-(`GET /config`, `server.py:9988`, `runconfig.py`) is not touched — a machine-local path is not a web-editable setting.
-A `skills` block of the wrong shape is a `SystemExit` before the model loads, like a bad `mcp_servers` entry
-(`mcp.py:810-821`); a `folder` that does not exist is **not** an error — there are simply no skills.
+1. **Folder.** Not beside the run config: `strata launch` writes configs to the state folder and a hand start uses the
+   install folder or the checkout — one person would see two lists, and a config key is lost on a fresh config or
+   `strata models reset`. Instead: `STRATA_SKILLS_DIR` (absolute path, `ValueError` otherwise) or, by default,
+   `profiles.profile_dir().parent / "skills"` — the exact pattern of `draft_costs_dir()`
+   (`terminal/serve/server_parts/engines.py:1065-1073`); `profiles.profile_dir()` is
+   `~/.config/strata/profiles` (`XDG_CONFIG_HOME` aware) and `%APPDATA%\Strata\profiles`
+   (`terminal/strata_control/profiles.py:38-45`), so skills live in `~/.config/strata/skills` / `%APPDATA%\Strata\skills`.
+2. **The field leaves the request.** `add_to_request` returns a new request dict **without** `strata_skills`, so the
+   remote engine host (which gets `req["messages"]` from `remote_openai`, `terminal/serve/remote.py:444`, call site
+   `server.py:10944`) never sees it — a host with the same feature could not answer 400 or add the text twice.
+3. **Canonical text.** Names are deduplicated and sorted, and every file is decoded the same way (BOM removed, CRLF →
+   LF), so the merged system message is byte-identical whatever order the page sends names in — the prompt head, and
+   with it the engine's conversation cache, stays stable.
+4. **Linked folders and files are followed**, not refused. Many people keep such files as links (dotfiles, ConfigMaps).
+   The safety rule is different: a name from a request is only looked up in the list `find()` built, never joined to a
+   path.
+5. **The own-page rule.** With `"strata_skills" in req`, `_openai` first runs `self._own_page("skills can be used")`
+   (`server.py:10530`, the `strata_mcp` gate): only JSON and no foreign Origin, so a foreign page that `cors_origins`
+   lets in cannot have a skill read out.
+6. **Empty conversation stays a 400.** The client's own list is decoded with `frontend._object_list`
+   (`frontend.py:839`) and checked with `frontend.require_messages` (`frontend.py:960`) **before** the skill text is
+   merged, so a skill can never hide an empty conversation.
+7. **One limit.** `MAX_BYTES = 64_000` for one `SKILL.md` file and for the bodies of all chosen skills together.
+8. **NemoChonk's template keeps only the last system message**, so a skill would be lost at the tool-round limit. That
+   is an old fault; its fix is ready in PR 273 and is not part of this ticket.
 
-**2. System message together with tools.** All ten families accept a system message together with tools. Proof:
-`ChatTemplate._detect_caps` probes every loaded template for `supports_system_role` and `supports_tools`
-(`terminal/serve/frontend.py:226-356`, one branch per family, rendering `[system, user]` and a tools prompt); family
-tests pin both True — Hy4 (`test_hy4_dialect.py:129`), Ling-3.2 (`test_ling32_dialect.py:176`), NemoChonk
-(`test_nemochonk_dialect.py:267`), DSV-4.1 (`test_dsv41_1214.py:29-36`); the MCP tool loop already renders a
-system + developer + user conversation **with** MCP tools (`test_mcp.py:536-544`,
-`test_max_rounds_non_stream_with_existing_system`). Qwen3.6 is served through the same `ChatTemplate` with its pack's
-own `chat_template.jinja` (same caps probe; `test_q36_config.py`). Rule if a future template refuses it: the request
-fails with the template's own 400 (`TemplateRequestError` → 400, `frontend.py:49-51`) and the chat works with the skill
-switched off. No fallback machinery is built.
+## New module `terminal/serve/skills.py` (standard library only, no PyYAML)
 
-**3. Request already has a system message.** One system message, the skill text first. The server merges into the first
-message when it is a system message: string content → `skill_text + "\n\n" + existing`; list content → the skill text is
-prepended as a first `{"type": "text", ...}` part. Otherwise a new system message is prepended at index 0. Late system
-messages still go through `_late_system_to_user` (`frontend.py:832-836`) as today. Note: `ENV_TO_USER` is off by default
-(`frontend.py:798-803`) and its regex searches the first system message, so the merge does not change its behaviour.
+- `MAX_BYTES = 64_000` — the limit for one `SKILL.md`, and for the chosen bodies together.
+- `skills_dir() -> Path | None`:
+  - `STRATA_SKILLS_DIR`, if set: `Path(...).expanduser()`; a relative path raises `ValueError` with one clear sentence.
+  - Otherwise `profiles.profile_dir().parent / "skills"`, with `from strata_control import profiles` **inside the
+    function**, as `draft_costs_dir()` does (`engines.py:1065`).
+  - `Path.home()` can raise `RuntimeError` when there is no home folder → return `None`.
+  - Never creates the folder.
+- `parse(text) -> (description, body)`: ports `parseSkillFile` (`app/host/server/skill-files.mjs:77-96`) for the one
+  field `description`; every other field is ignored. No front matter, or no closing `---`: empty description, the whole
+  text is the body — never an error. A quoted value goes through `json.loads`; if that fails, the raw text is kept.
+  Lines are split on `"\n"` only (not `splitlines()`, which also breaks on `\x0b`, `\x0c`, `\u2028` and would change
+  the parse).
+- `find(folder) -> dict[str, dict]`, sorted by name:
+  - The name is the **folder name** in Unicode NFC form (`unicodedata.normalize("NFC", …)`); the front matter's `name`
+    field is ignored.
+  - Skips: names starting with a dot, names where `str.isprintable()` is false, folders without a regular `SKILL.md`
+    (a link to one counts — links are followed), skills with an empty body.
+  - Read bytes with `read(MAX_BYTES + 1)`: a longer file stays in the list with a `problem` text
+    ("too long: the limit is 64,000 bytes") and without a body.
+  - Decode UTF-8 with `errors="replace"`, remove one BOM, CRLF → LF, strip blanks around the body.
+  - An unreadable skill is skipped; a missing or unreadable folder gives an empty dict. Only `SKILL.md` is ever opened.
+- `listing(folder) -> {"skills": [...]}`: each entry `{"name", "description", "size"}`; `size` is the UTF-8 byte count
+  of the **body**; the description is cut to 500 characters; a skill with a problem has `"problem"` instead of
+  `"size"`. No disk path anywhere.
+- `add_to_request(req, folder) -> dict` — see below.
 
-**4. When is `SKILL.md` read?** At each request: `GET /skills` re-scans the folder, and a chat request reads only the
-named skills' files. An edited file takes effect on the next turn; because the skill **list** of a chat is fixed
-(page-side, see 6), the only way the head changes is an edit on disk — then the engine re-reads the whole chat
-(prompt-cache miss). That is documented in `docs/DETAILS.md`, not hidden.
+Files are read at every call, so a new or edited skill needs no restart.
 
-**5. Size limits.** `SKILL_MAX_BYTES = 16 KiB` per `SKILL.md`, `SKILLS_MAX_BYTES = 64 KiB` together for the switched-on
-skills of one request. `GET /skills` always lists every skill with its size, so the person can see why; a request that
-names an over-cap skill, or whose skills sum over the total, is a 400 with the numbers in the sentence
-(`skills: SKILL.md of "x" is 40960 bytes, more than the 16384-byte limit`).
+## Server wiring (4 small edits in `server.py`)
 
-**6. Where the chat keeps its skills.** The chat record is `{id, title, time, messages, parent?}` (`H.newChat`,
-`terminal/serve/web/history.js:14`; created in `startChat`/`addChat`, `chats-ui.js:306-320`; persisted with
-`persist(H.cleanChat(c))`, which spreads the record). New optional field `chat.skills: ["name", …]`, written at the
-chat's **first send** (in `generateReply`, before the body is built) from the saved switches, never changed afterwards.
-`app.js` and `chats-ui.js` share top-level `let` bindings (classic scripts; `index.html:404` loads `chats-ui.js` before
-`app.js`), so `generateReply` can set `chat.skills`. Export as Markdown (`app.js:2265`) and import
-(`H.parseChatMarkdown`, `history.js:168`) build fresh records without the field — an exported chat starts without
-skills. `share.js` snapshots are Monitor shares, not chats. Old chats without the field behave as "no skills".
-A branch inherits the parent's `skills` (one line at the branch site, `chats-ui.js:653`).
+1. `Service.__init__`, beside `self.mcp = None` (`server.py:5687`): `self.skills = None` — it holds the folder path;
+   tests set it directly.
+2. Start-up, beside `hub = hub_from_config(...)` (`server.py:12513`): call `skills_dir()`; turn its `ValueError` into
+   `ap.error(...)` (argparse exits 2, the pattern of `server.py:12515`). If `STRATA_SKILLS_DIR` is set and the folder
+   does not exist, print one warning line and go on. No log line in any other case — rule 2.
+3. Beside `if hub is not None:` (`server.py:12979`), **outside** that block: `svc.skills = <folder from 2>`.
+4. `GET /skills` right after the `/mcp` route (`server.py:9992-9996`), same shape:
+   `if self._authorized(): self._json(200, skills.listing(svc.skills) if svc.skills else {"skills": []})`.
+   A top-level path, not `/v1/`, so `_cors` (`server.py:9609-9628`, headers only on `/v1/*`) adds no CORS headers — a
+   foreign page cannot even read the list cross-site.
 
-**7. Languages.** Ten: en, de, fr, es, ja, ko, pt, ru, zh, he (`i18n.js` `LANGS`, catalogs in `web/locales/*.json`).
-The test that fails when a string is missing: `test_web_i18n.py::Catalogs::test_catalogs_are_complete`
-(`test_web_i18n.py:104`, calls `tools/web_i18n.check()`). Three new keys: `drawer.skills`, `drawer.skillsNote`,
-`chat.skillsMissing` — added to all ten catalogs in the same PR.
+## The request path: `add_to_request(req, folder)`
 
-**8. Byte-for-byte proof without a real model.** Copy the `MaxTokens` harness (`test_server.py:84-99`):
-`RecordingEngine` + `ByteTokenizer` + `ChatTemplate(ROOT / "serve/chat_template.jinja")` + `serve(svc, port=0)`.
-`RecordingEngine` records every rendered prompt, so the test asserts: (a) the prompt with `strata_skills` equals the
-baseline prompt with the skill system message prepended; (b) without the field the prompt is byte-identical to a
-baseline server run without a skills folder; (c) turn two's prompt `startswith` turn one's — the same check the desktop
-pins in `app/host/tests/skill-head.test.mjs`. The remote-engine case reuses the `test_remote.py` fake-upstream harness
-and asserts the forwarded body carries the merged system message.
+Returns a **new** request dict without the field `strata_skills`; it never changes the client's own objects.
 
-## Architecture
+1. The field must be a list of strings. `null` or an empty list means no skills → return the dict without the field,
+   nothing else done.
+2. With names given, `strata_prefix` in the same request is refused: it numbers messages from the start
+   (`server.py:7622-7639`, `resolve_prefix` at `7650`), and the skill text in front would put every number off by one.
+3. Decode the messages with `frontend._object_list` and run `frontend.require_messages` on the **client's** list, so an
+   empty conversation stays a 400.
+4. `folder is None` → `ValueError` ("no skills folder on this server"). Every requested name (NFC form) is looked up in
+   the dict `find()` built — never joined to a path.
+5. Drop duplicates and sort the names (canonical order). Refuse unknown names, skills with a `problem`, and bodies
+   totalling more than `MAX_BYTES`.
+6. Build the text; it holds no date, count or path:
 
-```mermaid
-flowchart LR
-    A["web page (drawer switches)"] -->|"GET /skills"| B["skills.py: find_skills()"]
-    A -->|"body.strata_skills"| C["_openai (server.py:10872)"]
-    C -->|"insert system msg into req[messages]"| D["openai_to_messages"]
-    C -->|"remote: forwards req"| E["remote_openai (remote.py:444)"]
-    D --> F["local engine template"]
-    D --> G["run_with_mcp (server.py:8947)"]
-    B -->|"name/description/size only"| A
-```
+   ```
+   The person switched on these skills for this chat. Follow their instructions.
 
-### New module `terminal/serve/skills.py` (standard library only)
+   ## Skill: NAME
 
-Python rewrite of the desktop's parser (`app/host/server/skill-files.mjs:77-96`, `parseSkillFile`), not a copy:
+   BODY
+   ```
 
-- `parse_skill_header(text) -> {name, description, body}`: strip a BOM, CRLF → LF, optional `---` frontmatter block
-  (`^---\n…\n---\n?`), case-insensitive `name`/`description` keys, continuation lines while indented or empty,
-  `|`/`>` block scalars, quoted values via `json.loads` (single-quote fallback). No frontmatter → whole text is body.
-- `find_skills(folder) -> list[Skill]`: direct subfolders of `folder` that contain `SKILL.md`; the folder name is the
-  skill's identity; every candidate dir and its `SKILL.md` must resolve inside the folder root (symlinks out are
-  refused, same rule as `subtree_file`, `test_web_i18n.py:48-63`); nothing else in the folder is read or served.
-- `from_config(cfg, config_path) -> SkillRegistry | None` (None = no folder → no skills).
-- `SkillRegistry.status() -> {"skills": [{"name", "description", "size"}]}` sorted by name; `resolve(names) ->
-  list[Skill]` raises `ValueError` (→ 400, as `require_messages` already does) for: not a list of strings, unknown
-  name, over-cap skill, over-cap total; `instructions_text(chosen) -> str` = `"Skill: <name>\n<body>"` joined by
-  `"\n\n"` (the desktop's shape, `skill-selection.mjs:69-71`), empty-body skills contribute nothing.
+   More skills follow after a blank line, each with its own heading.
 
-### Server wiring (4 small edits in `server.py`)
+7. **Merge, never prepend a second system message** — `_late_system_to_user` (`frontend.py:831-836`) turns every system
+   message after the first into a user message, which would both hide the skill and change it per turn:
+   - Message 0 is `system` or `developer`: put the skill text and a blank line **in front of** its content.
+     - String content → `skill_text + "\n\n" + existing`.
+     - List of parts → one new text part `{"type": "text", "text": skill_text + "\n\n"}` first.
+     - Missing or `null` content → the skill text becomes the content.
+     - Any other content type → leave it untouched, so `openai_to_messages`' own check answers it.
+   - Message 0 has another role → insert a new `system` message at index 0.
 
-1. `Service.__init__` (next to `self.mcp = None`, `server.py:5687`): `self.skills = None`.
-2. `_main` (next to `svc.mcp = hub`, `server.py:12981`): `svc.skills = skills.from_config(cfg, a.config)` — works for
-   `--engine remote` too: the front-end owns `req` and can merge before forwarding.
-3. `do_GET` (next to `/mcp`, `server.py:9992-9996`):
-   `if path == "/skills": if self._authorized(): self._json(200, svc.skills.status() if svc.skills else {"skills": []})`
-   — same access rule as `GET /mcp`; the answer carries no paths, and there is no endpoint that serves skill files.
-4. `_openai` (after the `with_shared`/grammar checks, before `openai_to_messages`, `server.py:10881`): if
-   `req.get("strata_skills")` is a non-empty list, `chosen = svc.skills.resolve(...)` (ValueError → 400), merge the
-   system message into `req["messages"]` (rule 3 above), and let everything downstream see it: `openai_to_messages`
-   → local template; `remote_openai` forwards the modified body (`remote.py:444`, call site `server.py:10944-10951`);
-   `run_with_mcp` re-renders the same `messages` every tool round (`server.py:8947`). Absent field or empty list →
-   nothing, byte for byte.
+Every refusal is a `ValueError`; the handler already turns it into HTTP 400. Each sentence starts with `strata_skills`,
+for example `strata_skills: there is no skill "x" on this server (GET /skills lists them)`.
 
-### The page (mirrors the MCP switch)
+### Where it hooks in
 
-- `loadSkills()`/`renderSkills()` (`app.js`, after `loadMcp` at `app.js:1139-1175`): fetch `metadata("skills")`
-  (`metadata`, `app.js:263`), keep `skillsInfo`; hide the rows when the list is empty or the fetch fails (older server,
-  404 — same as `loadMcp`'s `if (!r.ok) return`). Drawer open loads it (`app.js:2568`).
-- `index.html` after the MCP row (`index.html:358-360`): a small group header row + a container `#skills-rows` for one
-  `toggle-row` per skill (title = skill name, sub = its description, a `st-toggle` like `s-mcp`). No skills → hidden.
-- Switch state: `settings.skills` = `{name: bool}`, saved on **Apply** like every drawer switch (`s-apply`,
-  `app.js:2697-2707`; `store`, `app.js:25-28`), restored by `loadDrawer`; `DEFAULTS.skills = {}` (`app.js:1425`) —
-  everything off until switched on; `s-reset` clears it (`app.js:2696`).
-- Sending: `body.strata_skills = plan.names` only when non-empty (`app.js:2064` pattern) — the request is
-  byte-identical otherwise. `plan = chatSkillPlan(chat, skillsInfo, settings)` also returns `missing` (chat's skills no
-  longer in the catalog); the page drops them from the request and toasts `chat.skillsMissing` once per chat, so the
-  chat still works.
-- Snapshot: on the first send of a chat, `chat.skills ||= onNames()` from the **saved** settings; a chat created before
-  the catalog arrives simply starts without skills (deterministic, documented).
+- `_openai`, right after `req = svc.with_shared(req, "openai")` (`server.py:10872`) and before
+  `openai_to_messages(req)` (`server.py:10881`):
 
-## Line budget per file (one PR, target under 600 changed lines)
+  ```python
+  if "strata_skills" in req:
+      if not self._own_page("skills can be used"):
+          return
+      req = skills.add_to_request(req, svc.skills)
+  ```
+
+  The place matters: the local path then converts the merged list (`openai_to_messages`), the remote path forwards the
+  merged `req["messages"]` (`remote.py:444`), and the MCP tool loop re-renders the same merged list every round
+  (`run_with_mcp`, `server.py:8947`) — one system message, one skill text, everywhere. `remote.py` needs no change.
+
+- `_tokenize` (`server.py:11287`), in the messages branch, beside the `strata_mcp` refusal (`server.py:11324-11326`):
+  refuse a non-empty `strata_skills` with a sentence — the skill text is not counted, so the figure would be too low.
+  An empty list or `null` is allowed (the count would not change).
+
+## How the design meets the rules
+
+| Rule | Where it is met |
+|---|---|
+| 1. byte for byte without the field | `add_to_request` is only entered when the field is present; `NoSkills.test_a_request_without_skills_gives_the_same_prompt` pins it |
+| 2. no folder, no log, no field | `skills_dir()` returns `None` silently; no start log unless the env var is set; the route answers `{"skills": []}` |
+| 3. same bytes every turn | names deduped and sorted, decode normalised; `Chat.test_same_bytes_in_every_turn` |
+| 4. once, everywhere | one merged system message in `req["messages"]`; local, remote and every tool round render that one list |
+| 5. host never sees the field | `add_to_request` strips it before `remote_openai` forwards; `Remote.test_the_engine_host_reads_it_once` |
+| 6. no name → path, no path out | names only looked up in `find()`'s dict; `listing()` carries name/description/size only |
+| 7. access rules | `GET /skills` copies `/mcp`'s `_authorized()` gate; the field copies `_own_page` |
+| 8. read-only, only SKILL.md | no write route exists; `find()` opens only `SKILL.md` inside each candidate folder |
+
+## Line budget (aim 400 changed lines, at most 500)
 
 | File | Budget |
 |---|---|
-| `terminal/serve/skills.py` (new) | ~120 |
-| `terminal/serve/test_skills.py` (new) | ~270 |
-| `terminal/serve/web/test_web_skills.py` (new, node extract pattern like `test_web_thinking_rounds.py`) | ~75 |
-| `terminal/serve/server.py` | ~40 |
-| `terminal/serve/web/app.js` | ~55 |
-| `terminal/serve/web/index.html` | ~6 |
-| `terminal/serve/web/locales/*.json` (10 files × 3 keys) | ~30 |
-| `docs/DETAILS.md`, `docs/FORK.md`, `.github/workflows/fork-check.yml` (add the 2 new test files to the named list, `fork-check.yml:106-120`) | ~35 |
+| `terminal/serve/skills.py` (new) | ~130 |
+| `terminal/serve/server.py` | ~30 |
+| `terminal/serve/test_skills.py` (new) | ~230 |
+| `docs/DETAILS.md`, `docs/FORK.md`, `.github/workflows/fork-check.yml` | ~45 |
 
-**Cut order if it overflows:** (1) drop the `chat.skillsMissing` toast to a one-line note in the drawer; (2) move the
-i18n catalogs for the three keys into the follow-up (the strings stay English in code, the completeness test is not
-touched because keys are added with all translations or none). The next ticket would then hold: Anthropic
-`/v1/messages` support, a per-skill enable/disable from the Monitor, skill order in the request.
+If a step overruns, stop, push what is green, and say so in the task before going on.
 
 ## Codebase notes for the implementer
 
-- `app.js` and `chats-ui.js` are classic scripts sharing top-level `let` bindings; `index.html:404` loads `chats-ui.js`
-  before `app.js`. Do not introduce a module system.
-- The drawer saves only on Apply; the MCP switch is `settings.mcp` sent as `body.strata_mcp` (`app.js:2064`). Skills
-  follow the same flow, but per-skill rows are dynamic — bind their toggles at render time, not in the static loop at
-  `app.js:2693-2695`.
-- `renderMcp` hides `mcp-card`/`mcp-row` when the server has none (`app.js:1158-1165`); copy that hide pattern for
-  skills so "no skills, no difference" holds on the page too.
-- `GET /mcp` is the endpoint pattern to copy: `self._authorized()` + `self._json(200, ...)` (`server.py:9992-9996`).
-- `RecordingEngine` (`test_server.py`) records prompts; `MockEngine` answers scripted text. Neither touches a GPU.
-- ValueError raised in `_openai` becomes a 400 with the message — reuse it for skill errors.
-- The desktop's skill parser tests to mirror: `app/host/tests/skill-head.test.mjs`, `skill-frontmatter-multiline-7484.test.mjs`.
-- `tools/check`'s `snapshot` step (config snapshot of the four entry points) is **not** part of this PR's fork-check
-  list; it stays green because setup does not write the `skills` key.
+- **Test helpers are imported, not copied**: `from serve.test_mcp import ScriptedEngine, call_script` (ScriptedEngine
+  records the engine's token ids per call, `test_mcp.py:40-50`) and `from serve.test_remote import RecordingMock,
+  make_server` (`RecordingMock` records prompt *text*, `test_remote.py:45-55`; `make_server` builds
+  `Service + serve(port=0)`, `test_remote.py:59-66`). **Never import `ToolLoop` by name** — it is a
+  `unittest.TestCase`, and pytest collects imported TestCase subclasses, so its tests would run a second time.
+- The remote test copies the `McpToolLoop` precedent (`test_remote.py:356-407`): upstream mock server + front-end via
+  `RemoteEngine(upstream_base)`; there the MCP flag never reaches the host's prompts — the skills test asserts the same
+  for `strata_skills` and that the skill text is in the host's prompt exactly once.
+- `_cors` adds headers only on `/v1/*` paths (`server.py:9609-9628`) — that is why `/skills` must stay top-level.
+- `_own_page` (`server.py:10530`) refuses non-JSON (415) and foreign Origin (403); the `strata_mcp` tests show the codes.
+- `profiles.profile_dir()` evaluates `Path.home()` eagerly even when `XDG_CONFIG_HOME` is set — the `RuntimeError`
+  guard belongs in `skills_dir()`.
+- `ap.error(...)` is the established way to end a start with exit 2 and one sentence (`server.py:12515`).
+- The NoSkills test sets `svc.skills` with a plain attribute assignment, so it passes on unchanged `main` too (the
+  attribute is simply unused there) — that is what makes the Step 1 commit green before any feature code.
+- The `strata_mcp` refusal to copy for `_tokenize` is at `server.py:11324-11326`; the messages branch of `_tokenize`
+  starts at `server.py:11315`.
+- Fork docs anchors: route table row after `GET /mcp` (`docs/DETAILS.md:499`), new section before line 1251 with a link
+  in the top list (line 13); `docs/FORK.md`: a row in "What the fork adds" (line 70) with files and an "At a sync"
+  note, and the new test file in item 4 (line 240). `.github/workflows/fork-check.yml`: the pytest list, after
+  `terminal/serve/test_remote.py` (line 118) — a test not named there never runs in this repository.

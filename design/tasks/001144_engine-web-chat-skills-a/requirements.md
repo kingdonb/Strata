@@ -1,60 +1,63 @@
-# Requirements: Add skills to the web chat
+# Requirements: Add skills to the web chat, the server half
 
-Strata's own web page (`terminal/serve/web`, served by `terminal/serve/server.py`) gets **skills**. A skill is a folder
-`<name>/SKILL.md`: a short header (`name`, `description`) and plain Markdown instructions. In Chat settings, next to the
-switch "Use tools from MCP servers", the person sees one switch per skill. While a skill is on, the model has its text as
-standing instructions for the whole chat, and it works together with MCP tools. The desktop app already has skills; this
-ticket does not touch it.
+Strata's server gets **skills**: folders `<name>/SKILL.md` (a short front-matter header and plain Markdown body) that a
+person can put on the machine, listed by `GET /skills` and applied to a chat with `"strata_skills": ["name", …]` in
+`POST /v1/chat/completions` — one system message at the start of the conversation, byte-identical in every turn. The
+web page gets its switches in a **second ticket**, built by another agent against the contract below; this ticket is
+the server half only. The desktop app already has skills and is not touched.
+
+All line numbers are at `main`, commit `4a068ec3d`.
 
 ## User stories
 
-1. **A person switches a skill on.** They open Chat settings, see one switch per skill (title = skill name, sub = the
-   skill's description), switch it on, press Apply. Their next new chat carries that skill's instructions.
-2. **An old chat keeps its skills.** A chat opened later uses the skills it was started with. Switches changed later do
-   not affect it. If one of its skills is gone from the server, the page says so and the chat still works.
-3. **A person adds a skill.** They make a folder next to `strata-<model>.json`, put a `SKILL.md` in it, restart nothing:
-   the skill appears in the list the next time the drawer opens.
-4. **An API client opts in.** A request to `POST /v1/chat/completions` may send `"strata_skills": ["name", …]`; the
-   server puts their text into one system message at the start of the conversation. `GET /skills` lists what exists.
-5. **A shared server stays safe.** The page may be open to a whole home network; skills are read-only metadata, and the
-   docs say to put nothing secret in a skill.
+1. **An API client opts a chat into skills.** It posts `strata_skills: ["code-review"]`; the model sees the skill's
+   instructions as standing instructions for the whole chat, together with MCP tools. An unknown name is a 400 whose
+   sentence starts with `strata_skills`.
+2. **A person adds a skill without a restart.** They create a folder under the settings folder
+   (`~/.config/strata/skills` on Linux and macOS, `%APPDATA%\Strata\skills` on Windows) or set `STRATA_SKILLS_DIR`,
+   drop a `<name>/SKILL.md` in it, and `GET /skills` lists it at the next call — files are read at every call.
+3. **A shared server stays safe.** `GET /skills` has the access rules of `GET /mcp`; the chat field has the own-page
+   rule of `strata_mcp`. Skills are read-only, no answer contains a disk path, and the docs say to put nothing secret
+   in a skill.
+4. **The page half builds on the contract** (second ticket): one switch per skill from `GET /skills`, the field sent
+   only when non-empty.
+
+## The contract with the page half
+
+- `GET /skills` answers `{"skills": [{"name", "description", "size"}, …]}`, sorted by name; a skill that is too long
+  has `"problem"` instead of `"size"`. No skills: `{"skills": []}`.
+- `POST /v1/chat/completions` takes `"strata_skills": ["name", …]`. An unknown name is a 400, and the sentence starts
+  with `strata_skills`.
 
 ## Rules that must hold
 
-- **No skills, no difference.** Without the skills folder, or without `strata_skills` in the request, the request, the
-  prompt and the page are exactly as before, byte for byte. A test proves it.
-- **Everything is off until the person switches it on.**
-- **Byte-identical skill text from turn to turn.** Within one chat, turn two's prompt starts with the same bytes as
-  turn one's. (The engine re-reads the whole chat — up to a minute on the real pack — when the beginning changes.)
-- **Read-only.** The page cannot add, change or delete a skill. Files beside `SKILL.md` are never run and never served.
-- **A name from a request never becomes a path.** Names are matched against the list the server made itself. Links
-  (symlinks) that lead out of the skills folder are refused.
-- **Standard library only.** Nothing new to install.
+1. A request without `strata_skills` gives the same prompt as before, byte for byte.
+2. No skills folder means no log line and no new field anywhere.
+3. The skill text is byte-identical in every turn of a chat, whatever the order of the names.
+4. A skill is in the prompt exactly once: locally, with a remote engine, and in every tool round.
+5. The engine host behind a remote front-end never sees the field `strata_skills`.
+6. A name from a request never becomes a path. No answer contains a disk path.
+7. `GET /skills` has the access rules of `GET /mcp`. The field in a chat request has the own-page rule of `strata_mcp`.
+8. Nothing can add, change or delete a skill. No other file in a skill folder is opened, run or served.
 
 ## Acceptance criteria (Done when)
 
-- [ ] `python -m pytest -q terminal/serve/test_skills.py` passes, covering: header cases (plain, multiline, quoted, CRLF,
-      BOM, Unicode folder names), sizes and the size cap, names, symlinks out of the folder, `GET /skills` with and
-      without an API key, unknown name → 400, unchanged request without skills, same first bytes on turn two, skills
-      together with MCP tools, and the remote engine (the forwarded body carries the system message).
-- [ ] The page's tests pass (`test_web_skills.py`, node), including one for a chat that remembers its skills and one for
-      a server without skills.
-- [ ] Every existing test that touches the changed files still passes; the PR lists the commands and the counts.
-- [ ] `python tools/check_no_ggml.py --sources` says 0 problems.
-- [ ] The new tests run in `.github/workflows/fork-check.yml`.
-- [ ] `docs/DETAILS.md` explains how to add a skill (with a short example) and `docs/FORK.md` lists the difference.
+- [ ] `.venv/bin/python -m pytest -q -p no:cacheprovider terminal/serve/test_skills.py` passes.
+- [ ] `.venv/bin/python -m pytest -q -p no:cacheprovider terminal/serve/test_mcp.py terminal/serve/test_mcp_result_names.py
+      terminal/serve/test_remote.py terminal/serve/test_server.py` passes.
+- [ ] `.venv/bin/python tools/check --only docs` has no failure that `main` does not have.
+- [ ] `.venv/bin/python tools/check_no_ggml.py --sources` says 0 problems.
+- [ ] The real server lists a skill and shows no path (`--engine mock` smoke run on the sandbox, `curl /skills`).
+- [ ] The same start with a relative `STRATA_SKILLS_DIR` ends with exit code 2 and one clear sentence.
+- [ ] `git diff --name-only origin/main...HEAD | grep -E '^(engine|app)/|serve/web/'` prints nothing.
 
 ## Out of scope
 
-Typing `/name` in the message box; the model choosing a skill by itself; files beside `SKILL.md`; creating or editing
-skills in the page; `app/desktop`, `app/host`; anything under `engine/`; the Anthropic `/v1/messages` endpoint (the page
-only posts to `/v1/chat/completions`).
+The page half (drawer switches, per-chat memory, i18n keys — second ticket); `app/desktop`, `app/host`; anything under
+`engine/`; the Anthropic `/v1/messages` and `/v1/responses` routes; NemoChonk's keep-only-the-last-system-message fault
+(fix ready in PR 273, not part of this ticket); creating or editing skills from the API.
 
 ## Open Questions
 
-1. The size caps (16 KiB per skill, 64 KiB total per request) are my proposal. If you would rather have no cap, or
-   different numbers, say so — they are two constants in `skills.py`.
-2. A skill folder named differently from its header `name` field: the plan makes the **folder name** the skill's identity
-   (what `GET /skills` lists and what the request names). OK?
-3. A branch of a chat (Rewind → Branch): the plan inherits the parent chat's skill list, because the branch continues the
-   same conversation. If you want branches to start without skills, say so.
+None — every point of the review was checked against the code and matches (one ±1 line note: `_late_system_to_user`
+sits at `frontend.py:831-836` in this checkout).
