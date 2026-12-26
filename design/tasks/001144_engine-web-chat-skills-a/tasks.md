@@ -41,14 +41,14 @@ of a step comes before that step's code commit. Commit and push after every step
 
 ## Step 3 — the folder at start, and `GET /skills`
 
-- [ ] `Chat.test_get_skills` first: sorted names, description and size, a too-long skill with its `problem`, the temp
+- [x] `Chat.test_get_skills` first: sorted names, description and size, a too-long skill with its `problem`, the temp
       path never in the answer, with an API key no access without it, no CORS header with `cors_origins ["*"]`, no
-      folder gives `{"skills": []}`
-- [ ] Then the wiring: `self.skills = None` beside `self.mcp = None` (`server.py:5687`); `skills_dir()` beside
+      folder gives `{"limit": 64000, "skills": []}`
+- [x] Then the wiring: `self.skills = None` beside `self.mcp = None` (`server.py:5687`); `skills_dir()` beside
       `hub_from_config` (`server.py:12513`) with `ValueError` → `ap.error(...)` and one warning line for an env folder
       that does not exist; `svc.skills` beside `if hub is not None:` (`server.py:12979`) but outside the block; the
       `GET /skills` route after `/mcp` (`server.py:9992-9996`), outside `/v1/`
-- [ ] Commit (`test(serve): GET /skills`, then `feat(serve): the skills folder and its route`)
+- [x] Commit (`test(serve): GET /skills`, then `feat(serve): the skills folder and its route`)
 
 ## Step 4 — `strata_skills` in `/v1/chat/completions`
 
