@@ -42,6 +42,7 @@ import sys
 import threading
 import time
 import traceback
+import http.client
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -495,13 +496,16 @@ def http_json(url: str, method="GET", body=None, api_key=None, timeout=3.0):
     req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
     if api_key:
         req.add_header("Authorization", f"Bearer {api_key}")
+    # an engine on another computer is asked the way the chat's own requests go there (serve/remote.py): through the proxy, if one is set
+    opener = _OPENER if url.startswith("http://127.0.0.1:") else urllib.request.build_opener()
     try:
-        with _OPENER.open(req, timeout=timeout) as r:
-            raw = r.read()
-            status = r.status
-    except urllib.error.HTTPError as e:
-        raw, status = e.read(), e.code
-    except (OSError, ValueError):
+        try:
+            with opener.open(req, timeout=timeout) as r:
+                raw = r.read()
+                status = r.status
+        except urllib.error.HTTPError as e:
+            raw, status = e.read(), e.code
+    except (OSError, ValueError, http.client.HTTPException):
         return 0, None
     try:
         return status, json.loads(raw or b"null")
@@ -3893,7 +3897,7 @@ class Tools:
         info.update(this_chat=True, started_by="a person, on the engine's own computer; it cannot be stopped or changed from this chat")
         state = "" if "busy" not in info else ", busy" if info["busy"] else ", idle"
         return {"summary": f"Strata is running on another computer, at {info['url']}: {info.get('model')}{state} (this is the model this chat "
-                           "runs on)" + ("" if info.get("loaded", True) else " (model unloaded; the next request loads it)"), "running": [info]}
+                           "runs on)" + (" (model unloaded; the next request loads it)" if info.get("loaded") is False else ""), "running": [info]}
 
     def strata_status(self, port=None, hardware=True) -> dict:
         s = self.s

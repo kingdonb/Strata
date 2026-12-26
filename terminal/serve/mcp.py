@@ -83,8 +83,9 @@ def builtin_strata_server(root=None, *, config=None, port=None, api_key=None, en
     the folder that config is in - where an installed Terminal keeps its models' configs, which is not the folder
     the code is in.
 
-    `engine_url` and `engine_key` are a front-end's (--engine remote). When the engine is on another computer the
-    tools are told so: they then offer strata_status only, and it asks that engine."""
+    `engine_url` and `engine_key` are a front-end's (--engine remote). Unless the engine's address is
+    this computer's own (_is_this_computer), the tools are told it: they then offer strata_status only, and it asks
+    that engine."""
     root = Path(root) if root else Path(__file__).resolve().parent.parent
     script = root / "tools" / "strata_mcp.py"
     if not script.is_file():
@@ -111,10 +112,11 @@ def builtin_strata_server(root=None, *, config=None, port=None, api_key=None, en
 
 
 def _is_this_computer(url: str) -> bool:
-    """Whether the address is a loopback one: a front-end on the engine's own computer, where every tool is true."""
+    """Whether the address is localhost, 127.0.0.1 or the like: a front-end on the engine's own computer, where every tool is true."""
     name = urllib.parse.urlsplit(url).hostname or ""
     try:
-        return ipaddress.ip_address(name).is_loopback
+        address = ipaddress.ip_address(name)
+        return address.is_loopback or address.is_unspecified
     except ValueError:
         return name == "localhost"
 

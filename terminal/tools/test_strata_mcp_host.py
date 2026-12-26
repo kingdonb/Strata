@@ -6,8 +6,10 @@ A small stand-in server answers /health, /status, /v1/status and /unload on a lo
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import socket
 import sys
 import tempfile
 import threading
@@ -423,6 +425,36 @@ class EngineOnAnotherComputer(unittest.TestCase):
         self.assertEqual(out["running"], [])
         self.assertIn(f"does not answer at {self.url}", out["summary"])
 
+    def test_a_broken_answer_is_no_answer(self):
+        for raw in (b"this is not HTTP\r\n\r\n", b"HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n{", b"HTTP/1.1 503 Busy\r\nContent-Length: 500\r\n\r\n{"):
+            door = socket.create_server(("127.0.0.1", 0))
+            self.addCleanup(door.close)
+
+            def answer(door=door, raw=raw):
+                with contextlib.suppress(OSError):
+                    peer = door.accept()[0]
+                    peer.recv(4096)
+                    peer.sendall(raw)
+                    peer.close()
+            threading.Thread(target=answer, daemon=True).start()
+            t, s = self.tools(url=f"http://127.0.0.1:{door.getsockname()[1]}")
+            out = t.strata_status()
+            self.assertEqual(out["running"], [], raw)
+
+    def test_the_engine_is_asked_through_the_proxy_the_chat_goes_through(self):
+        class Proxy(Fake):
+            def do_GET(self):
+                self.path = "/" + self.path.split("/", 3)[3]    # a proxy is asked for the whole address
+                super().do_GET()
+        proxy = ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
+        threading.Thread(target=proxy.serve_forever, daemon=True).start()
+        self.addCleanup(proxy.server_close)
+        self.addCleanup(proxy.shutdown)
+        t, s = self.tools(url="http://engine.invalid:8080")
+        with mock.patch.dict(os.environ, {"http_proxy": f"http://127.0.0.1:{proxy.server_address[1]}", "no_proxy": ""}):
+            row, = t.strata_status()["running"]
+        self.assertEqual((row["model"], row["engine_version"]), ("qwen-test", "0.1.60"))
+
     def test_a_refused_key_is_the_pages_and_no_other_key_is_tried(self):
         for key in ("sk-wrong", ""):
             t, s = self.tools(key=key)
@@ -445,7 +477,7 @@ class EngineOnAnotherComputer(unittest.TestCase):
         env = builtin_strata_server(port=8097, api_key="sk-page", engine_url="http://engine.example:8080", engine_key=" sk-e\n")["env"]
         self.assertEqual(env, {M.ENV_HOST_PORT: "8097", M.ENV_HOST_KEY: "sk-page", M.ENV_HOST_ENGINE_URL: "http://engine.example:8080",
                                M.ENV_HOST_ENGINE_KEY: "sk-e"})
-        for here in ("http://127.0.0.1:8080", "http://localhost:8080", "http://[::1]:8080", None):
+        for here in ("http://127.0.0.1:8080", "http://localhost:8080", "http://[::1]:8080", "http://0.0.0.0:8080", None):
             env = builtin_strata_server(port=8097, engine_url=here, engine_key="sk-e")["env"]
             self.assertEqual(env, {M.ENV_HOST_PORT: "8097"}, f"{here}: the engine is on this computer, all tools are true")
 
