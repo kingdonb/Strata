@@ -420,17 +420,20 @@ def _markers(source: dict) -> dict:
     return {name: source[key] for key, name in MARKERS.items() if source.get(key)}
 
 
-def _host_clock(rounds) -> dict:
-    """The time the host took for one request, from the `timings` of each of its rounds (a tool call ends a round): the
-    prompt tokens it read and the tokens it wrote, with their milliseconds.  None for what the host did not say."""
-    out = {}
-    for count, ms in (("prompt_n", "prompt_ms"), ("predicted_n", "predicted_ms")):
-        pairs = [(t.get(count), t.get(ms)) for t in rounds or () if isinstance(t, dict)]
-        pairs = [p for p in pairs if all(isinstance(v, (int, float)) and not isinstance(v, bool)
-                                         and math.isfinite(v) and v >= 0 for v in p)]
-        out[count] = sum(int(n) for n, _ in pairs) if pairs else None
-        out[ms] = round(sum(float(t) for _, t in pairs), 1) if pairs else None
-    return out
+def _host_times(rounds) -> tuple:
+    """(prompt_ms, decode_ms, decode_tok_s) of one request from the `timings` the host sent for each of its rounds (a
+    tool call ends a round).  The prompt's time is the last round's, as the prompt and cached tokens beside it are; the
+    writing is all rounds'.  None for what the host did not say."""
+    def spent(timings, count, ms):
+        pair = [timings.get(count), timings.get(ms)] if isinstance(timings, dict) else [None]
+        return pair if all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0
+                           for v in pair) else None
+    rounds = list(rounds or [None])
+    read = spent(rounds[-1], "prompt_n", "prompt_ms")
+    wrote = [spent(t, "predicted_n", "predicted_ms") for t in rounds]
+    made, ms = (sum(n for n, _ in wrote), sum(t for _, t in wrote)) if all(wrote) else (0, None)
+    return (round(float(read[1]), 1) if read else None, None if ms is None else round(float(ms), 1),
+            round(made / (ms / 1000), 1) if ms and made >= 2 else None)
 
 
 def accounted(svc, run, cancel: threading.Event):
@@ -462,18 +465,16 @@ def accounted(svc, run, cancel: threading.Event):
         pt = int((done or {}).get("prompt_tokens") or 0)
         ct = int((done or {}).get("completion_tokens") or 0)
         finish = (done or {}).get("finish") or ("cancel" if cancel.is_set() else "error")
-        clock = _host_clock(rounds)
-        reused, prompt_ms, decode_ms = (done or {}).get("reused"), clock["prompt_ms"], clock["predicted_ms"]
-        if prompt_ms is not None:                       # what the host did not read, over all rounds
-            reused = max(0, pt - clock["prompt_n"])
+        reused = (done or {}).get("reused")
+        prompt_ms, decode_ms, decode_tok_s = _host_times(rounds)
         with svc.status_lock:
             t = svc.totals
             t["requests"] += 1
             t["prompt_tokens"] += pt
             t["output_tokens"] += ct
             t["reused"] += reused or 0
-            t["prompt_ms"] += prompt_ms or 0.0
-            t["decode_ms"] += decode_ms or 0.0
+            # no times in the totals: not every API sends them, and the run's averages would divide all tokens by some
+            # requests' time.  The Monitor shows the last request's speeds instead.
             svc.latencies.observe(first - started if first else None, ct, None, now - started)
             svc.history.append({"id": request_id, "projection": None, "time": started,
                                 "duration_s": round(now - started, 1), "finish": finish, "gen": None,
@@ -481,9 +482,7 @@ def accounted(svc, run, cancel: threading.Event):
                                 "first_engine_token_s": first - started if first else None,
                                 "prompt_total": pt, "prompt_read": None, "reasoning_recoveries": 0,
                                 "reasoning_repeat_coverage": None, "engine_generated": None,
-                                "prompt_ms": prompt_ms, "decode_ms": decode_ms,
-                                "decode_tok_s": round(clock["predicted_n"] / (decode_ms / 1000), 1)
-                                if decode_ms and clock["predicted_n"] >= 2 else None,
+                                "prompt_ms": prompt_ms, "decode_ms": decode_ms, "decode_tok_s": decode_tok_s,
                                 "hit_rate": None, "pcie_share": None, "ram_blobs": None,
                                 "file_blobs": None, "file_mb": None,
                                 "drafts_offered": None, "drafts_accepted": None})
@@ -576,7 +575,7 @@ def remote_openai(svc, req: dict, tools, mcp_names, cancel: threading.Event):
                           **{k: r[k] for k in ("ok", "text", "chars", "truncated", "ms")}}
         if cancel.is_set() or len(results) < len(outcome.mcp_calls):
             yield "done", {"finish": "cancel", "completion_tokens": total_ct, "prompt_tokens": last_pt,
-                           "reasoning_tokens": reasoning_tokens}
+                           "reasoning_tokens": reasoning_tokens, "reused": reused, "round_timings": clock}
             return
         messages.append({"role": "assistant", "content": outcome.text.strip(),
                          **({"reasoning_content": outcome.reasoning.strip()} if outcome.reasoning else {}),
