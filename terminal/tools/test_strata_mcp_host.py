@@ -366,6 +366,90 @@ class HostedTools(unittest.TestCase):
         self.assertNotIn(KEY, json.dumps(t.strata_logs()) + json.dumps(s.probe(self.port)) + json.dumps(s.describe_config(self.config)))
 
 
+class EngineOnAnotherComputer(unittest.TestCase):
+    """The page as a front-end (`--engine remote`) for an engine on another computer, a pod in a cluster for example (kingdonb fork).
+    The tools run beside the page: they must tell of the engine's computer, not of their own, and offer nothing they cannot do there."""
+
+    def setUp(self):
+        Fake.busy, Fake.loaded, Fake.unloads = False, True, 0
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.addCleanup(self.httpd.server_close)
+        self.addCleanup(self.httpd.shutdown)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.code = Path(tmp.name)
+        (self.code / "strata-other.json").write_text(json.dumps({"port": 8080, "api_key": "sk-of-this-computer"}), encoding="utf-8")
+
+    def tools(self, url=None, key=KEY):
+        env = {M.ENV_HOST_PORT: "18097", M.ENV_HOST_KEY: "sk-page", M.ENV_HOST_ENGINE_URL: url or self.url, M.ENV_HOST_ENGINE_KEY: key}
+        with mock.patch.dict(os.environ, env):
+            os.environ.pop(M.ENV_HOST_CONFIG, None)
+            s = M.Strata(self.code, ROOT)
+        s.health_timeout = 3
+        for name in ("hardware", "installed", "recommend"):   # this computer's facts: never looked at
+            setattr(s, name, mock.Mock(side_effect=AssertionError(name + "() is about the page's computer")))
+        return M.Tools(s), s
+
+    def handle(self, s, method, **params):
+        return M.McpServer(s).handle({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+
+    def test_only_looking_is_offered_and_the_other_tools_are_refused_by_name(self):
+        t, s = self.tools()
+        self.assertEqual([d["name"] for d in self.handle(s, "tools/list")["result"]["tools"]], ["strata_status"])
+        for name in ("strata_install", "strata_stop", "strata_remove", "strata_logs"):
+            self.assertIn("unknown tool", self.handle(s, "tools/call", name=name, arguments={})["error"]["message"])
+        self.assertEqual(Fake.unloads, 0)
+
+    def test_status_tells_of_the_engine(self):
+        t, s = self.tools()
+        Fake.busy = True
+        out = t.call("strata_status", {})
+        row, = out["running"]
+        self.assertEqual((row["model"], row["context"], row["engine_version"]), ("qwen-test", 131072, "0.1.60"))
+        self.assertEqual((row["url"], row["this_chat"], row["busy"]), (self.url, True, True))
+        self.assertEqual(row["last_request"]["predicted_per_second"], 58.5)
+        self.assertIn("qwen-test", out["summary"])
+        self.assertIn("another computer", out["summary"])
+        self.assertNotIn("installed", json.dumps(out), "what is installed there is not known, so nothing is said about it")
+        self.assertNotIn(KEY, json.dumps(out))
+
+    def test_an_engine_that_does_not_answer_is_said_so(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        t, s = self.tools()
+        out = t.strata_status()
+        self.assertEqual(out["running"], [])
+        self.assertIn(f"does not answer at {self.url}", out["summary"])
+
+    def test_a_refused_key_is_the_pages_and_no_other_key_is_tried(self):
+        for key in ("sk-wrong", ""):
+            t, s = self.tools(key=key)
+            asked = []
+            real = M.http_json
+            with mock.patch.object(M, "http_json", side_effect=lambda url, **kw: asked.append(kw.get("api_key")) or real(url, **kw)):
+                row, = t.strata_status()["running"]
+            self.assertIn("STRATA_ENGINE_API_KEY", row["note"])
+            self.assertEqual(row["model"], "qwen-test", "/health needs no key")
+            self.assertEqual({k for k in asked if k}, {key} - {""}, "a key of this computer's configs, or the page's own, is not for the engine")
+
+    def test_the_instructions_do_not_send_the_model_to_tools_that_are_not_there(self):
+        words = self.handle(self.tools()[1], "initialize")["result"]["instructions"]
+        self.assertIn("another computer", words)
+        for name in ("strata_install", "strata_start", "strata_stop", "127.0.0.1:8080"):
+            self.assertNotIn(name, words)
+
+    def test_the_page_passes_the_engines_address_on_only_when_it_is_another_computer(self):
+        from serve.mcp import builtin_strata_server
+        env = builtin_strata_server(port=8097, api_key="sk-page", engine_url="http://engine.example:8080", engine_key=" sk-e\n")["env"]
+        self.assertEqual(env, {M.ENV_HOST_PORT: "8097", M.ENV_HOST_KEY: "sk-page", M.ENV_HOST_ENGINE_URL: "http://engine.example:8080",
+                               M.ENV_HOST_ENGINE_KEY: "sk-e"})
+        for here in ("http://127.0.0.1:8080", "http://localhost:8080", "http://[::1]:8080", None):
+            env = builtin_strata_server(port=8097, engine_url=here, engine_key="sk-e")["env"]
+            self.assertEqual(env, {M.ENV_HOST_PORT: "8097"}, f"{here}: the engine is on this computer, all tools are true")
+
+
 if __name__ == "__main__":
     unittest.main()
 
