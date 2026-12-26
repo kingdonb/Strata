@@ -5,8 +5,11 @@ the fake MCP server in serve/mcp_fake_server.py (no GPU, no pack, no MCP SDK).
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
+import socket
 import sys
 import tempfile
 import threading
@@ -15,9 +18,10 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from serve import mcp_fake_server as fake  # noqa: E402
+from serve import mcp, mcp_fake_server as fake  # noqa: E402
 from serve.frontend import ChatTemplate  # noqa: E402
 from serve.mcp import McpCancelled, McpHub, builtin_strata_server, hub_from_config  # noqa: E402
 from serve.server import ByteTokenizer, MockEngine, Service, serve  # noqa: E402
@@ -199,6 +203,88 @@ class HttpClient(unittest.TestCase):
         self.assertIn("timed out", r["text"])
         self.assertEqual(self.hub.servers["down"].status, "failed")
         self.assertIn("could not reach", self.hub.servers["down"].error)
+
+
+class HttpLateServer(unittest.TestCase):
+    """An address that does not answer when Strata starts, or for a moment later, is not lost until Strata is started
+    again: it is tried in the background when somebody asks for the tools, at most every RETRY_S seconds."""
+
+    def setUp(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            self.port = s.getsockname()[1]
+        out = contextlib.redirect_stdout(io.StringIO())
+        self.said = out.__enter__()
+        self.addCleanup(out.__exit__, None, None, None)
+        self.hub = McpHub({"late": {"url": f"http://127.0.0.1:{self.port}/mcp"},
+                           "broken": {"command": "strata-no-such-program"}}, {"timeout_s": 5.0, "start_timeout_s": 5.0})
+        self.late, self.broken = self.hub.servers["late"], self.hub.servers["broken"]
+        self.addCleanup(self.hub.close)
+
+    def serve(self):
+        httpd = fake.http_server(self.port)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        return httpd
+
+    def pause_over(self):
+        for server in (self.late, self.broken):
+            server.last_start = time.monotonic() - mcp.RETRY_S - 1
+
+    def settled(self):
+        until = time.monotonic() + 10
+        while self.late.status == "starting" and time.monotonic() < until:
+            time.sleep(0.02)
+        return self.late.status
+
+    def test_a_server_that_comes_up_later_is_found(self):
+        self.hub.start(wait=True)
+        self.assertEqual((self.late.status, self.broken.status), ("failed", "failed"))
+        self.serve()
+        self.assertEqual({s["name"]: s["status"] for s in self.hub.status()["servers"]}["late"], "failed")   # not at once
+        self.pause_over()
+        tried = self.broken.last_start
+        listed = {s["name"]: s["status"] for s in self.hub.status()["servers"]}
+        self.assertEqual(listed, {"late": "starting", "broken": "failed"})      # the page asks again after "starting"
+        self.assertEqual(self.settled(), "ready", self.late.error)
+        self.assertIn("late__echo", [t["name"] for t in self.hub.template_tools()])
+        self.assertEqual(self.hub.call("late__echo", {"text": "hello"})["text"], "hello")
+        self.assertEqual(self.broken.last_start, tried)                         # a program fails the same way each time
+
+    def test_a_chat_that_asks_for_tools_does_not_wait_for_it(self):
+        self.hub.start(wait=True)
+        self.pause_over()
+        with mock.patch.object(self.late, "_start", side_effect=lambda: time.sleep(1.5)):
+            t0 = time.monotonic()
+            self.assertEqual(self.hub.template_tools(), [])
+            self.hub.template_tools()
+            self.assertLess(time.monotonic() - t0, 1.0)
+            time.sleep(0.2)
+            self.assertEqual(self.late._start.call_count, 1)                    # one try, however many ask
+
+    def test_a_server_that_was_away_during_a_call_comes_back(self):
+        httpd = self.serve()
+        self.hub.start(wait=True)
+        self.assertEqual(self.late.status, "ready", self.late.error)
+        httpd.shutdown()
+        httpd.server_close()
+        self.late.transport.close()
+        self.late.transport = None
+        self.assertFalse(self.hub.call("late__echo", {"text": "x"})["ok"])
+        self.assertEqual(self.late.status, "failed")
+        self.serve()
+        self.pause_over()
+        self.hub.routes()
+        self.assertEqual(self.settled(), "ready", self.late.error)
+        self.assertEqual(self.hub.call("late__echo", {"text": "back"})["text"], "back")
+
+    def test_the_same_failure_is_said_once(self):
+        self.hub.start(wait=True)
+        for _ in range(3):
+            self.pause_over()
+            self.hub.routes()
+            self.assertEqual(self.settled(), "failed")
+        self.assertEqual(self.said.getvalue().count("MCP server 'late' did not start"), 1, self.said.getvalue())
 
 
 class HttpSessionRestart(unittest.TestCase):

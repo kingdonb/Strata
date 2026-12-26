@@ -56,6 +56,7 @@ PROTOCOL = "2025-06-18"               # the MCP revision Strata asks for; the se
 # image_results: None = not set in the config, which means on when the loaded model has a picture reader (#2343, the owner's rule
 # that every picture-capable model reads pictures by default); true / false in the config decide it (resolve_image_results)
 DEFAULTS = {"timeout_s": 60.0, "max_result_chars": 20000, "max_rounds": 8, "start_timeout_s": 120.0, "image_results": None}
+RETRY_S = 30.0    # an address that did not answer is tried again when the tools are asked for, at most this often
 
 
 def resolve_image_results(settings: dict, has_picture_reader: bool) -> bool:
@@ -484,10 +485,16 @@ class McpServer:
         self.transport = None
         self.lock = threading.Lock()
         self.last_start = 0.0
+        self.said = None                 # the failure printed last: tried again, the same one is not printed again
 
     def start(self) -> bool:
         with self.lock:
             return self._start()
+
+    def start_again(self) -> None:
+        with self.lock:
+            if self.status != "ready":   # a call may have started it while this waited for the lock
+                self._start()
 
     def _start(self) -> bool:
         if self.transport is not None:
@@ -517,7 +524,7 @@ class McpServer:
                 cursor = page.get("nextCursor")
                 if not cursor:
                     break
-            self.tools, self.status = tools, "ready"
+            self.tools, self.status, self.said = tools, "ready", None
             names = ", ".join(x["name"] for x in tools[:8]) + (", ..." if len(tools) > 8 else "")
             print(f"[strata] MCP server {self.name!r}: {len(tools)} tool{'s' * (len(tools) != 1)}"
                   f"{' (' + names + ')' if tools else ''}", flush=True)
@@ -525,8 +532,10 @@ class McpServer:
         except McpError as e:
             self.status, self.error, self.tools = "failed", str(e), []
             t.close()
-            print(f"[strata] MCP server {self.name!r} did not start: {e}. Its tools are left out; the chat works "
-                  "without them.", flush=True)
+            if self.said != self.error:
+                print(f"[strata] MCP server {self.name!r} did not start: {e}. Its tools are left out; the chat works "
+                      "without them." + (" It is tried again later." if self.kind == "http" else ""), flush=True)
+            self.said = self.error
             return False
 
     def call(self, tool: str, arguments: dict, timeout: float, cancel=None) -> dict:
@@ -640,6 +649,7 @@ class McpHub:
         self.servers = {name: McpServer(name, cfg, self.settings) for name, cfg in servers.items()}
         self.threads: list[threading.Thread] = []
         self._routes: dict[str, tuple[McpServer, str]] = {}
+        self._retry_lock = threading.Lock()
 
     def start(self, wait: bool = False):
         """Start every server on its own thread (npx may download a package first: that must not delay the chat)."""
@@ -656,9 +666,20 @@ class McpHub:
         for t in self.threads:
             t.join(None if end is None else max(0.0, end - time.monotonic()))
 
+    def _retry_failed(self) -> None:
+        """Try the addresses that did not answer again, on their own threads: the server may only have been late (a
+        computer that starts, a container that is replaced).  A program is not tried: it fails the same way each time,
+        and npx could download a package for each try."""
+        with self._retry_lock:
+            for s in self.servers.values():
+                if s.kind == "http" and s.status == "failed" and time.monotonic() - s.last_start >= RETRY_S:
+                    s.status = "starting"                # seen at once: one try at a time, and the page asks again
+                    threading.Thread(target=s.start_again, daemon=True, name=f"mcp-{s.name}").start()
+
     def routes(self) -> dict[str, tuple[McpServer, str]]:
         """tool name the model sees -> (server, the tool's own name).  A server that stopped after it was ready keeps
         its tools here: a call starts it again."""
+        self._retry_failed()
         out = {}
         for s in self.servers.values():
             if s.status not in ("ready", "stopped"):
