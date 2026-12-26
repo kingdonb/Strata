@@ -96,8 +96,8 @@ class NoSkills(unittest.TestCase):
             try:
                 from serve import skills
                 raised = mock.Mock(side_effect=AssertionError("skills.py was entered"))
-                with mock.patch.object(skills, "add_to_request", raised), \
-                        mock.patch.object(skills, "find", raised):
+                with mock.patch.object(skills, "add_to_request", raised, create=True), \
+                        mock.patch.object(skills, "find", raised, create=True):
                     status, _ = post_json(base, "/v1/chat/completions",
                                           {"stream": False, "messages": [{"role": "user", "content": "check it"}]})
                     self.assertEqual(status, 200)
@@ -174,10 +174,12 @@ class Files(unittest.TestCase):
         from serve import skills
         with tempfile.TemporaryDirectory() as d:
             folder = Path(d)
-            make_skill(folder, "ok", "y" * skills.MAX_BYTES)               # exactly at the limit
+            (folder / "ok").mkdir()                                        # the file at the limit, body at the limit too
+            (folder / "ok" / "SKILL.md").write_bytes(b"y" * skills.MAX_BYTES)
             make_skill(folder, "too-long", "x" * (skills.MAX_BYTES + 1))   # over on the bytes read
-            (folder / "inflate").mkdir()                                   # under on the bytes, over once decoded
-            (folder / "inflate" / "SKILL.md").write_bytes(b"y" * (skills.MAX_BYTES - 10) + b"\xff")
+            (folder / "inflate").mkdir()                                   # at the limit in bytes, over once decoded:
+            (folder / "inflate" / "SKILL.md").write_bytes(                 # one bad byte becomes three bytes of U+FFFD
+                b"y" * (skills.MAX_BYTES - 1) + b"\xff")
             found = skills.find(folder)
             self.assertEqual(found["ok"]["size"], skills.MAX_BYTES)
             self.assertNotIn("body", found["too-long"])
