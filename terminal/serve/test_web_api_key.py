@@ -20,11 +20,15 @@ class WebApiKey(unittest.TestCase):
         access = src[src.index("// ------------------------------------------------------------------ server access"):src.index("const unknownModel =")]
         js = f"""
 const data = new Map(Object.entries({json.dumps(stored or {})}));
-const field = {{value: ""}};
-const form = {{onsubmit: null}};
+const field = {{value: "", placeholder: "Not needed", attrs: {{}}, selected: 0, setAttribute(k, v) {{ this.attrs[k] = v; }}, focus() {{}}, select() {{ this.selected++; }}}};
+const form = {{onsubmit: null, contains: (e) => e === field}};
+const note = {{dataset: {{}}, textContent: ""}};
+const document = {{activeElement: field, body: {{}}, hidden: false}};
+const tr = (key, text) => text;
+const keyFrom = () => "";
 const monitorAge = {{classList: {{add() {{}}, remove() {{}}}}, textContent: "", hidden: true}};
 const notices = [];
-const $ = (id) => (id === "key-form" ? form : id === "monitor-age" ? monitorAge : field);
+const $ = (id) => (id === "key-form" ? form : id === "monitor-age" ? monitorAge : id === "key-note" ? note : field);
 const toast = (...args) => notices.push(args);
 const clearProtectedReadings = () => {{}};
 const refreshMetrics = () => {{}};
@@ -84,17 +88,109 @@ console.log(JSON.stringify({before, headers: headers(true), saved: data.get("str
                                   stored={"strata.apikey": '"old-key"'}, quota=quota)
                 self.assertEqual(got, {})
 
-    def test_successful_save_notifies_only_on_submit(self):
+    def test_a_key_is_called_saved_when_the_server_has_taken_it(self):
         got = self.run_js('''
 edit("test-key", false);
 const before = notices.length;
 edit("test-key", true);
-console.log(JSON.stringify({before, kinds: notices.map(n => n[0])}));
+const asked = {notices: notices.length, state: note.dataset.state, shown: !!note.textContent};
+keyAnswer(true); keyAnswer(true);
+console.log(JSON.stringify({before, asked, kinds: notices.map(n => n[0]), hidden: !note.textContent, invalid: field.attrs["aria-invalid"]}));
 ''')
-        self.assertEqual(got, {"before": 0, "kinds": ["success"]})
+        self.assertEqual(got, {"before": 0, "asked": {"notices": 0, "state": "wait", "shown": True},
+                               "kinds": ["success"], "hidden": True, "invalid": "false"})
+
+    def test_a_refused_key_is_said_beside_the_field_and_never_called_saved(self):
+        got = self.run_js('''
+edit("wrong-key");
+const beside = keyAnswer(false);
+const first = {state: note.dataset.state, text: note.textContent, invalid: field.attrs["aria-invalid"], selected: field.selected, problem: keyProblem()};
+const again = keyAnswer(false);                         // the next poll: no second selection while someone reads
+console.log(JSON.stringify({beside, first, again, selected: field.selected, notices: notices.length}));
+''')
+        text = got["first"].pop("text")
+        self.assertIn("did not accept this key", text)
+        self.assertIn("strata launch --show-key", text)
+        self.assertEqual(got, {"beside": True, "again": False, "selected": 1, "notices": 0,
+                               "first": {"state": "wrong", "invalid": "true", "selected": 1, "problem": "API key not accepted"}})
+
+    def test_no_key_yet_is_not_called_a_wrong_key(self):
+        got = self.run_js('''
+keyAnswer(false);
+console.log(JSON.stringify({state: note.dataset.state, invalid: field.attrs["aria-invalid"], placeholder: field.placeholder, problem: keyProblem()}));
+''')
+        self.assertEqual(got, {"state": "missing", "invalid": "false", "placeholder": "This server's key", "problem": "API key needed"})
+
+    def test_a_poll_does_not_disturb_a_key_that_is_being_typed(self):
+        got = self.run_js('''
+edit("wrong-key"); keyAnswer(false);
+edit("wrong-key and mo", false); field.oninput();
+const typing = !note.textContent;
+keyAnswer(false);
+console.log(JSON.stringify({typing, value: field.value, hidden: !note.textContent, invalid: field.attrs["aria-invalid"], selected: field.selected}));
+''')
+        self.assertEqual(got, {"typing": True, "value": "wrong-key and mo", "hidden": True, "invalid": "false", "selected": 1})
+
+    def polls(self, steps):
+        """The page's own poll(), once per step: [what the person saves first or None, what the server answers]."""
+        src = APP.read_text(encoding="utf-8")
+        poll = src[src.index("async function poll() {"):]
+        poll = poll[:poll.index("\n}\n") + 3]
+        return self.run_js(f"""
+let pollInFlight = false, pollAgain = false, pollTimer = 0, metricsEpoch = 0, metricsFailures = 0, metricsHold = null, metricsUpdatedAt = 0;
+let keyWarned = false, reqShowAll = false, expertReady = false, engineName = "", lastMetrics = null, mcpTick = 0, modelOp = "", pill = "";
+const setTimeout = () => 0, clearTimeout = () => {{}}, setPill = (state, text) => {{ pill = text; }};
+const modelButton = () => {{}}, render = () => {{ pill = "Idle"; }}, sampleHw = () => {{}}, pageBusy = () => false, timeStr = String;
+const hydrateToolImages = () => {{}}, StrataExperts = {{reset() {{}}}}, loadHealth = async () => {{}}, loadMcp = () => {{}}, loadSkills = () => {{}};
+const loadShared = () => {{}};
+field.classList = monitorAge.classList;                 // every element without a stand-in of its own
+let answer = 0;
+const fetch = async () => {{
+  if (!answer) throw new TypeError("no answer");
+  return {{status: answer, ok: answer === 200, json: async () => ({{live: {{state: "idle"}}, engine: {{}}, requests: [], hardware: {{}}}})}};
+}};
+{poll}
+(async () => {{
+  const seen = [];
+  for (const [key, code] of {json.dumps(steps)}) {{
+    const before = notices.length;
+    if (key !== null) edit(key);
+    answer = code;
+    await poll();
+    seen.push([pill, note.dataset.state, notices.slice(before).map(n => n[1])]);
+  }}
+  console.log(JSON.stringify(seen));
+}})();
+""")
+
+    def test_the_page_says_what_each_answer_of_the_server_means(self):
+        self.assertEqual(self.polls([[None, 401], ["wrong", 401], [None, 401], ["right", 200], [None, 200], [None, 401]]), [
+            ["API key needed", "missing", ["API key needed"]],
+            ["API key not accepted", "wrong", []],              # it stands beside the field: no second message
+            ["API key not accepted", "wrong", []],
+            ["Idle", "", ["API key saved"]],
+            ["Idle", "", []],
+            ["API key not accepted", "wrong", ["API key not accepted"]],    # the server was started again with another key
+        ])
+
+    def test_a_server_that_does_not_answer_leaves_the_key_unchecked(self):
+        self.assertEqual(self.polls([["a-key", 0], [None, 500], [None, 200]]), [
+            ["Server not reachable", "later", []], ["Server not reachable", "later", []], ["Idle", "", ["API key saved"]]])
+        self.assertEqual(self.polls([["a-key", 0], [None, 401]])[1], ["API key not accepted", "wrong", []])
+
+    def test_a_403_says_nothing_about_the_key(self):
+        self.assertEqual(self.polls([["a-key", 403]])[0][1], "")
+
+    def test_the_key_problem_has_one_wording_in_every_place(self):
+        src = APP.read_text(encoding="utf-8")
+        self.assertEqual(src.count('tr("pill.keyNeeded"'), 1)       # the pill, the model button and the message all ask keyProblem()
+        self.assertEqual(src.count('tr("pill.keyWrong"'), 1)
+        for place in ('apiKey ? keyWrong() : tr("toast.keyAbout"', 'apiKey ? keyWrong() : r.status === 401 ? tr("toast.keyAbout2"',
+                      'apiKey ? keyWrong() : tr("toast.keyNeeded"'):
+            self.assertIn(place, src)
 
     def test_failed_save_warns_instead_of_claiming_success(self):
-        got = self.run_js('edit("test-key"); console.log(JSON.stringify(notices.map(n => n[0])));',
+        got = self.run_js('edit("test-key"); keyAnswer(true); console.log(JSON.stringify(notices.map(n => n[0])));',
                           blocked=True)
         self.assertEqual(got, ["warn"])
 
