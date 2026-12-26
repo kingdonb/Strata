@@ -91,7 +91,50 @@ strata launch --family inkling-2-mini --model sq-15 --yes --no-tui
 ```
 
 `strata update` on that machine reads the Wolf address from then on. An mbp.rtx or upstream Terminal on the same
-machine is a different install; a Wolf Terminal does not hand over to it.
+machine stays in its own folder, and a Wolf Terminal does not hand over to it. There is only one `strata` command,
+though: it starts the Terminal whose installer you ran last.
+
+### Coming from a newer mbp.rtx release
+
+You need this part only when the machine has run an mbp.rtx release on a newer upstream version than the Wolf release,
+for example `v0.2.44-mbp.rtx.1` before `v0.2.42-wolf.1`. The Wolf installer then stops, installs nothing and says:
+
+```text
+strata: this update source is older than the one already accepted on this computer (its sequence is 168501, the
+accepted one is 170001; refusing a replayed feed).
+```
+
+This is a safety check, not a fault. Strata remembers the number of the newest release list it has accepted, so that
+nobody can pass you an old release as a new one. Both trains share that memory. If you do want the older Wolf release:
+
+1. See what is running, and stop it:
+
+   ```sh
+   strata launch --status
+   strata launch --stop
+   ```
+
+2. Move the remembered number aside. The message above names the folder. It is this one unless you chose another:
+
+   ```sh
+   mv ~/.local/share/strata/components/.updates/state.json ~/.local/share/strata/components/.updates/state.json.before-wolf
+   ```
+
+   Run no other `strata` command before step 3. `strata update` and `strata launch` can read the newer list again, and
+   then its number is back.
+3. Run the Wolf installer line from the top of this section.
+4. `strata --version` now shows the Wolf release's version.
+
+`strata update --force` does not help here. The file you moved also holds the update history and, if you went back to an
+older engine by hand, that choice. Wolf starts without them.
+
+To go back to mbp.rtx, stop the model and run that train's installer. A newer release needs no extra step:
+
+```sh
+curl -fsSL --connect-timeout 15 --max-time 120 https://github.com/kingdonb/Strata/releases/latest/download/install.sh -o install.sh && sh install.sh
+```
+
+Coming from upstream's own release needs none of this: its numbers are much lower (170 for v0.2.44).
 
 ## What a Wolf Terminal does differently
 
@@ -452,12 +495,18 @@ Checked on GitHub on 2026-12-20:
   now fixed: the policy module named a model host in its self-test, which an upstream test forbids for a module
   the running Terminal loads; and two tests did not hold on Windows.
 
+Checked on 2026-12-26, with the published `v0.2.44-mbp.rtx.1` and `v0.2.42-wolf.1`:
+
+- **Switching trains with the installers**, in an empty home folder on Ubuntu x86_64 and on an M2 MacBook: mbp.rtx
+  installed; Wolf refused with the message above, and mbp.rtx still worked; `state.json` moved aside; Wolf installed and
+  `strata update --check` read the Wolf list; the mbp.rtx installer took the machine back. No model was started there.
+- **The same switch on the owner's Ubuntu machine**, which had taken 0.2.44 with `strata update`. `strata` starts Wolf
+  0.2.42 there although the newer Terminal is still on the disk, and that Wolf Terminal serves Muse-Glimmer (IQ3_XXS,
+  NVIDIA RTX 5060 Ti 16 GB). The model file was already on the machine.
+
 Not checked yet:
 
-- No Wolf release has been published. A rehearsal does not reach the publishing steps, so the first release is
-  their first real run. Watch it.
-- The macOS build of the workflow has not run. A rehearsal builds for Linux unless it is asked for the Mac.
-- No Wolf Terminal has been installed or used on a real machine, on Linux or on a Mac.
+- Going back to mbp.rtx on a machine that chose an older engine by hand, or with models in use.
 - The carried Mac engines for the two shapes are upstream's packages; the fork has not run them.
-- No model has been downloaded or served by a Wolf Terminal.
+- No model has been served by a Wolf Terminal on a Mac.
 - The environment's tag rule and the secret are settings of the repository. Nothing here can test them.
