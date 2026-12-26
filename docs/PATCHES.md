@@ -34,6 +34,7 @@ Sizes are lines added, without tests.
 | `offer/vision-workdir-restart` | After a cleaner emptied `/tmp`, every picture fails until the server is started again (#5755) | 8 | [255](https://github.com/kingdonb/Strata/pull/255) |
 | `offer/count-picture-tokens` | A picture counts as one token, so an agent thinks the context is nearly empty when it is not | 87 | [261](https://github.com/kingdonb/Strata/pull/261) |
 | `offer/glimmer-thinking-untrimmed` | Muse Glimmer reads the whole chat again after some answers: 10 seconds at 15,000 tokens on an RTX 5060 Ti. Take 253 first | 9 | [262](https://github.com/kingdonb/Strata/pull/262) |
+| `offer/nemochonk-tool-limit-system-prompt` | NemoChonk forgets the chat's instructions when a chat has used up its tool rounds: its last answer is written without them | 10 | [273](https://github.com/kingdonb/Strata/pull/273) |
 | **Keys and files** | | | |
 | `offer/private-run-configs` | After an update, the file with the API key can be read by every account on the computer | 74 | [256](https://github.com/kingdonb/Strata/pull/256) |
 | `offer/model-delete-guards` | "Delete model files" also deletes a model file or pack the person brought themselves | 33 | [259](https://github.com/kingdonb/Strata/pull/259) |
