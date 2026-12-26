@@ -7,28 +7,28 @@ of a step comes before that step's code commit. Commit and push after every step
 
 ## Step 0 — setup
 
-- [~] `tools/fork/sandbox_setup.sh`, then `.venv/bin/python -m pip install -r terminal/requirements-dev.txt`
+- [x] `tools/fork/sandbox_setup.sh`, then `.venv/bin/python -m pip install -r terminal/requirements-dev.txt`
       (no GPU, no model needed)
 
 ## Step 1 — pin today's behaviour (passes on unchanged `main`)
 
-- [ ] Create `terminal/serve/test_skills.py` with `NoSkills.test_a_request_without_skills_gives_the_same_prompt`
+- [x] Create `terminal/serve/test_skills.py` with `NoSkills.test_a_request_without_skills_gives_the_same_prompt`
       (imports `ScriptedEngine, call_script` from `serve.test_mcp`): a temp folder with one skill, `svc.skills` set by
       plain attribute assignment, request **without** the field; the engine's tokens equal the `tokens` of
       `POST /tokenize` for the same body — with and without a client system message (`subTest`)
-- [ ] Run it on unchanged `main`; it must pass. Commit (`test(serve): pin the prompt without skills`)
+- [x] Run it on unchanged `main`; it must pass. Commit (`test(serve): pin the prompt without skills`)
 - [ ] Add `NoSkills.test_without_the_field_skills_py_is_not_entered` (`add_to_request` and `find` patched to raise;
-      the chat still answers 200) — red until Step 4, committed with Step 1
+      the chat still answers 200) — written with Step 2's commit (the module must exist to patch), green at Step 4
 
 ## Step 2 — `skills.py`: find and read
 
-- [ ] `Files.test_front_matter` first: table of parse cases — one line, wrapped lines, `>`, `|`, both quote kinds, a
+- [~] `Files.test_front_matter` first: table of parse cases — one line, wrapped lines, `>`, `|`, both quote kinds, a
       colon in the text, CRLF, BOM, no front matter, no closing `---`, a `---` rule in the body, a bad byte
-- [ ] `Files.test_which_folders_count`: skipped — no `SKILL.md`, empty body, dot name, plain file; found — a linked
+- [~] `Files.test_which_folders_count`: skipped — no `SKILL.md`, empty body, dot name, plain file; found — a linked
       folder, a decomposed-Unicode name (NFC key); a missing folder gives an empty dict
-- [ ] `Files.test_where_the_folder_is`: the env var, a relative path (`ValueError`), the default folder
+- [~] `Files.test_where_the_folder_is`: the env var, a relative path (`ValueError`), the default folder
       (`profiles.profile_dir().parent / "skills"`), no home folder (`None`)
-- [ ] Then the code: `terminal/serve/skills.py` — `MAX_BYTES = 64_000`, `skills_dir()`, `parse(text)`, `find(folder)`,
+- [~] Then the code: `terminal/serve/skills.py` — `MAX_BYTES = 64_000`, `skills_dir()`, `parse(text)`, `find(folder)`,
       `listing(folder)` exactly as `design.md` specifies (no PyYAML, lines split on `"\n"` only, links followed, names
       NFC, no path in any answer)
 - [ ] `.venv/bin/python -m pytest -q -p no:cacheprovider terminal/serve/test_skills.py` green for the Files class.
