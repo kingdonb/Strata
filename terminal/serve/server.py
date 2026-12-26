@@ -12518,7 +12518,9 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     # "strata_mcp": true, like every other server's; the person's own "strata" entry (even a disabled one) or
     # "mcp": {"builtin_strata": false} suppresses the row. A strict-offline profile starts without it (the check
     # below stays about the person's own servers), and so does a trimmed runtime without the file.
-    strata_default = builtin_strata_server(config=a.config, port=a.port, api_key=preflight_api_key) if not a.offline else None
+    strata_default = builtin_strata_server(config=a.config, port=a.port, api_key=preflight_api_key,
+                                           engine_url=remote_api.redact(remote_url) if remote_url else None,
+                                           engine_key=a.engine_api_key) if not a.offline else None
     # Compile the model's exported template (or the bundled one) before loading the model or vision encoder.
     template_path = tpath / "chat_template.jinja"
     has_pack_template = template_path.exists()

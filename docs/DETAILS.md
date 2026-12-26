@@ -1238,6 +1238,9 @@ under `"mcp"` there comes before the shared value. The steps are in [MCP_NEW_MOD
   A confirmed delete then runs without a question; only a model that the tools see running is refused.
   The desktop app's direct chat asks before every connected-tool call; Bypass runs them without asking. A delete or
   a reset is refused there too, also after a yes: use the app's Models page.
+  When the page is only the front for an engine on another computer (`--engine remote` with an address that is not this
+  computer's), the built-in tools are one: `strata_status`. It asks that engine and tells its model, version, speed, graphics
+  card and memory. The others work on files and programs of the computer the page runs on, so they are not offered there.
 - Servers start with Strata. The server window says what each offers or why it did not start. The Monitor tab lists them, and
   Chat settings has **Use tools from MCP servers** (on by default). A server that stops later is started again at its next call.
   An address that did not answer is tried again when the page or a question asks for the tools, at most every 30 seconds.
