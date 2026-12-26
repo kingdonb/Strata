@@ -239,7 +239,8 @@ job, in this order:
    the step unseen.
    Then `node --test` runs the test of the app's approval gate for the Strata tools (`gate-strata-tools.test.mjs`).
 4. The fork's own test files: Cascade-3 control and serving, the remote front-end (`test_remote.py`), the skills of
-   the web chat (`test_skills.py`), the Wolf train, the fork's run configs, the Qwen3.6 setup on a Mac (`test_setup_mac_q36.py`, no Mac needed), what a chat may do
+   the web chat (`test_skills.py`), the Wolf train, the fork's run configs, the Qwen3.6 setup on a Mac
+   (`test_setup_mac_q36.py`, no Mac needed), what a chat may do
    with the Strata tools (`test_strata_mcp_host.py`), what the launcher's delete keeps
    (`test_tui_delete_model_files.py`), the Cascade-3 reference and compare tools, and the web page's tool rows and
    per-round thinking (`test_web_tool_rows.py`, `test_web_thinking_rounds.py`, `test_web_follow.py`). From

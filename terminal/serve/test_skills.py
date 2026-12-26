@@ -14,8 +14,11 @@ from __future__ import annotations
 
 import json
 import os
+import socket
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -209,6 +212,26 @@ class Chat(unittest.TestCase):
                     self.assertEqual(joined[0], {"type": "text", "text": f"{skills_text}\n\n"})
                     self.assertEqual(joined[1], content[0])
 
+    def test_the_edges_of_the_field(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d) / "skills"
+            make_skill(folder, "caf\u00e9", "Coffee instructions.")
+            ask = {"stream": False, "messages": [{"role": "user", "content": "check it"}]}
+            with server("ok", skills=folder) as (engine, _, base):
+                self.assertEqual(post_json(base, "/v1/chat/completions", ask)[0], 200)
+                for nothing in ([], None):
+                    with self.subTest(nothing=nothing):
+                        status, _ = post_json(base, "/v1/chat/completions", {**ask, "strata_skills": nothing})
+                        self.assertEqual(status, 200)
+                        self.assertEqual(engine.prompts[-1], engine.prompts[0])
+                status, _ = post_json(base, "/v1/chat/completions", {**ask, "strata_skills": ["cafe\u0301"]})
+                self.assertEqual(status, 200)                             # the decomposed spelling finds it too
+                self.assertIn("## Skill: caf\u00e9\n\nCoffee instructions.", engine.prompt_text(-1))
+                status, _ = post_json(base, "/v1/chat/completions", {
+                    **ask, "strata_skills": ["caf\u00e9"], "messages": [{"role": "system", "content": None}, *ask["messages"]]})
+                self.assertEqual(status, 200)                             # a system message without content
+                self.assertEqual(engine.prompt_text(-1).count("Coffee instructions."), 1)
+
     def test_same_bytes_in_every_turn(self):
         with tempfile.TemporaryDirectory() as d:
             folder = Path(d) / "skills"
@@ -248,6 +271,7 @@ class Chat(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             folder = Path(d) / "skills"
             make_skill(folder, "good", "Good body.")
+            outside = make_skill(Path(d), "x", "Outside.")                # really there, but not in the skills folder
             make_skill(folder, "second", "y" * (64_000 - 5))             # fits alone, not together with "good"
             (folder / "too-long").mkdir()
             (folder / "too-long" / "SKILL.md").write_text("x" * (64_000 + 1))
@@ -257,6 +281,8 @@ class Chat(unittest.TestCase):
                     "a non-string in the list": {"strata_skills": [1]},
                     "an unknown name": {"strata_skills": ["nope"]},
                     "a path in the field": {"strata_skills": ["../x"]},
+                    "a full path in the field": {"strata_skills": [str(outside)]},
+                    "half of an emoji": {"strata_skills": ["\ud83d"]},      # an answer, not a closed connection
                     "a too long file": {"strata_skills": ["too-long"]},
                     "too much together": {"strata_skills": ["good", "second"]},
                     "strata_prefix": {"strata_skills": ["good"], "strata_prefix": {"messages": 1}},
@@ -392,6 +418,7 @@ class Files(unittest.TestCase):
             "other fields ignored": ("---\nname: other\nDescription: Wrapped\n  more\ntitle: X\n---\n\nBody.",
                                      "Wrapped more", "Body."),
             "no description key": ("---\nname: x\n---\n\nBody.", "", "Body."),
+            "half of an emoji": ('---\ndescription: "Cut \\ud83d"\n---\n\nBody.', "Cut ?", "Body."),
             "empty description": ("---\ndescription:\n---\n\nBody.", "", "Body."),
         }
         for what, (text, want, body) in cases.items():
@@ -404,6 +431,9 @@ class Files(unittest.TestCase):
             item = skills.find(dir_)["bad-byte"]
             self.assertIn("\ufffd", item["body"])
             self.assertEqual(item["size"], len(item["body"].encode("utf-8")))
+            make_skill(dir_, "long", "Body.", description="d" * 600)
+            rows = {row["name"]: row for row in skills.listing(dir_)["skills"]}
+            self.assertEqual(rows["long"]["description"], "d" * 500)       # the list carries the start of it
 
     def test_which_folders_count(self):
         from serve import skills
@@ -419,12 +449,21 @@ class Files(unittest.TestCase):
             (folder / "file-link").mkdir()
             (folder / "file-link" / "SKILL.md").symlink_to(elsewhere / "real" / "SKILL.md")
             make_skill(folder, "cafe\u0301", "Unicode body.")              # decomposed; the key is NFC
+            if os.name != "nt":
+                make_skill(folder, "two\nlines", "Body.")                  # a line break in the name
+                (folder / "pipe").mkdir()                                  # reading it would wait for ever
+                os.mkfifo(folder / "pipe" / "SKILL.md")
             found = skills.find(folder)
             self.assertEqual(list(found), ["café", "file-link", "linked"])
             self.assertEqual(found["linked"]["body"], "Linked body.")
             self.assertEqual(found["file-link"]["body"], "Linked body.")
             self.assertEqual(found["café"]["body"], "Unicode body.")
             self.assertEqual(skills.find(folder / "missing"), {})
+            real_open = open
+            locked = lambda path, *a, **k: (_ for _ in ()).throw(PermissionError(13, "no")) if "file-link" in str(path) \
+                else real_open(path, *a, **k)
+            with mock.patch("builtins.open", locked):                      # one that cannot be read: the others stay
+                self.assertEqual(list(skills.find(folder)), ["caf\u00e9", "linked"])
             listed = skills.listing(folder)                                # the limit is answered with skills too
             self.assertEqual(listed["limit"], 64_000)
             self.assertEqual([s["name"] for s in listed["skills"]], ["café", "file-link", "linked"])
@@ -455,11 +494,66 @@ class Files(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "STRATA_SKILLS_DIR: an absolute path"):
                 with mock.patch.dict(os.environ, {"STRATA_SKILLS_DIR": "relative/path"}):
                     skills.skills_dir()
+            with self.assertRaisesRegex(ValueError, "STRATA_SKILLS_DIR: an absolute path"):     # said, not ignored
+                with mock.patch.dict(os.environ, {"STRATA_SKILLS_DIR": "~no-such-user-here/skills"}):
+                    skills.skills_dir()
             with mock.patch.dict(os.environ, {"STRATA_SKILLS_DIR": "~/skills"}):
                 self.assertEqual(skills.skills_dir(), Path.home() / "skills")
             self.assertEqual(skills.skills_dir(), profiles.profile_dir().parent / "skills")
             with mock.patch("pathlib.Path.home", side_effect=RuntimeError("no home")):
                 self.assertIsNone(skills.skills_dir())
+
+
+class Start(unittest.TestCase):
+    """The server program itself: it finds the folder at the start, and says so when it cannot use it."""
+
+    def start(self, folder, code="import sys; from serve import server; sys.exit(server.main(sys.argv[1:]))"):
+        """(exit code or None, what GET /skills said or None, the output) of one start with STRATA_SKILLS_DIR=folder"""
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryFile("w+", encoding="utf-8") as out:
+            env = {**os.environ, "HOME": home, "USERPROFILE": home, "STRATA_SKILLS_DIR": str(folder), "PYTHONPATH": str(ROOT)}
+            p = subprocess.Popen([sys.executable, "-c", code, "--engine", "mock", "--host", "127.0.0.1", "--port", str(port)],
+                                 cwd=home, env=env, stdout=out, stderr=subprocess.STDOUT)
+            listed, until = None, time.monotonic() + 45
+            try:
+                while listed is None and p.poll() is None and time.monotonic() < until:
+                    try:
+                        listed = get_json(f"http://127.0.0.1:{port}", "/skills")[1]
+                    except OSError:
+                        time.sleep(0.1)
+                ended = p.poll()
+            finally:
+                p.terminate()
+                try:
+                    p.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait(timeout=15)
+            out.seek(0)
+            return ended, listed, out.read()
+
+    def test_it_reads_the_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            make_skill(Path(d), "good", "Good body.")
+            ended, listed, out = self.start(d)
+            self.assertIsNone(ended, out)
+            self.assertEqual([row["name"] for row in (listed or {}).get("skills", [])], ["good"], out)
+            self.assertNotIn("[strata] skills:", out)
+
+    def test_a_relative_folder_stops_the_start(self):
+        ended, _, out = self.start("some/skills")
+        self.assertEqual(ended, 2, out)
+        self.assertIn("STRATA_SKILLS_DIR: an absolute path", out)
+
+    def test_a_folder_it_cannot_open_is_only_a_line(self):
+        # a name longer than the system allows: Path.is_dir() raises here on Python 3.12, as for a locked folder
+        with tempfile.TemporaryDirectory() as d:
+            ended, listed, out = self.start(Path(d) / ("n" * 300))
+            self.assertIsNone(ended, out)
+            self.assertEqual(listed, {"limit": 64_000, "skills": []}, out)
+            self.assertIn("is not a folder this server can open; going on without skills", out)
 
 
 if __name__ == "__main__":

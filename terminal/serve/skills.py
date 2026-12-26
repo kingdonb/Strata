@@ -24,13 +24,11 @@ _DESCRIPTION = re.compile(r"^description:", re.I)
 def skills_dir():
     """The skills folder: STRATA_SKILLS_DIR (an absolute path), else beside the launch presets in the Strata settings
     folder (~/.config/strata/skills, %APPDATA%\\Strata\\skills) - the pattern of draft_costs_dir()
-    (server_parts/engines.py).  None when there is no home folder.  The folder is never created."""
+    (server_parts/engines.py).  None when there is no home folder.  The folder is never created.  A STRATA_SKILLS_DIR
+    that names no absolute path, `~somebody` who does not exist included, is a ValueError: never ignored in silence."""
     explicit = os.environ.get("STRATA_SKILLS_DIR")
     if explicit:
-        try:
-            path = Path(explicit).expanduser()
-        except RuntimeError:                               # no home folder to expand ~ against
-            return None
+        path = Path(os.path.expanduser(explicit))          # leaves a ~ it cannot resolve as it is: not absolute
         if not path.is_absolute():
             raise ValueError(f"STRATA_SKILLS_DIR: an absolute path to a folder (got {explicit!r})")
         return path
@@ -64,8 +62,8 @@ def _description(lines: list) -> str:
         candidate = re.sub(r"^'(.*)'$", r'"\1"', line) if line.startswith("'") else line
         try:
             value = json.loads(candidate)
-            if isinstance(value, str):
-                return value
+            if isinstance(value, str):                     # half of an emoji ("\ud83d") cannot be sent as UTF-8
+                return value.encode("utf-8", "replace").decode("utf-8")
         except ValueError:
             pass                                           # a plain scalar, whatever it starts with
     return line
@@ -174,9 +172,9 @@ def add_to_request(req: dict, folder) -> dict:
     for name in wanted:
         item = data.get(name)
         if item is None:
-            raise ValueError(f'strata_skills: there is no skill "{name}" on this server (GET /skills lists them)')
+            raise ValueError(f"strata_skills: there is no skill {name!r} on this server (GET /skills lists them)")
         if "problem" in item:
-            raise ValueError(f'strata_skills: "{name}" is {item["problem"]}')
+            raise ValueError(f"strata_skills: {name!r} is {item['problem']}")
         picked.append(item)
     if sum(item["size"] for item in picked) > MAX_BYTES:    # the bodies; the headings do not count
         raise ValueError("strata_skills: the chosen skills are more than 64,000 bytes together; switch some off")

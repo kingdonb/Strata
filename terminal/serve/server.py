@@ -12530,9 +12530,9 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         skills_folder = skills.skills_dir()              # before loading: a bad STRATA_SKILLS_DIR stops here too
     except ValueError as e:
         ap.error(str(e))
-    if os.environ.get("STRATA_SKILLS_DIR") and skills_folder is not None and not skills_folder.is_dir():
-        print(f"[strata] skills: the STRATA_SKILLS_DIR folder {skills_folder} does not exist; going on without skills",
-              flush=True)
+    if os.environ.get("STRATA_SKILLS_DIR") and not os.path.isdir(skills_folder):   # Path.is_dir() raises for a locked one
+        print(f"[strata] skills: STRATA_SKILLS_DIR={skills_folder} is not a folder this server can open; "
+              "going on without skills", flush=True)
     if a.offline and (hub is not None or cfg.get("before_load") or a.before_load):
         ap.error("--offline requires MCP servers and before_load commands to be disabled in this profile")
     if a.offline:
