@@ -6,7 +6,7 @@ RecordingMock and make_server (serve/test_remote.py). The class ToolLoop of test
 is a TestCase, and pytest collects imported TestCase subclasses, so its tests would run a second time in this file.
 
 serve.skills is imported inside the tests that need it, so this file stays collectable (and Step 1 green) on a commit
-made before the module lands.
+made before the module landed.
 
     python -m pytest serve/test_skills.py -v
 """
@@ -19,16 +19,21 @@ import tempfile
 import unittest
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from serve.frontend import ChatTemplate  # noqa: E402
+from serve.mcp import McpHub  # noqa: E402
+from serve.remote import RemoteEngine  # noqa: E402
 from serve.server import ByteTokenizer, Service, serve  # noqa: E402
-from serve.test_mcp import ScriptedEngine  # noqa: E402
+from serve.test_mcp import ScriptedEngine, call_script, stdio  # noqa: E402
+from serve.test_remote import RecordingMock, make_server  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 CTX = 8192
+INTRO = "The person switched on these skills for this chat. Follow their instructions."
 
 
 def make_skill(folder: Path, name: str, body: str, description: str | None = None) -> Path:
@@ -40,9 +45,9 @@ def make_skill(folder: Path, name: str, body: str, description: str | None = Non
     return dir_
 
 
-def post_json(base: str, path: str, body: dict) -> tuple:
+def post_json(base: str, path: str, body: dict, headers=None) -> tuple:
     req = urllib.request.Request(base + path, data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json"})
+                                 headers={"Content-Type": "application/json", **(headers or {})})
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
             return r.status, json.loads(r.read().decode())
@@ -61,14 +66,22 @@ def get_json(base: str, path: str, headers=None) -> tuple:
             return e.code, json.loads(e.read().decode()), dict(e.headers.items())
 
 
-def start_server(*scripts, skills=None):
+@contextmanager
+def server(*scripts, skills=None, hub=None, api_key=None):
     """The mock engine on a free port; svc.skills holds the folder when one is given (a plain attribute on main too)."""
     tok = ByteTokenizer()
     engine = ScriptedEngine(tok, list(scripts))
     svc = Service(engine, tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
     svc.skills = skills
+    svc.mcp = hub
+    if api_key:
+        svc.api_key = api_key
     httpd = serve(svc, port=0)
-    return engine, svc, httpd, f"http://127.0.0.1:{httpd.server_address[1]}"
+    try:
+        yield engine, svc, f"http://127.0.0.1:{httpd.server_address[1]}"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
 
 
 class NoSkills(unittest.TestCase):
@@ -78,13 +91,12 @@ class NoSkills(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             folder = Path(d) / "skills"
             make_skill(folder, "code-review", "Review the code with care.")
-            engine, _, httpd, base = start_server("the answer", skills=folder)
+            with server("the answer", skills=folder) as (engine, _, base):
 
-            def convo(system):
-                msgs = [{"role": "system", "content": "You are helpful."}] if system else []
-                return msgs + [{"role": "user", "content": "check it"}]
+                def convo(system):
+                    msgs = [{"role": "system", "content": "You are helpful."}] if system else []
+                    return msgs + [{"role": "user", "content": "check it"}]
 
-            try:
                 for system in (False, True):
                     with self.subTest(system=system):
                         engine.prompts.clear()
@@ -94,16 +106,12 @@ class NoSkills(unittest.TestCase):
                         self.assertEqual(len(engine.prompts), 1)
                         _, counted = post_json(base, "/tokenize", {"messages": convo(system)})
                         self.assertEqual(engine.prompts[0], counted["tokens"])
-            finally:
-                httpd.shutdown()
-                httpd.server_close()
 
     def test_without_the_field_skills_py_is_not_entered(self):
         with tempfile.TemporaryDirectory() as d:
             folder = Path(d) / "skills"
             make_skill(folder, "code-review", "Review the code with care.")
-            _, _, httpd, base = start_server("the answer", skills=folder)
-            try:
+            with server("the answer", skills=folder) as (_, _, base):
                 from serve import skills
                 raised = mock.Mock(side_effect=AssertionError("skills.py was entered"))
                 with mock.patch.object(skills, "add_to_request", raised, create=True), \
@@ -111,9 +119,6 @@ class NoSkills(unittest.TestCase):
                     status, _ = post_json(base, "/v1/chat/completions",
                                           {"stream": False, "messages": [{"role": "user", "content": "check it"}]})
                     self.assertEqual(status, 200)
-            finally:
-                httpd.shutdown()
-                httpd.server_close()
 
 
 class Chat(unittest.TestCase):
@@ -125,8 +130,7 @@ class Chat(unittest.TestCase):
             make_skill(folder, "b-desc", "Beta body.", description="Beta skill")
             make_skill(folder, "a-desc", "Alpha body.", description="Alpha skill")
             make_skill(folder, "too-long", "x" * (64_000 + 1))
-            _, svc, httpd, base = start_server("ok", skills=folder)
-            try:
+            with server("ok", skills=folder) as (_, svc, base):
                 status, body, headers = get_json(base, "/skills")
                 self.assertEqual(status, 200)
                 self.assertEqual(body["limit"], 64_000)
@@ -151,9 +155,213 @@ class Chat(unittest.TestCase):
                 status, body, _ = get_json(base, "/skills")
                 self.assertEqual(status, 200)
                 self.assertEqual(body, {"limit": 64_000, "skills": []})
+
+    def test_the_skill_starts_the_prompt_once(self):
+        from serve import skills
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d) / "skills"
+            make_skill(folder, "code-review", "Review the code with care.")
+            with server("ok", skills=folder) as (engine, _, base):
+                status, _ = post_json(base, "/v1/chat/completions",
+                                      {"stream": False, "strata_skills": ["code-review"],
+                                       "messages": [{"role": "user", "content": "check it"}]})
+                self.assertEqual(status, 200)
+                self.assertEqual(len(engine.prompts), 1)
+                text = engine.prompt_text(0)
+                self.assertIn(INTRO, text)
+                self.assertIn("## Skill: code-review", text)
+                self.assertEqual(text.count("Review the code with care."), 1)
+                # the merged request carries no field, and the client's own dict is not changed
+                original = {"strata_skills": ["code-review"], "messages": [{"role": "user", "content": "hi"}]}
+                merged = skills.add_to_request(original, folder)
+                self.assertNotIn("strata_skills", merged)
+                self.assertIn("strata_skills", original)
+                self.assertEqual(merged["messages"][0]["role"], "system")
+                self.assertIn("Review the code with care.", merged["messages"][0]["content"])
+                self.assertEqual(original["messages"][0], {"role": "user", "content": "hi"})
+
+    def test_it_joins_the_clients_system_message(self):
+        from serve import skills
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d) / "skills"
+            make_skill(folder, "code-review", "Review the code with care.")
+            for role, content in (("system", "Be brief."), ("developer", "Be brief."),
+                                  ("system", [{"type": "text", "text": "Be brief."}])):
+                with self.subTest(role=role, parts=not isinstance(content, str)):
+                    with server("ok", skills=folder) as (engine, _, base):
+                        status, _ = post_json(base, "/v1/chat/completions",
+                                              {"stream": False, "strata_skills": ["code-review"],
+                                               "messages": [{"role": role, "content": content},
+                                                            {"role": "user", "content": "check it"}]})
+                        self.assertEqual(status, 200)
+                        text = engine.prompt_text(0)
+                        self.assertEqual(text.count("Review the code with care."), 1)
+                        self.assertIn("Review the code with care.\n\nBe brief.", text)   # the skill text first
+                merged = skills.add_to_request({"strata_skills": ["code-review"],
+                                                "messages": [{"role": role, "content": content},
+                                                             {"role": "user", "content": "hi"}]}, folder)
+                self.assertEqual([m["role"] for m in merged["messages"]], [role, "user"])   # no second system turn
+                joined = merged["messages"][0]["content"]
+                if isinstance(content, str):
+                    self.assertEqual(joined, "Review the code with care.\n\nBe brief.")
+                else:
+                    self.assertEqual(joined[0], {"type": "text", "text": "Review the code with care.\n\n"})
+                    self.assertEqual(joined[1], content[0])
+
+    def test_same_bytes_in_every_turn(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d) / "skills"
+            make_skill(folder, "alpha", "Alpha instructions.")
+            make_skill(folder, "beta", "Beta instructions.")
+            syspart = f"{INTRO}\n\n## Skill: alpha\n\nAlpha instructions.\n\n## Skill: beta\n\nBeta instructions."
+            with server("answer", skills=folder) as (engine, _, base):
+                status, _ = post_json(base, "/v1/chat/completions",
+                                      {"stream": False, "strata_skills": ["beta", "alpha"],
+                                       "messages": [{"role": "user", "content": "turn one"}]})
+                self.assertEqual(status, 200)
+                first = engine.prompts[0]
+                status, _ = post_json(base, "/v1/chat/completions",
+                                      {"stream": False, "strata_skills": ["alpha", "beta", "beta"],
+                                       "messages": [{"role": "user", "content": "turn one"},
+                                                    {"role": "assistant", "content": "answer one"},
+                                                    {"role": "user", "content": "turn two"}]})
+                second = engine.prompts[1]
+                status, _ = post_json(base, "/v1/chat/completions",
+                                      {"stream": False, "strata_skills": ["alpha", "beta"],
+                                       "messages": [{"role": "user", "content": "fresh"}]})
+                third = engine.prompts[2]
+                # canonical: sorted names, duplicates dropped - the skill part is the same bytes in every order
+                self.assertTrue(engine.prompt_text(0).startswith(syspart))
+                self.assertTrue(engine.prompt_text(2).startswith(syspart))
+                _, sys_ids = post_json(base, "/tokenize", {"prompt": syspart})
+                self.assertEqual(first[:len(sys_ids["tokens"])], sys_ids["tokens"])
+                self.assertEqual(third[:len(sys_ids["tokens"])], sys_ids["tokens"])
+                # turn two starts with turn one: the head the engine caches is unchanged
+                self.assertTrue(engine.prompt_text(1).startswith(engine.prompt_text(0)))
+                _, no_gen = post_json(base, "/tokenize",
+                                      {"messages": [{"role": "user", "content": "turn one"}],
+                                       "add_generation_prompt": False})
+                self.assertEqual(first[:len(no_gen["tokens"])], second[:len(no_gen["tokens"])])
+
+    def test_refusals(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d) / "skills"
+            make_skill(folder, "good", "Good body.")
+            make_skill(folder, "second", "y" * (64_000 - 5))             # fits alone, not together with "good"
+            (folder / "too-long").mkdir()
+            (folder / "too-long" / "SKILL.md").write_text("x" * (64_000 + 1))
+            with server("ok", skills=folder) as (engine, _, base):
+                cases = {
+                    "a wrong type": {"strata_skills": "good"},
+                    "a non-string in the list": {"strata_skills": [1]},
+                    "an unknown name": {"strata_skills": ["nope"]},
+                    "a path in the field": {"strata_skills": ["../x"]},
+                    "a too long file": {"strata_skills": ["too-long"]},
+                    "too much together": {"strata_skills": ["good", "second"]},
+                    "strata_prefix": {"strata_skills": ["good"], "strata_prefix": {"messages": 1}},
+                    "an empty message list": {"strata_skills": ["good"], "messages": []},
+                }
+                for what, extra in cases.items():
+                    with self.subTest(what=what):
+                        engine.prompts.clear()
+                        ask = {"stream": False, "messages": [{"role": "user", "content": "check it"}], **extra}
+                        status, body = post_json(base, "/v1/chat/completions", ask)
+                        self.assertEqual(status, 400, (what, body))
+                        self.assertEqual(engine.prompts, [])
+                        if what != "an empty message list":              # that one keeps the standard sentence
+                            self.assertTrue(body["error"]["message"].startswith("strata_skills"), body)
+                        else:
+                            self.assertIn("messages", body["error"]["message"])
+
+    def test_only_from_the_own_page(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d) / "skills"
+            make_skill(folder, "good", "Good body.")
+            with server("ok", skills=folder) as (engine, _, base):
+                ask = {"stream": False, "strata_skills": ["good"],
+                       "messages": [{"role": "user", "content": "check it"}]}
+                status, _ = post_json(base, "/v1/chat/completions", ask, {"Content-Type": "text/plain"})
+                self.assertEqual(status, 415)
+                self.assertEqual(engine.prompts, [])
+                status, body = post_json(base, "/v1/chat/completions", ask,
+                                         {"Authorization": "Bearer k", "Origin": "http://elsewhere.example"})
+                self.assertEqual(status, 403, body)
+                self.assertIn("skills can be used", body["error"]["message"])
+                self.assertEqual(engine.prompts, [])
+
+    def test_tokenize_refuses_the_field(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d) / "skills"
+            make_skill(folder, "good", "Good body.")
+            with server("ok", skills=folder) as (_, _, base):
+                status, body = post_json(base, "/tokenize",
+                                         {"strata_skills": ["good"],
+                                          "messages": [{"role": "user", "content": "check it"}]})
+                self.assertEqual(status, 400)
+                self.assertTrue(body["error"]["message"].startswith("strata_skills"), body)
+                status, _ = post_json(base, "/tokenize",                    # an empty list counts as before
+                                      {"strata_skills": [], "messages": [{"role": "user", "content": "check it"}]})
+                self.assertEqual(status, 200)
+
+
+class WithTools(unittest.TestCase):
+    """Skills and MCP tools together: the skill text is in every round's prompt, once."""
+
+    def setUp(self):
+        self.log = tempfile.NamedTemporaryFile(delete=False, suffix=".jsonl")
+        self.log.close()
+        os.environ["FAKE_MCP_LOG"] = self.log.name
+        self.hub = McpHub({"fake": stdio()}, {"timeout_s": 10, "max_result_chars": 500, "max_rounds": 2})
+        self.hub.start(wait=True)
+
+    def tearDown(self):
+        self.hub.close()
+        del os.environ["FAKE_MCP_LOG"]
+        os.unlink(self.log.name)
+
+    def test_the_skill_is_in_every_round(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d) / "skills"
+            make_skill(folder, "code-review", "Review the code with care.")
+            with server(call_script("fake__echo", text="round one"),
+                        call_script("fake__echo", text="round two"),
+                        "the final answer", skills=folder, hub=self.hub) as (engine, _, base):
+                status, body = post_json(base, "/v1/chat/completions",
+                                         {"stream": False, "strata_mcp": True, "strata_skills": ["code-review"],
+                                          "messages": [{"role": "user", "content": "check it"}]})
+                self.assertEqual(status, 200, body)
+                self.assertEqual(len(engine.prompts), 3)        # two tool rounds, then the limit round
+                for i, prompt in enumerate(engine.prompts):
+                    with self.subTest(round=i):
+                        self.assertEqual(engine.prompt_text(i).count("Review the code with care."), 1)
+
+
+class Remote(unittest.TestCase):
+    """The front-end has the skills folder, the engine host has none - and never sees the field."""
+
+    def test_the_engine_host_reads_it_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d) / "skills"
+            make_skill(folder, "code-review", "Review the code with care.")
+            tok = ByteTokenizer()
+            upstream_engine = RecordingMock(tok, ["host answer"], max_context=CTX)
+            _, upstream_httpd, upstream_base = make_server(upstream_engine, tok)
+            front_engine = RemoteEngine(upstream_base)
+            front_svc, front_httpd, base = make_server(front_engine, tok)
+            front_svc.skills = folder                     # the front-end owns the folder; the host has none
+            try:
+                status, body = post_json(base, "/v1/chat/completions",
+                                         {"stream": False, "strata_skills": ["code-review"],
+                                          "messages": [{"role": "user", "content": "check it"}]})
+                self.assertEqual(status, 200, body)
+                self.assertEqual(len(upstream_engine.prompts), 1)
+                self.assertEqual(upstream_engine.prompts[0].count("Review the code with care."), 1)
+                self.assertNotIn("strata_skills", upstream_engine.prompts[0])
             finally:
-                httpd.shutdown()
-                httpd.server_close()
+                front_httpd.shutdown()
+                front_httpd.server_close()
+                upstream_httpd.shutdown()
+                upstream_httpd.server_close()
 
 
 class Files(unittest.TestCase):
@@ -215,7 +423,7 @@ class Files(unittest.TestCase):
             self.assertEqual(found["file-link"]["body"], "Linked body.")
             self.assertEqual(found["café"]["body"], "Unicode body.")
             self.assertEqual(skills.find(folder / "missing"), {})
-            listed = skills.listing(folder)                                # the limit is answered with no skills too
+            listed = skills.listing(folder)                                # the limit is answered with skills too
             self.assertEqual(listed["limit"], 64_000)
             self.assertEqual([s["name"] for s in listed["skills"]], ["café", "file-link", "linked"])
 
