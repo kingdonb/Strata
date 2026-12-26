@@ -55,7 +55,7 @@ function harness(opts = {}) {
   const metadata = async (endpoint) => { calls.push(endpoint);
     if (endpoint !== "skills") return {ok: true, json: async () => ({})};
     if (servedList === null) return {ok: false, status: 404};          // an older server: GET /skills is a 404
-    return {ok: true, json: async () => ({skills: servedList})}; };
+    return {ok: true, json: async () => Array.isArray(servedList) ? {skills: servedList} : servedList}; };
   const ctxt = {messages: [], settings: {...DEFAULTS, ...(opts.settings || {})}, busy: null, pending: null,
     health: {family: "qwen4", model: "test-model", images: false}, mcpInfo: {tools: 0}, StrataHistory: H,
     esc, fileSize: (b) => b == null ? "" : b >= 1000 ? Math.round(b / 1000) + " KB" : b + " B",
@@ -124,7 +124,7 @@ async function no_skills_no_new_field() {
   // an empty list on the server is the same for the request, and it is a state of its own
   h.probe.served = [];
   await h.loadSkills();
-  same(h.probe.skillsInfo, {skills: []});
+  same(h.probe.skillsInfo, {skills: [], limit: 64000});
   same(h.ctxt.skillNames(), []);
   same(h.ctxt.newQuestionSkills(), []);
 }
@@ -217,6 +217,58 @@ async function too_many_bytes_never_block_a_chat() {
   await old.ctxt.generateReply();
   assert.equal(old.toasts.length, 1, "one warning per chat");
   same(old.sent[1].strata_skills, ["a", "b"]);
+  // the server's own limit, when it sends one, replaces the page's 64,000; one that is not a number does not
+  const small = harness({served: [], settings: {skills: ["a", "b", "c"]}});
+  small.probe.served = {skills: [{name: "a", size: 30000}, {name: "b", size: 30000}, {name: "c", size: 10000}], limit: 45000};
+  await small.loadSkills();
+  await small.ask();
+  same(small.ctxt.messages[0].skills, ["a", "c"], "the server's limit: b does not fit, c does");
+  const str = harness({served: [], settings: {skills: ["a", "b", "c"]}});
+  str.probe.served = {skills: [{name: "a", size: 30000}, {name: "b", size: 30000}, {name: "c", size: 10000}], limit: "45000"};
+  await str.loadSkills();
+  await str.ask();
+  same(str.ctxt.messages[0].skills, ["a", "b"], "a limit that is not a number falls back to 64,000");
+}
+
+async function a_gone_skill_keeps_a_switch_to_turn_it_off() {
+  const h = harness({served: [{name: "beta", size: 10}, {name: "big", problem: "too long for the server"}],
+                     settings: {skills: ["alpha", "beta", "big"]}});
+  h.probe.drawerSkills = new Set(["alpha", "beta", "big"]);      // what loadDrawer filled from the settings
+  await h.loadSkills();
+  const list = h.els["skills-list"];
+  const rows = () => list.querySelectorAll("button[role=switch]");
+  const alpha = rows()[2];                             // a chosen name the server does not list any more
+  assert.ok(list.innerHTML.includes("not on this server now"), "the ghost row's text");
+  assert.equal(alpha.attrs["aria-checked"], "true");
+  assert.ok(!("disabled" in alpha.attrs), "it can be switched off");
+  list.onclick({target: {closest: () => alpha}});
+  await h.loadSkills();
+  assert.ok(!list.innerHTML.includes("alpha"), "switched off, its row is gone");
+  // a skill with a problem switches off while it is on, and is disabled only when it is off
+  const big = rows()[1];
+  assert.ok(!("disabled" in big.attrs), "on: it can be switched off");
+  list.onclick({target: {closest: () => big}});
+  assert.equal(rows()[1].disabled, true, "off: its switch is disabled");
+  h.probe.served = [{name: "beta", size: 10}, {name: "big", problem: "too long for the server"}, {name: "new", size: 1}];
+  await h.loadSkills();                                // a rebuild bakes the disabled state in
+  assert.ok(list.innerHTML.includes(" disabled"), "off: its switch is disabled");
+  same([...h.probe.drawerSkills], ["beta"]);
+}
+
+async function a_refused_list_is_reread_before_the_error() {
+  const h = harness({served: [{name: "a", size: 10}], settings: {skills: ["a"]}});
+  await h.loadSkills();
+  h.ctxt.messages.push({role: "user", text: "q", skills: ["a"], time: 1});
+  h.ctxt.fetch = async (_u, o) => { h.sent.push(JSON.parse(o.body));
+    return {ok: false, status: 400, json: async () => ({error: {message: "strata_skills: unknown skill 'a'"}})}; };
+  h.probe.served = [];                                 // what the reread will find
+  await h.ctxt.generateReply();
+  same(h.probe.skillsInfo, {skills: [], limit: 64000}, "the list was read again before the error was recorded");
+  assert.match(h.ctxt.messages[1].error, /^strata_skills/);
+  assert.equal(h.ctxt.messages.length, 2, "the question stays in the chat");
+  await h.ask("second");                               // the next question goes by the new list
+  assert.ok(!("strata_skills" in h.sent[1]), "the next question sends no skills");
+  same(h.toasts.filter((t) => t[0] === "warn").length, 1, "one warning for the name the list lost");
 }
 
 async function a_refused_skill_list_is_not_a_bad_picture() {
@@ -265,7 +317,8 @@ async function the_page_pins() {
 
 const cases = [names_live_on_the_first_text_question, store_and_branch_keep_them, no_skills_no_new_field,
   a_started_chat_keeps_its_skills, a_gone_skill_is_left_out_with_one_warning, an_unknown_list_sends_all_names,
-  a_late_answer_keeps_the_clicks, too_many_bytes_never_block_a_chat, a_refused_skill_list_is_not_a_bad_picture, the_page_pins];
+  a_late_answer_keeps_the_clicks, too_many_bytes_never_block_a_chat, a_gone_skill_keeps_a_switch_to_turn_it_off,
+  a_refused_list_is_reread_before_the_error, a_refused_skill_list_is_not_a_bad_picture, the_page_pins];
 (async () => {
   for (const fn of cases) { await fn(); console.log("ok - " + fn.name); }
   console.log(cases.length + " skill cases passed");

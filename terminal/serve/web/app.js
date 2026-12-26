@@ -1193,7 +1193,8 @@ async function loadSkills() {
     if (!r.ok) return;                              // an older server: no /skills, the page shows nothing
     const info = await r.json();
     if (version !== skillsVersion || credentials !== apiKey || authBlocked || !info || !Array.isArray(info.skills)) return;
-    skillsInfo = {skills: info.skills.filter((s) => s && typeof s.name === "string")};
+    skillsInfo = {skills: info.skills.filter((s) => s && typeof s.name === "string"),
+                  limit: typeof info.limit === "number" ? info.limit : SKILL_BYTES};
   } catch (e) { return; }
   renderSkills();
 }
@@ -1202,27 +1203,38 @@ function skillNames() {
   return skillsInfo === null ? null : (skillsInfo.skills || []).filter((s) => !s.problem).map((s) => s.name);
 }
 function renderSkills() {
-  const skills = skillsInfo === null ? [] : (skillsInfo.skills || []);
-  $("skills-group").hidden = !skills.length;
-  if (!skills.length) { skillsDrawn = ""; return; }
-  const sig = JSON.stringify(skills.map((s) => [s.name, s.description || "", s.problem || "", s.size || 0]));
+  if (skillsInfo === null) { $("skills-group").hidden = true; skillsDrawn = ""; return; }
+  const skills = skillsInfo.skills || [];
+  // a chosen skill the server does not list any more keeps its row (switch on) so the person can switch it off
+  const rows = skills.concat([...drawerSkills].filter((n) => !skills.some((s) => s.name === n)).map((name) => ({name, ghost: true})));
+  $("skills-group").hidden = !rows.length;
+  if (!rows.length) { skillsDrawn = ""; return; }
+  const sig = JSON.stringify(rows.map((s) => [s.name, s.description || "", s.problem || "", s.size || 0, !!s.ghost]));
   const list = $("skills-list");
-  if (sig !== skillsDrawn) { skillsDrawn = sig; list.innerHTML = skills.map(skillRow).join(""); }   // a late answer redraws from drawerSkills
-  for (const b of list.querySelectorAll("button[role=switch]")) b.setAttribute("aria-checked", String(drawerSkills.has(b.dataset.skill)));
+  if (sig !== skillsDrawn) { skillsDrawn = sig; list.innerHTML = rows.map(skillRow).join(""); }   // a late answer redraws from drawerSkills
+  const byName = new Map(rows.map((s) => [s.name, s]));
+  for (const b of list.querySelectorAll("button[role=switch]")) {
+    const s = byName.get(b.dataset.skill);
+    if (!s) continue;
+    const on = drawerSkills.has(s.name);
+    b.setAttribute("aria-checked", String(on));
+    b.disabled = !!(s.problem && !on);               // a skill with a problem is switched off only
+  }
 }
 function skillRow(s) {
-  const note = s.problem ? s.problem : (s.description || "");
-  const head = s.problem ? "" : ` <span class="muted small">· ${esc(fileSize(s.size))}</span>`;
+  const note = s.ghost ? "not on this server now" : s.problem ? s.problem : (s.description || "");
+  const head = s.ghost || s.problem ? "" : ` <span class="muted small">· ${esc(fileSize(s.size))}</span>`;
+  const off = !drawerSkills.has(s.name);
   return `<div class="skill-row" dir="auto"><span class="skill-row__text"><strong>${esc(s.name)}</strong>${head}` +
     `<span class="skill-row__note muted small" title="${esc(note)}">${esc(note)}</span></span>` +
     `<button type="button" class="st-toggle" role="switch" data-skill="${esc(s.name)}" aria-label="${esc(s.name)}"` +
-    ` aria-checked="${drawerSkills.has(s.name)}"${s.problem ? " disabled" : ""}></button></div>`;
+    ` aria-checked="${!off}"${s.problem && off ? " disabled" : ""}></button></div>`;
 }
 $("skills-list").onclick = (e) => {
   const b = e.target.closest("button[role=switch]");
   if (!b || b.disabled) return;
   if (drawerSkills.has(b.dataset.skill)) drawerSkills.delete(b.dataset.skill); else drawerSkills.add(b.dataset.skill);
-  b.setAttribute("aria-checked", String(drawerSkills.has(b.dataset.skill)));
+  renderSkills();                                     // the row's own state, and a ghost row that is gone
 };
 // the skills for the chat's next text question: empty once the chat has a first one (the names are then kept on it)
 function newQuestionSkills() {
@@ -1245,15 +1257,16 @@ function chatSkillNames() {
   }
   return fit;
 }
-// The server refuses more than SKILL_BYTES bytes of skills together. Take the names in sorted order while they fit;
-// the rest is treated like a gone skill: left out, one warning. This also covers a skill file that grew later.
+// The server refuses more skills together than its limit (its own number, else SKILL_BYTES). Take the names in sorted
+// order while they fit; the rest is treated like a gone skill: left out, one warning. This also covers a skill file that grew later.
 function skillPack(names) {
   if (skillsInfo === null) return {fit: [...new Set(names)], rest: []};
+  const cap = Number.isFinite(skillsInfo.limit) ? skillsInfo.limit : SKILL_BYTES;
   const sizeOf = (n) => { const s = (skillsInfo.skills || []).find((x) => x.name === n); return s && typeof s.size === "number" ? s.size : null; };
   let sum = 0; const take = new Set();
   for (const n of [...new Set(names)].sort()) {
     const size = sizeOf(n);
-    if (size == null || sum + size > SKILL_BYTES) continue;
+    if (size == null || sum + size > cap) continue;
     sum += size; take.add(n);
   }
   return {fit: names.filter((n) => take.has(n)), rest: names.filter((n) => !take.has(n))};
@@ -2183,11 +2196,13 @@ async function generateReply(opts = {}) {
         const detail = body?.error?.message ?? body?.error ?? body?.detail;
         if (typeof detail === "string" && detail) msg = detail;
       } catch (e) { /* A proxy can return a plain 413 without JSON. */ }
+      if (r.status === 400 && msg.startsWith("strata_skills")) {
+        await loadSkills();                            // the list is stale: read it again so the next question works
+        throw new Error(msg);
+      }
       const user = opts.user;
       const tooLarge = r.status === 413 && (user?.images.length || user?.files.length);
-      const skillsRefused = r.status === 400 && msg.startsWith("strata_skills");
-      const badPicture = !skillsRefused && user?.images.length && [400, 415, 422].includes(r.status) && /image|picture|vision/i.test(msg);
-      if (skillsRefused) loadSkills();                 // the list is stale: read it again so the next question works
+      const badPicture = user?.images.length && [400, 415, 422].includes(r.status) && /image|picture|vision/i.test(msg);
       if ((tooLarge || badPicture) && messages.at(-2) === user) {
         // An attachment rejected by the server would block every subsequent request if left in history.
         messages.splice(-2);
