@@ -184,6 +184,30 @@ function headers(json = false) {
   return h;
 }
 $("api-key").value = apiKey;
+// A server that refuses a request says "missing or wrong key". The page knows which of the two it was.
+const keyProblem = () => apiKey ? tr("pill.keyWrong", "API key not accepted") : tr("pill.keyNeeded", "API key needed");
+const keyWrong = () => tr("toast.keyWrong", "The server did not accept your key. Enter this server's key under About > Settings.") + " " + keyFrom();
+let keyCheck = "";                                      // a key was just saved and the server has not answered yet: "saved", or "page" without storage
+function keyNote(state) {
+  const note = $("key-note"), text = state === "wait" ? "Checking the key…" : state === "missing" ? "This server needs a key." :
+    state === "later" ? "The server does not answer, so the key is not checked yet. The page keeps trying." :
+    state === "wrong" ? "The server did not accept this key. Check that you copied all of it. If Strata was started with strata launch, " +
+      "\"strata launch --show-key\" prints the key on that computer." : "";
+  note.dataset.state = state;
+  if (note.textContent !== text) note.textContent = text;       // a poll says the same again: a screen reader reads it once
+  $("api-key").setAttribute("aria-invalid", String(state === "wrong"));
+}
+// The server's answer about the key in use. True when a key was just saved, so its answer stands beside the field.
+function keyAnswer(accepted) {
+  const field = $("api-key"), check = keyCheck, editing = field.value !== apiKey, at = document.activeElement;
+  keyCheck = "";
+  keyNote(accepted || editing ? "" : apiKey ? "wrong" : "missing");
+  field.placeholder = accepted && !apiKey ? "Not needed" : "This server's key";
+  if (accepted && check === "saved") toast("success", apiKey ? "API key saved" : "API key removed", apiKey ? "Kept in this browser only." : "");
+  // The next paste replaces it. Safari leaves the focus on the page after a click on a button.
+  if (!accepted && check && !editing && (at === document.body || $("key-form").contains(at))) { field.focus(); field.select(); }
+  return !!check && !editing;
+}
 function saveApiKey(notify = false) {
   const previous = apiKey;
   apiKey = normalizeApiKey($("api-key").value);        // usable even when browser storage is blocked or full
@@ -198,12 +222,14 @@ function saveApiKey(notify = false) {
   if (notify) refreshMetrics();
   const saved = store.set("apikey", apiKey);
   if (notify) {
-    if (saved) toast("success", "API key saved", "Kept in this browser only.");
-    else toast("warn", "API key used for this page only", "Browser storage is unavailable. Enter it again after reloading.");
+    keyCheck = saved ? "saved" : "page";                // "saved" is said when the server has taken the key
+    keyNote("wait");
+    if (!saved) toast("warn", "API key used for this page only", "Browser storage is unavailable. Enter it again after reloading.");
     if (!authBlocked && tab === "about") loadConfig();
   }
 }
 $("key-form").onsubmit = e => { e.preventDefault(); saveApiKey(true); };
+$("api-key").oninput = () => { if (!keyCheck) keyNote(""); };
 $("api-key").onkeydown = e => {
   if (e.key === "Escape" && !e.isComposing) { e.preventDefault(); $("api-key").value = apiKey; }
 };
@@ -439,9 +465,12 @@ async function poll() {
     if (r.status === 401 || r.status === 403) {
       clearProtectedReadings();
       metricsFailures++;
-      stale("Enter your API key under About to see current readings.");
-      setPill("error", tr("pill.keyNeeded", "API key needed"));
-      if (!keyWarned) { keyWarned = true; toast("warn", tr("pill.keyNeeded", "API key needed"), tr("toast.keyAbout", "This server needs a key: add it under About > Settings.") + " " + keyFrom(), 12000); }
+      stale(apiKey ? "The server did not accept your API key. Enter it again under About to see current readings."
+                   : "Enter your API key under About to see current readings.");
+      setPill("error", keyProblem());
+      if (r.status === 403) { keyCheck = ""; keyNote(""); }     // not about the key: this address or this page is not allowed
+      else if (keyAnswer(false)) keyWarned = true;
+      if (!keyWarned) { keyWarned = true; toast("warn", keyProblem(), apiKey ? keyWrong() : tr("toast.keyAbout", "This server needs a key: add it under About > Settings.") + " " + keyFrom(), 12000); }
     } else if (r.ok) {
       const m = await r.json();
       if (credentials !== apiKey) return;
@@ -478,6 +507,7 @@ async function poll() {
       render(m);
       lastMetrics = m;
       keyWarned = false;
+      keyAnswer(true);
       metricsUpdatedAt = Date.now();
       $("monitor-age").hidden = true;
       $("view-monitor").classList.remove("metrics-private");
@@ -489,6 +519,7 @@ async function poll() {
     metricsFailures++;
     stale(metricsUpdatedAt ? `Showing readings from ${timeStr(metricsUpdatedAt)} · Reconnecting…` : "Waiting for telemetry · Reconnecting…");
     setPill("error", tr("pill.unreachable", "Server not reachable"));
+    if (keyCheck) keyNote("later");
   } finally {
     clearTimeout(timeout);
     pollInFlight = false;
@@ -550,7 +581,7 @@ function setModelButton(text, description, disabled) {
   if (btn.disabled !== disabled) btn.disabled = disabled;
 }
 function modelButton(live) {
-  if (metricsFailures) return setModelButton("…", authBlocked ? tr("pill.keyNeeded", "API key needed") : tr("pill.unreachable", "Server not reachable"), true);
+  if (metricsFailures) return setModelButton("…", authBlocked ? keyProblem() : tr("pill.unreachable", "Server not reachable"), true);
   if (modelOp === "load") return setModelButton(tr("model.loading", "Loading…"), tr("model.loadingTitle", "The model is loading"), true);
   if (modelOp === "unload") return setModelButton(tr("model.unloading", "Unloading…"), tr("model.unloadingTitle", "The model is unloading"), true);
   const state = (live && live.state) || "";
@@ -608,7 +639,7 @@ $("unload-btn").onclick = async () => {
     try { body = await r.json(); } catch (e) { /* the connection dropped */ }
     const status = body.status || "";
     const msg = (body.error && body.error.message) ||
-                (r.status === 401 ? tr("toast.keyAbout2", "API key needed: add it under About > Settings.") + " " + keyFrom() : tr("toast.httpAnswer", "The server answered HTTP {code}.", {code: r.status}));
+                (r.status === 401 && apiKey ? keyWrong() : r.status === 401 ? tr("toast.keyAbout2", "API key needed: add it under About > Settings.") + " " + keyFrom() : tr("toast.httpAnswer", "The server answered HTTP {code}.", {code: r.status}));
     const failTitle = loadingNow ? tr("model.loadFailed", "Load failed") : tr("model.unloadFailed", "Unload failed");
     if (loadingNow) {
       if (r.ok && status === "loaded") {
@@ -647,7 +678,7 @@ function render(m) {
   // ensure_loaded(), and metrics stay "unloaded" until the engine is READY. An image POST in that window is still a load.
   const localLoad = live.state === "unloaded" && pageBusy();
   if (metricsFailures) {
-    setPill("error", authBlocked ? tr("pill.keyNeeded", "API key needed") : tr("pill.unreachable", "Server not reachable"));
+    setPill("error", authBlocked ? keyProblem() : tr("pill.unreachable", "Server not reachable"));
   } else if (modelOp === "load") {
     setPill("idle", tr("model.loading", "Loading…"));
   } else if (modelOp === "unload") {
@@ -2232,7 +2263,7 @@ async function generateReply(opts = {}) {
               tr("toast.pictureDraft", "Remove the unreadable picture from the message box, then send again."), 6000);
         return;
       }
-      if (r.status === 401) msg = tr("toast.keyNeeded", "This server needs an API key: add it under About > Settings.") + " " + keyFrom();
+      if (r.status === 401) msg = apiKey ? keyWrong() : tr("toast.keyNeeded", "This server needs an API key: add it under About > Settings.") + " " + keyFrom();
       throw new Error(msg);
     }
     const reader = r.body.getReader(), dec = new TextDecoder();

@@ -381,6 +381,9 @@ h2.card-title .st-icon { width: 18px; height: 18px; color: var(--st-ink-muted); 
 #key-form { display: flex; gap: 8px; align-items: center; }
 #api-key { flex: 1; direction: ltr; text-align: start; }
 #key-save { height: 42px; }
+#api-key[aria-invalid="true"] { border-color: var(--st-danger); }
+#key-note[data-state="wrong"] { color: var(--st-danger-text); }
+#key-note:empty { margin-top: -8px; }   /* always in the page, so that a screen reader hears it change; empty it takes no room */
 .about #cfg-file, #cfg-msg { overflow-wrap: anywhere; }
 .cfg-actions { flex-wrap: wrap; }
 .cfg-actions #cfg-msg { flex: 1 1 180px; }

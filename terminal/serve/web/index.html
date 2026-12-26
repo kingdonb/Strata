@@ -278,9 +278,10 @@
         <div class="st-field">
           <label class="st-label" for="api-key">API key <output>only if the server was started with one</output></label>
           <form id="key-form">
-            <input class="st-input" id="api-key" type="password" autocomplete="off" placeholder="Not needed" spellcheck="false">
+            <input class="st-input" id="api-key" type="password" autocomplete="off" placeholder="Not needed" spellcheck="false" aria-describedby="key-note">
             <button type="submit" class="st-btn st-btn--secondary" id="key-save">Save key</button>
           </form>
+          <span class="muted small" id="key-note" role="status"></span>
         </div>
         <div class="st-field">
           <label class="st-label" for="lang"><span data-i18n="settings.language">Language</span></label>
