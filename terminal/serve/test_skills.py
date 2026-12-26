@@ -40,7 +40,7 @@ def make_skill(folder: Path, name: str, body: str, description: str | None = Non
     return dir_
 
 
-def post_json(base: str, path: str, body: dict) -> tuple[int, dict]:
+def post_json(base: str, path: str, body: dict) -> tuple:
     req = urllib.request.Request(base + path, data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
     try:
@@ -49,6 +49,16 @@ def post_json(base: str, path: str, body: dict) -> tuple[int, dict]:
     except urllib.error.HTTPError as e:
         with e:
             return e.code, json.loads(e.read().decode())
+
+
+def get_json(base: str, path: str, headers=None) -> tuple:
+    req = urllib.request.Request(base + path, headers={"Accept": "application/json", **(headers or {})})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.status, json.loads(r.read().decode()), dict(r.headers.items())
+    except urllib.error.HTTPError as e:
+        with e:
+            return e.code, json.loads(e.read().decode()), dict(e.headers.items())
 
 
 def start_server(*scripts, skills=None):
@@ -101,6 +111,46 @@ class NoSkills(unittest.TestCase):
                     status, _ = post_json(base, "/v1/chat/completions",
                                           {"stream": False, "messages": [{"role": "user", "content": "check it"}]})
                     self.assertEqual(status, 200)
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+
+
+class Chat(unittest.TestCase):
+    """The skills route and the "strata_skills" field of the chat request."""
+
+    def test_get_skills(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d) / "skills"
+            make_skill(folder, "b-desc", "Beta body.", description="Beta skill")
+            make_skill(folder, "a-desc", "Alpha body.", description="Alpha skill")
+            make_skill(folder, "too-long", "x" * (64_000 + 1))
+            _, svc, httpd, base = start_server("ok", skills=folder)
+            try:
+                status, body, headers = get_json(base, "/skills")
+                self.assertEqual(status, 200)
+                self.assertEqual(body["limit"], 64_000)
+                self.assertEqual([s["name"] for s in body["skills"]], ["a-desc", "b-desc", "too-long"])
+                self.assertEqual(body["skills"][0],
+                                 {"name": "a-desc", "description": "Alpha skill", "size": 11})
+                self.assertNotIn("size", body["skills"][2])
+                self.assertEqual(body["skills"][2]["problem"], "too long: the limit is 64,000 bytes")
+                self.assertNotIn(str(folder), json.dumps(body))          # no disk path anywhere
+                svc.api_key = "k"                                        # with a key set, no access without it
+                status, _, _ = get_json(base, "/skills")
+                self.assertEqual(status, 401)
+                status, body, _ = get_json(base, "/skills", {"Authorization": "Bearer k"})
+                self.assertEqual(status, 200)
+                svc.api_key = None
+                svc.cors_origins = ["*"]                                 # no CORS header: the route is outside /v1/
+                status, _, headers = get_json(base, "/skills", {"Origin": "http://elsewhere.example"})
+                self.assertEqual(status, 200)
+                self.assertNotIn("Access-Control-Allow-Origin", headers)
+                svc.cors_origins = []
+                svc.skills = None                                        # no folder: the empty answer
+                status, body, _ = get_json(base, "/skills")
+                self.assertEqual(status, 200)
+                self.assertEqual(body, {"limit": 64_000, "skills": []})
             finally:
                 httpd.shutdown()
                 httpd.server_close()
