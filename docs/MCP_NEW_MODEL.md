@@ -1,164 +1,124 @@
-# Giving a new model its MCP tools
+# MCP tools for every model
 
-Every model you set up in Strata has its own settings. The MCP servers its chat can use are part of those settings.
-So when you onboard a new model, it starts with none of the tool servers your other models have. This page shows how
-to give it the same ones, and how to check that it worked.
+Write your MCP servers down once, in one file. Every model on this computer then has them: the ones you use now, a
+new one, another size, and the same model after an update.
 
-We found this on chudmax on 2026-12-04. chudmax is our Strata host: Ubuntu, one RTX 5060 Ti, the fork's Terminal
-0.2.26. Qwen3.8 and Inkling had our `chudmax-tickets` server. The new Qwen4-35B-A3B did not. Nothing was broken: the
-new model simply had a new settings file.
+- Linux and macOS: `~/.config/strata/mcp.json`
+- Windows: `%APPDATA%\Strata\mcp.json`
 
-## Why a new model has no tools
+Strata reads the file each time a model starts. It never writes or creates it.
 
-- Each model has a run config: `~/.local/share/strata/install/strata-<model>.json`. Qwen4's Compact build, for
-  example, is `strata-qwen4-35b-a3b-compact.json`.
-- The MCP servers are listed in that file under `"mcp_servers"`, and their limits under `"mcp"`. (The file format is
-  in [DETAILS.md, "Tools from MCP servers"](DETAILS.md#tools-from-mcp-servers).)
-- Each time `strata launch` starts a model, it copies them from that file into the launch's own settings
-  (`~/.local/state/strata/launch/<preset>.json`). The server reads them from there.
-- When `strata launch` sets up a model whose run config already exists, it keeps that file's MCP servers
-  (`terminal/strata_cli/launch/adopt.py`). Updates kept them too: on 2026-12-03, `strata update` and
-  `strata install --update` left all three of chudmax's run configs unchanged.
-- **A new model, or a new size of a model you already have, is a new file.** It starts with no `"mcp_servers"`.
+Earlier the servers belonged to each model's own settings, and a new model started with none. We copied them by hand
+for every model we set up on chudmax, our Strata host (first noted on 2026-12-04). You no longer need to.
 
-So this is a step for every model you onboard. It is also needed for every size: Qwen4's Balanced and Ultra builds
-each get their own file.
+## Write the file
 
-## The steps
+It has the same shape as Claude Desktop's `mcpServers` block:
 
-These are for a Terminal install on Linux or macOS. Run them on the machine that serves the model.
+```json
+{
+  "mcpServers": {
+    "tickets": {"url": "http://127.0.0.1:3000/mcp", "headers": {"Authorization": "Bearer <your key>"}},
+    "notes": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/home/me/notes"]}
+  },
+  "mcp": {"max_rounds": 16}
+}
+```
 
-### 1. Find the new model's run config, and the one to copy from
+`"mcp"` holds the limits and can be left out. All fields are in
+[DETAILS.md, "Tools from MCP servers"](DETAILS.md#tools-from-mcp-servers). You don't list Strata's own `strata`
+server: it is there without an entry.
 
-This lists every run config, newest first, with the MCP servers each one has:
+If an entry has `"headers"` or `"env"`, it often holds a key. Make the file yours only; Strata warns at the start when
+others can open it:
+
+```bash
+chmod 600 ~/.config/strata/mcp.json
+```
+
+Then start the model again. A model reads the file only when it starts.
+
+## Move the servers you have
+
+If a model you set up earlier has the servers in its run config, this writes them into the new file. It stops when the
+file is already there, and changes nothing in the run config. Set `FROM` to the run config that has them:
+
+```bash
+cd ~/.local/share/strata/install && FROM=strata-q2_0.json python3 - <<'EOF'
+import json, os
+src = json.load(open(os.environ["FROM"]))
+path = os.path.expanduser("~/.config/strata/mcp.json")
+os.makedirs(os.path.dirname(path), exist_ok=True)
+with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+    json.dump({"mcpServers": src.get("mcp_servers") or src["mcpServers"], "mcp": src.get("mcp") or {}}, f, indent=2)
+print(path)
+EOF
+```
+
+A model that still has its own entry keeps using its own. To see which run configs have one:
 
 ```bash
 cd ~/.local/share/strata/install && python3 - <<'EOF'
-import glob, json, os
-for p in sorted(glob.glob("strata-*.json"), key=os.path.getmtime, reverse=True):
+import glob, json
+for p in sorted(glob.glob("strata-*.json")):
     d = json.load(open(p))
-    print(p, d.get("model_name"), list(d.get("mcp_servers", {})), d.get("mcp"))
+    if isinstance(d, dict):
+        print(p, list(d.get("mcp_servers") or d.get("mcpServers") or {}))
 EOF
 ```
 
-On chudmax it showed:
+## One model that differs
 
-```
-strata-qwen4-35b-a3b-compact.json qwen4-35b-a3b-compact [] None
-strata-inkling-2-mini-sq-10.json inkling-2-mini-sq-10 ['chudmax-tickets'] {'max_rounds': 16}
-strata-q2_0.json qwen3.8-flash-next-q2_0 ['chudmax-tickets'] {'max_rounds': 16}
-strata-qwen36-q8_0.json qwen3.6-35b-a3b-q8_0 [] None
-```
+A model's run config (`~/.local/share/strata/install/strata-<model>.json`) has the last word for that model:
 
-The new model is the one at the top with `[]`.
+- An entry with the same name under `"mcp_servers"` replaces the shared one.
+- `"mcp_servers": {"tickets": {"disabled": true}}` leaves the shared `tickets` server out.
+- A value under `"mcp"` replaces the shared value.
 
-### 2. Back it up
+## A server in a Kubernetes cluster on the same computer
 
-```bash
-cd ~/.local/share/strata/install && cp -p strata-qwen4-35b-a3b-compact.json strata-qwen4-35b-a3b-compact.json.pre-tickets.bak
-```
+A program on a cluster's node can reach the cluster's services, but the computer's own DNS does not know their names.
+Give the entry the address of the cluster's DNS server as `"dns"`, and the service's full name in the `"url"`:
 
-### 3. Copy the servers in
-
-Set `FROM` to a config that has the servers, and `TO` to the new one. This copies `"mcp_servers"` and `"mcp"` and
-changes nothing else:
-
-```bash
-cd ~/.local/share/strata/install && FROM=strata-q2_0.json TO=strata-qwen4-35b-a3b-compact.json python3 - <<'EOF'
-import json, os
-src = json.load(open(os.environ["FROM"]))
-dst_path = os.environ["TO"]
-dst = json.load(open(dst_path))
-dst["mcp_servers"] = dict(src["mcp_servers"])
-if "mcp" in src:
-    dst["mcp"] = dict(src["mcp"])
-tmp = dst_path + ".tmp"
-json.dump(dst, open(tmp, "w"), indent=1)
-os.chmod(tmp, 0o600)
-os.replace(tmp, dst_path)
-print(dst_path, list(dst["mcp_servers"]), dst.get("mcp"))
-EOF
+```json
+{"mcpServers": {"tickets": {"url": "http://tickets.tools.svc.cluster.local:8080/mcp", "dns": "10.43.0.10"}}}
 ```
 
-- **The file is made readable by you only** (`0600`). An MCP entry with `"headers"` holds a key, so the new file
-  should be as private as the one you copied from.
-- **Updates keep it that way** from the first fork release after v0.2.29-mbp.rtx.1. Before that, setup rewrote a run config readable
-  by every user on the machine (`0664` on Ubuntu) when it updated a model, and its `.bak` copy too. If you updated
-  with an earlier release, check with `ls -l ~/.local/share/strata/install/` and make each config that holds a key
-  private again:
+- The full name is `<service>.<namespace>.svc.cluster.local`. The short forms work only inside the cluster.
+- `10.43.0.10` is the usual address with k3s, and `10.96.0.10` with kubeadm. To see yours:
+  `kubectl -n kube-system get service kube-dns`.
+- Strata asks for the address each time it connects. A service that was deleted and made again has a new address, and
+  Strata finds it.
+- Only this entry uses that DNS server. The computer's own DNS stays as it is.
 
-  ```bash
-  cd ~/.local/share/strata/install && for f in strata-*.json*; do grep -q '"headers"\|"api_key"' "$f" && chmod 600 "$f"; done
-  ```
-- **To copy one server**, not all of them, replace the `dst["mcp_servers"] = ...` line with
-  `dst.setdefault("mcp_servers", {})["chudmax-tickets"] = src["mcp_servers"]["chudmax-tickets"]`.
-- **You don't need to copy the built-in `strata` server.** On chudmax it was offered next to `chudmax-tickets`
-  without being listed in the run config.
+On chudmax (k3s) this reached our ticket server from a program on the host on 2026-12-26: 7 tools.
 
-### 4. Start the model again
+## Check that it worked
 
-The running model read its settings when it started, so it needs a restart. First check what is serving, then stop
-that preset by name:
-
-```bash
-strata launch --status
-```
-
-```bash
-strata launch --stop --preset "Compact 128K"
-```
-
-```bash
-strata launch --preset "Compact 128K" --no-tui --yes
-```
-
-Use your own preset's name; `strata launch --list-presets` lists them. Always stop by name. A bare
-`strata launch --stop` stops whatever is running, which may not be the model you meant.
-
-### 5. Check that it worked
-
-**The launch carries the servers.** The launch's settings file should now list them:
-
-```bash
-python3 -c "import json; d = json.load(open('$HOME/.local/state/strata/launch/compact-128k.json')); print(list(d.get('mcp_servers', {})), d.get('mcp'))"
-```
-
-**The server has started them.** `GET /mcp` on the model's server lists each MCP server, its state and its tools:
-
-```bash
-K=$(strata launch --show-key --preset "Compact 128K" | grep -o 'sk-strata-[A-Za-z0-9_-]*' | head -1)
-curl -s -H "Authorization: Bearer $K" http://127.0.0.1:8080/mcp | python3 -c "
-import json, sys
-for s in json.load(sys.stdin)['servers']:
-    print(s['name'], s['status'], s['transport'], s['error'], len(s['tools']), 'tools')"
-```
-
-On chudmax, after the restart:
+The start says which servers came from the file:
 
 ```
-chudmax-tickets ready http None 7 tools
-strata ready stdio None 9 tools
+[strata] MCP servers for every model, from /home/me/.config/strata/mcp.json: tickets, notes
+[strata] MCP server 'tickets': 7 tools (list_tickets, get_ticket, ...)
 ```
 
-`ready` with no error is what you want. A server that could not start says why in `error`.
+`GET /mcp` on the model's server lists each server with its state and its tools. The Monitor tab shows the same.
+`ready` with no error is what you want.
 
-**The chat uses them.** Open the chat page and ask something only the tool can answer, such as "list the open
-tickets". Each tool call shows as a small block in the chat.
+- **The file cannot be read:** the start stops and names the file. A model that came up without its tools would hide
+  the mistake.
+- **An address does not answer:** the model starts without these tools, and says so. Strata tries again when somebody
+  opens the page or asks something, at most every 30 seconds. So a server that starts later than Strata is found.
+- **A program does not start:** it is not tried again. Correct the entry and start the model again.
 
 ## Things to know
 
 - **Only requests that ask get the tools.** The web chat asks for them (`"strata_mcp": true`). An API client such as
   an editor or an agent sees the plain API and brings its own tools.
-- **The desktop app has its own place for this:** Models → your model → Expert settings → Add tool server. We have
-  not used that path; this page covers the Terminal.
-- **`strata serve --mcp-config FILE`** reads servers from one file in Claude Desktop's format. It is for running the
-  server by hand; `strata launch` uses the run config.
-- **MCP tools run with your user's rights,** and the model decides when to call them. Add only servers you trust.
-
-## Checklist for each new model
-
-1. Set up the model.
-2. Copy `"mcp_servers"` and `"mcp"` into its run config (steps 1 to 3).
-3. Restart it by preset name (step 4).
-4. Check `GET /mcp` shows each server `ready` (step 5).
-5. Repeat for each size of the model you set up.
+- **A page in front of another Strata** ([`--engine remote`](DETAILS.md#a-front-end-without-an-engine---engine-remote))
+  reads the file on its own computer.
+- **A strictly offline start (`--offline`) leaves the file out** and says so.
+- **`--mcp-config FILE`** names one more file, for a server you run by hand. Its entries come before all others.
+- **MCP tools run with your user's rights,** and the model decides when to call them. Add only servers you trust. When
+  the page can be reached from other devices, everybody who has its API key can use the tools: never serve without a
+  key there.
