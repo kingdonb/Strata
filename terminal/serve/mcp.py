@@ -801,59 +801,104 @@ def servers_from(block, where: str) -> dict[str, dict]:
             if not (isinstance(c, dict) and c.get("disabled") is True)}
 
 
-def settings_from(cfg: dict) -> dict:
-    """The run config's optional `"mcp"` block: timeout_s, max_result_chars, max_rounds, start_timeout_s, image_results,
-    builtin_strata."""
+def settings_from(cfg: dict, where: str = "config") -> dict:
+    """The optional `"mcp"` block of the run config (or of the file `where` names): timeout_s, max_result_chars,
+    max_rounds, start_timeout_s, image_results, builtin_strata."""
     out = {}
     for key, value in (cfg.get("mcp") or {}).items():
         number = isinstance(value, (int, float)) and not isinstance(value, bool)
         if key == "image_results":
             if not isinstance(value, bool):
-                raise SystemExit(f"[strata] config mcp.{key}={value!r}: expected a boolean")
+                raise SystemExit(f"[strata] {where} mcp.{key}={value!r}: expected a boolean")
             out[key] = value
         elif key in ("timeout_s", "start_timeout_s"):
             if not number or value <= 0:
-                raise SystemExit(f"[strata] config mcp.{key}={value!r}: expected a number of seconds > 0")
+                raise SystemExit(f"[strata] {where} mcp.{key}={value!r}: expected a number of seconds > 0")
             out[key] = float(value)
         elif key in ("max_result_chars", "max_rounds"):
             if not number or value != int(value) or value < 1:
-                raise SystemExit(f"[strata] config mcp.{key}={value!r}: expected a positive integer")
+                raise SystemExit(f"[strata] {where} mcp.{key}={value!r}: expected a positive integer")
             out[key] = int(value)
         elif key == "builtin_strata":
             if not isinstance(value, bool):
-                raise SystemExit(f"[strata] config mcp.{key}={value!r}: expected true or false")
+                raise SystemExit(f"[strata] {where} mcp.{key}={value!r}: expected true or false")
             out[key] = value
         else:
-            print(f"[strata] config mcp.{key}={value!r}: unknown key, ignored", flush=True)
+            print(f"[strata] {where} mcp.{key}={value!r}: unknown key, ignored", flush=True)
     return out
 
 
-def hub_from_config(cfg: dict, mcp_config_path: str | None = None, defaults: dict | None = None) -> McpHub | None:
+def shared_config():
+    """The MCP servers of every model on this computer: mcp.json beside the skills folder in the Strata settings folder
+    (~/.config/strata/mcp.json, %APPDATA%\\Strata\\mcp.json).  None when there is no home folder.  Never created."""
+    try:
+        from strata_control import profiles
+        return profiles.profile_dir().parent / "mcp.json"
+    except RuntimeError:                                   # Path.home() without a home folder
+        return None
+
+
+def _servers_file(path, where: str):
+    """(the file's servers block, the whole file) of a file in Claude Desktop's format; SystemExit naming it otherwise."""
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"[strata] {where}: {e}") from None
+    block = data.get("mcpServers", data.get("mcp_servers")) if isinstance(data, dict) else None
+    if block is None:
+        raise SystemExit(f"[strata] {where}: expected {{\"mcpServers\": {{...}}}}")
+    return block, data
+
+
+def _shared_servers(path) -> tuple[dict, set, dict]:
+    """(servers, every name written there, settings) of the shared file; all empty when there is none.  A damaged file
+    stops the start: a model that came up without its tools would hide it."""
+    if path is None or not os.path.lexists(path):
+        return {}, set(), {}
+    where = str(path)
+    block, data = _servers_file(path, where)
+    servers = servers_from(block, where)
+    if not isinstance(data.get("mcp") or {}, dict):
+        raise SystemExit(f"[strata] {where}: \"mcp\" must be an object")
+    if os.name != "nt":                                    # on Windows the mode bits do not decide who reads a file
+        from strata_control.private_config import holds_secret
+        if holds_secret(data) and os.stat(path).st_mode & 0o077:
+            print(f"[strata] WARNING: {where} holds the headers or the environment of an MCP server, often a key, and "
+                  f"other users of this computer can open it. Make it yours only: chmod 600 {where}", flush=True)
+    return servers, {str(n) for n in block}, settings_from(data, where)
+
+
+def hub_from_config(cfg: dict, mcp_config_path: str | None = None, defaults: dict | None = None,
+                    shared=None) -> McpHub | None:
     """The run config's `"mcp_servers"` (or `"mcpServers"`) plus the servers in the --mcp-config file (Claude
     Desktop's format: {"mcpServers": {...}}); a name in both takes the file's entry.  `defaults` (from serve/server.py:
     the built-in "strata" server) is added at the lowest precedence - any "strata" key the person wrote, even a
-    `disabled: true`, suppresses it, and so does `"mcp": {"builtin_strata": false}`.  None when there are none."""
-    servers = {}
-    provided = set()
+    `disabled: true`, suppresses it, and so does `"mcp": {"builtin_strata": false}`.  None when there are none.
+    `shared` (shared_config()) is the file every model reads: the run config's entry of the same name replaces the one
+    there, `"disabled": true` leaves it out for this model, and the run config's `"mcp"` values win one by one."""
+    from_shared, provided, shared_settings = _shared_servers(shared)
+    servers = dict(from_shared)
     for block in (cfg.get("mcp_servers"), cfg.get("mcpServers")):
         if isinstance(block, dict):
             provided.update(str(n) for n in block)
+            for name in block:                             # a disabled one too: this model does without it
+                servers.pop(str(name), None)
     servers.update(servers_from(cfg.get("mcp_servers"), "config mcp_servers"))
     servers.update(servers_from(cfg.get("mcpServers"), "config mcpServers"))
-    file_block = None
     if mcp_config_path:
-        try:
-            with open(mcp_config_path, encoding="utf-8-sig") as f:
-                data = json.load(f)
-        except (OSError, ValueError) as e:
-            raise SystemExit(f"[strata] --mcp-config {mcp_config_path}: {e}") from None
-        file_block = data.get("mcpServers", data.get("mcp_servers")) if isinstance(data, dict) else None
-        if file_block is None:
-            raise SystemExit(f"[strata] --mcp-config {mcp_config_path}: expected {{\"mcpServers\": {{...}}}}")
+        where = f"--mcp-config {mcp_config_path}"
+        file_block, _ = _servers_file(mcp_config_path, where)
         if isinstance(file_block, dict):
             provided.update(str(n) for n in file_block)
-        servers.update(servers_from(file_block, f"--mcp-config {mcp_config_path}"))
-    settings = settings_from(cfg)
+            for name in map(str, file_block):
+                if name in from_shared and servers.get(name) is from_shared[name]:
+                    del servers[name]                      # `"disabled": true` there leaves out the shared one as well
+        servers.update(servers_from(file_block, where))
+    settings = {**shared_settings, **settings_from(cfg)}
+    taken = [name for name, entry in from_shared.items() if servers.get(name) is entry]
+    if taken:
+        print(f"[strata] MCP servers for every model, from {shared}: {', '.join(taken)}", flush=True)
     if defaults and "strata" not in provided and settings.get("builtin_strata") is not False:
         if defaults.get("strata"):
             servers.setdefault("strata", defaults["strata"])
@@ -864,7 +909,7 @@ def hub_from_config(cfg: dict, mcp_config_path: str | None = None, defaults: dic
 
 if __name__ == "__main__":                               # python -m serve.mcp config.json: list what a config offers
     hub = hub_from_config(json.load(open(sys.argv[1], encoding="utf-8-sig")) if len(sys.argv) > 1 else {},
-                          sys.argv[2] if len(sys.argv) > 2 else None)
+                          sys.argv[2] if len(sys.argv) > 2 else None, shared=shared_config())
     if hub is None:
         sys.exit("no MCP servers configured")
     hub.start(wait=True)
