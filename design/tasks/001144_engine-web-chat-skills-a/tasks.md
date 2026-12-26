@@ -52,22 +52,23 @@ of a step comes before that step's code commit. Commit and push after every step
 
 ## Step 4 — `strata_skills` in `/v1/chat/completions`
 
-- [ ] Chat tests first (one class, table + `subTest`):
+- [x] Chat tests first (one class, table + `subTest`):
       `test_the_skill_starts_the_prompt_once`; `test_it_joins_the_clients_system_message` (string, list of parts,
       `developer`); `test_same_bytes_in_every_turn` (another order and duplicate names give the same prompt; turn 2's
       prompt starts with turn 1's); `test_refusals` (400 and no engine call for a wrong type, an unknown name, `../x`,
       a too-long file, too much together, `strata_prefix`, an empty message list — every sentence starts with
       `strata_skills`); `test_only_from_the_own_page` (415 for `text/plain`, 403 for a foreign `Origin`);
       `test_tokenize_refuses_the_field` (400 with a sentence)
-- [ ] `WithTools.test_the_skill_is_in_every_round` (two rounds and the limit round: the text once in each prompt;
+- [x] `WithTools.test_the_skill_is_in_every_round` (two rounds and the limit round: the text once in each prompt;
       harness from `serve.test_mcp`); `Remote.test_the_engine_host_reads_it_once` (front-end has the folder, host has
       none; the host's prompt holds the text once, `strata_skills` never in it, answer 200; harness from
-      `serve.test_remote` — do not import `ToolLoop`)
-- [ ] Then the code: `add_to_request(req, folder)` in `skills.py` (new dict, field stripped, validation order and merge
-      rules per `design.md`); the `_openai` hook after `svc.with_shared` (`server.py:10872`) with the `_own_page` gate
-      before it; the `_tokenize` refusal in the messages branch beside the `strata_mcp` one (`server.py:11324-11326`)
-- [ ] Run: `terminal/serve/test_skills.py`, then `test_mcp.py test_mcp_result_names.py test_remote.py test_server.py`;
-      record the counts. Commit (`test(serve): strata_skills in the chat`, then `feat(serve): skills in the prompt`)
+      `serve.test_remote` — `ToolLoop` not imported)
+- [x] Then the code: `add_to_request(req, folder)` in `skills.py` (new dict, field stripped, validation order and merge
+      rules per `design.md`); the `_openai` hook after `svc.with_shared` (`server.py:10880` in this checkout) with the
+      `_own_page` gate before it; the `_tokenize` refusal in the messages branch beside the `strata_mcp` one
+- [x] Run: `terminal/serve/test_skills.py` (15 passed, 31 subtests), then `test_mcp.py test_mcp_result_names.py
+      test_remote.py test_server.py` (670 passed, 1 skipped, 821 subtests). Commit (`test(serve): strata_skills in the
+      chat`, then `feat(serve): skills in the prompt`)
 
 ## Step 5 — CI, docs, PR
 
