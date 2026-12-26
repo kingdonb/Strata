@@ -107,6 +107,7 @@ jobs:
             terminal/serve/test_cascade3_kind.py \
             terminal/serve/test_cascade3_resume.py \
             terminal/serve/test_web_tool_rows.py \
+            terminal/serve/test_web_skills.py \
             terminal/serve/test_web_thinking_rounds.py \
             terminal/serve/test_web_follow.py \
             terminal/serve/test_frontend.py::PerRoundThinkingIsCarriedOntoTheRedesign \

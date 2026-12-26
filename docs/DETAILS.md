@@ -1092,6 +1092,11 @@ switch below is **off by default**; with all of them off the page behaves as it 
   waits and goes when the answer is done. *Interrupt*: the answer stops where it is, what was written stays and is marked
   interrupted, and your message goes at once; a tool that is running finishes first. Only one message waits, and **Take back**
   returns it to the box. Stop keeps a waiting message for you to send yourself.
+- **Skills.** Every skill the server offers gets a switch here (the list comes from the server's `GET /skills`; with no skills,
+  or every switch off, nothing changes). While a skill is on, every new chat follows it: the names go on the chat's first text
+  question, and a chat that has started keeps the skills it started with — turning a switch off never changes a chat that is
+  open. A chat that has started warns once when a skill is gone, too large or has grown past the 64,000-byte limit, and goes
+  on without it. An imported chat has no skills.
 
 An answer's ` ```svg ` or ` ```html ` block gets a **Preview** button. The code is drawn in a frame that is cut off from the page:
 an empty sandbox (no scripts, forms, popups or downloads, and no access to the page, its storage or the server), a policy inside
