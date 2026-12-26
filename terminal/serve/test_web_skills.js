@@ -58,9 +58,10 @@ function harness(opts = {}) {
   const $ = (id) => els[id] || (els[id] = id === "skills-list" ? makeListEl() : makeEl(id));
   const metadata = async (endpoint) => { calls.push(endpoint);
     if (endpoint !== "skills") return {ok: true, json: async () => ({})};
-    if (holdSkills) await new Promise((r) => held.push(r));
-    if (servedList === null) return {ok: false, status: 404};          // an older server: GET /skills is a 404
-    return {ok: true, json: async () => Array.isArray(servedList) ? {skills: servedList} : servedList}; };
+    const payload = servedList === null ? null : Array.isArray(servedList) ? {skills: servedList} : servedList;   // as it was asked for
+    if (holdSkills) { holdSkills = false; await new Promise((r) => held.push(r)); }   // holds one answer back
+    if (payload === null) return {ok: false, status: 404};             // an older server: GET /skills is a 404
+    return {ok: true, json: async () => payload}; };
   const held = [];
   let holdSkills = false;
   const docEl = {};
@@ -168,6 +169,22 @@ async function a_gone_skill_is_left_out_with_one_warning() {
   await h.ctxt.generateReply();
   assert.equal(h.toasts.length, 2);
   same(h.sent[2].strata_skills, ["b"]);
+  // two lost names are named together, in one toast
+  h.ctxt.messages = [{role: "user", text: "q3", skills: ["a", "x", "b"], time: 3}];
+  await h.ctxt.generateReply();
+  same(h.toasts.at(-1), ["warn", "Skill not available", "a, x: this chat goes on without them."]);
+}
+
+async function an_older_late_answer_is_dropped() {
+  const h = harness({served: [{name: "a", size: 10}]});
+  h.probe.hold();
+  const first = h.loadSkills();
+  h.probe.served = [{name: "b", size: 10}];
+  await h.loadSkills();
+  same(h.probe.skillsInfo, {skills: [{name: "b", size: 10}], limit: 64000});
+  h.probe.release();
+  await first;
+  same(h.probe.skillsInfo, {skills: [{name: "b", size: 10}], limit: 64000}, "the older answer is dropped by the version");
 }
 
 async function an_unknown_list_sends_all_names() {
@@ -354,8 +371,9 @@ async function the_page_pins() {
   assert.ok(reset.includes("skillsInfo = null;") && reset.includes("skillsVersion++") && reset.includes("renderSkills()"),
             "a model change forgets the list, raises the version and redraws");
   // the meta line reads the stored names the way the requests do, so a broken field cannot stop the page
-  assert.ok(cutOf(src, "function msgEl(", "// One MCP tool call").includes("StrataHistory.chatSkills([m], null).use"),
-            "msgEl reads the stored names with chatSkills");
+  const msgEl = cutOf(src, "function msgEl(", "// One MCP tool call");
+  assert.ok(msgEl.includes("StrataHistory.chatSkills([m], null).use") && msgEl.includes('sk.length ? ` · Skills: ${sk.join(", ")}` : ""'),
+            "msgEl reads the stored names with chatSkills and shows them");
   const css = readFileSync(path.join(__dirname, "web", "app.css"), "utf8");
   assert.ok(css.includes(".skill-row .st-toggle { flex: none; }") && /\.skill-row__text \{[^}]*min-width: 0/.test(css),
             "a long description does not squeeze the switch");
@@ -388,7 +406,7 @@ async function the_page_pins() {
 const cases = [names_live_on_the_first_text_question, store_and_branch_keep_them, no_skills_no_new_field,
   a_started_chat_keeps_its_skills, a_gone_skill_is_left_out_with_one_warning, an_unknown_list_sends_all_names,
   a_late_answer_keeps_the_clicks, too_many_bytes_never_block_a_chat, a_new_chat_warns_for_the_names_it_loses,
-  a_gone_skill_keeps_a_switch_to_turn_it_off, a_click_never_rebuilds_and_never_disables,
+  a_gone_skill_keeps_a_switch_to_turn_it_off, a_click_never_rebuilds_and_never_disables, an_older_late_answer_is_dropped,
   a_refused_list_is_reread_before_the_error, a_refused_skill_list_is_not_a_bad_picture, the_page_pins];
 (async () => {
   for (const fn of cases) { await fn(); console.log("ok - " + fn.name); }
