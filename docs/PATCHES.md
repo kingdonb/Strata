@@ -110,6 +110,10 @@ Read in the code of v0.2.44, and not tried unless it says so. Line numbers are v
 
 All on one RTX 5060 Ti 16 GB. The [session logs](chudmax-sessions/) have the commands and the misses.
 
+- **Muse Glimmer keeps chats in RAM (draft 11421 with its follow-up `2ebc7c4a4`):** it works here. Back to a chat of 93,696 tokens after a side request in
+  2.0 to 2.6 seconds instead of 61, with the same answer each time. The parked chat takes 571 MiB of RAM.
+  [The run](chudmax-sessions/2026-12-25.md#glimmers-third-research-chat-and-chats-kept-in-ram).
+
 - **Muse Glimmer, 256K context, reading in steps of 512 instead of 256:** 1,722 tokens a second instead of 1,241, for almost no extra memory. 11555 and 11064 are about this.
   One run, and a larger step may be better still: 11290 shows higher numbers on the same card with other settings.
 - **Muse Glimmer, `--draft-k 7`:** no clear win here. Plain text is faster. Repeating a file with one name changed was about 45% slower at temperature 1,
