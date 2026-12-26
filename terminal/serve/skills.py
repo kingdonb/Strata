@@ -15,6 +15,8 @@ from pathlib import Path
 
 MAX_BYTES = 64_000                                     # one SKILL.md, and all chosen bodies together
 
+_INTRO = "The person switched on these skills for this chat. Follow their instructions."
+
 _FRONT = re.compile(r"^---\n([\s\S]*?)\n---\n?")
 _DESCRIPTION = re.compile(r"^description:", re.I)
 
@@ -142,3 +144,57 @@ def listing(folder) -> dict:
             row["size"] = item["size"]
         rows.append(row)
     return {"limit": MAX_BYTES, "skills": rows}
+
+
+def add_to_request(req: dict, folder) -> dict:
+    """The request with the chosen skills' instructions merged into ONE system message at the start of the
+    conversation, and without the "strata_skills" field: the client's own dict and messages are not changed, and the
+    engine host behind a remote front-end never sees the field (the front-end forwards req["messages"]).  Every
+    refusal is a ValueError whose sentence starts with "strata_skills"; the handler answers it with a 400.
+
+    The names are NFC-normalized, deduplicated and sorted first, so the text is the same bytes whatever order a
+    client sends them in.  A name is only looked up in the dict find() built - it is never joined to a path."""
+    names = req.get("strata_skills")
+    out = {key: value for key, value in req.items() if key != "strata_skills"}
+    if names is None or names == []:
+        return out
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        raise ValueError("strata_skills: a list of skill names")
+    if req.get("strata_prefix") is not None:           # it numbers messages from the start; the skills come in front
+        raise ValueError("strata_skills: strata_prefix numbers messages from the start and the skills come in front - "
+                         "send the request without strata_prefix")
+    from serve.frontend import _object_list, require_messages   # here: serve.skills stays import-light
+    messages = _object_list(req.get("messages"), "messages")
+    require_messages(messages)                         # a skill must not hide an empty conversation
+    if folder is None:
+        raise ValueError("strata_skills: there is no skills folder on this server")
+    wanted = sorted({unicodedata.normalize("NFC", name) for name in names})
+    data = find(folder)
+    picked = []
+    for name in wanted:
+        item = data.get(name)
+        if item is None:
+            raise ValueError(f'strata_skills: there is no skill "{name}" on this server (GET /skills lists them)')
+        if "problem" in item:
+            raise ValueError(f'strata_skills: "{name}" is {item["problem"]}')
+        picked.append(item)
+    if sum(item["size"] for item in picked) > MAX_BYTES:    # the bodies; the headings do not count
+        raise ValueError("strata_skills: the chosen skills are more than 64,000 bytes together; switch some off")
+    parts = [_INTRO]
+    for name, item in zip(wanted, picked):
+        parts.append(f"## Skill: {name}")
+        parts.append(item["body"])
+    text = "\n\n".join(parts)
+    first = dict(messages[0])                          # a copy: the client's own objects stay as they are
+    if first.get("role") in ("system", "developer"):
+        content = first.get("content")
+        if isinstance(content, str):
+            first["content"] = f"{text}\n\n{content}" if content else text
+        elif isinstance(content, list):
+            first["content"] = [{"type": "text", "text": f"{text}\n\n"}, *content]
+        elif content is None:
+            first["content"] = text
+        else:                                          # a content type of its own: the handler's check answers it
+            return {**out, "messages": messages}
+        return {**out, "messages": [first, *messages[1:]]}
+    return {**out, "messages": [{"role": "system", "content": text}, *messages]}

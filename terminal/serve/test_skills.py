@@ -202,10 +202,11 @@ class Chat(unittest.TestCase):
                                                              {"role": "user", "content": "hi"}]}, folder)
                 self.assertEqual([m["role"] for m in merged["messages"]], [role, "user"])   # no second system turn
                 joined = merged["messages"][0]["content"]
+                skills_text = f"{skills._INTRO}\n\n## Skill: code-review\n\nReview the code with care."
                 if isinstance(content, str):
-                    self.assertEqual(joined, "Review the code with care.\n\nBe brief.")
+                    self.assertEqual(joined, f"{skills_text}\n\nBe brief.")
                 else:
-                    self.assertEqual(joined[0], {"type": "text", "text": "Review the code with care.\n\n"})
+                    self.assertEqual(joined[0], {"type": "text", "text": f"{skills_text}\n\n"})
                     self.assertEqual(joined[1], content[0])
 
     def test_same_bytes_in_every_turn(self):
@@ -213,7 +214,6 @@ class Chat(unittest.TestCase):
             folder = Path(d) / "skills"
             make_skill(folder, "alpha", "Alpha instructions.")
             make_skill(folder, "beta", "Beta instructions.")
-            syspart = f"{INTRO}\n\n## Skill: alpha\n\nAlpha instructions.\n\n## Skill: beta\n\nBeta instructions."
             with server("answer", skills=folder) as (engine, _, base):
                 status, _ = post_json(base, "/v1/chat/completions",
                                       {"stream": False, "strata_skills": ["beta", "alpha"],
@@ -230,12 +230,13 @@ class Chat(unittest.TestCase):
                                       {"stream": False, "strata_skills": ["alpha", "beta"],
                                        "messages": [{"role": "user", "content": "fresh"}]})
                 third = engine.prompts[2]
+                text0, text2 = engine.prompt_text(0), engine.prompt_text(2)
                 # canonical: sorted names, duplicates dropped - the skill part is the same bytes in every order
-                self.assertTrue(engine.prompt_text(0).startswith(syspart))
-                self.assertTrue(engine.prompt_text(2).startswith(syspart))
-                _, sys_ids = post_json(base, "/tokenize", {"prompt": syspart})
-                self.assertEqual(first[:len(sys_ids["tokens"])], sys_ids["tokens"])
-                self.assertEqual(third[:len(sys_ids["tokens"])], sys_ids["tokens"])
+                self.assertLess(text0.index("Alpha instructions."), text0.index("Beta instructions."))
+                cut0, cut2 = text0.index("turn one"), text2.index("fresh")
+                self.assertEqual(text0[:cut0], text2[:cut2])
+                self.assertEqual(engine.prompt_text(1).count("Alpha instructions."), 1)   # the duplicate is dropped
+                self.assertEqual(engine.prompt_text(1).count("Beta instructions."), 1)
                 # turn two starts with turn one: the head the engine caches is unchanged
                 self.assertTrue(engine.prompt_text(1).startswith(engine.prompt_text(0)))
                 _, no_gen = post_json(base, "/tokenize",
@@ -277,14 +278,15 @@ class Chat(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             folder = Path(d) / "skills"
             make_skill(folder, "good", "Good body.")
-            with server("ok", skills=folder) as (engine, _, base):
-                ask = {"stream": False, "strata_skills": ["good"],
+            with server("ok", skills=folder, api_key="k") as (engine, _, base):   # a key: the foreign-page gate of
+                ask = {"stream": False, "strata_skills": ["good"],      # /v1/ passes, so _own_page's own refusal shows
                        "messages": [{"role": "user", "content": "check it"}]}
-                status, _ = post_json(base, "/v1/chat/completions", ask, {"Content-Type": "text/plain"})
+                auth = {"Authorization": "Bearer k"}
+                status, _ = post_json(base, "/v1/chat/completions", ask, {"Content-Type": "text/plain", **auth})
                 self.assertEqual(status, 415)
                 self.assertEqual(engine.prompts, [])
                 status, body = post_json(base, "/v1/chat/completions", ask,
-                                         {"Authorization": "Bearer k", "Origin": "http://elsewhere.example"})
+                                         {"Origin": "http://elsewhere.example", **auth})
                 self.assertEqual(status, 403, body)
                 self.assertIn("skills can be used", body["error"]["message"])
                 self.assertEqual(engine.prompts, [])

@@ -10878,6 +10878,10 @@ def make_handler(svc: Service):
 
         def _openai(self, req):
             req = svc.with_shared(req, "openai")
+            if "strata_skills" in req:
+                if not self._own_page("skills can be used"):   # the strata_mcp rule: Strata's own page, JSON only
+                    return
+                req = skills.add_to_request(req, svc.skills)   # merges the skills, strips the field (serve/skills.py)
             if req.get("grammar") is not None:                # #10623: native engines have no GBNF grammar decoder; refuse loudly instead of silently generating unconstrained text
                 raise ValueError("grammar is not supported; use response_format with json_object or json_schema instead")
             ck = req.get("prompt_cache_key")                  # OpenAI: a string the client groups requests by: checked and otherwise ignored (a slot is chosen by what it holds of the prompt, never by a key)
@@ -11332,6 +11336,9 @@ def make_handler(svc: Service):
                 if req.get("strata_mcp") is True and svc.mcp is not None:
                     raise ValueError("strata_mcp is not counted: the MCP tools a chat request adds are not part of this "
                                      "count; send the request without it")
+                if req.get("strata_skills"):
+                    raise ValueError("strata_skills is not counted: the skill text a chat request adds is not part of "
+                                     "this count; send the request without it")
                 if tool_choice_of(req.get("tool_choice"))[0] == "none":
                     tools = None
                 force = svc.force_text(forced_call(req.get("tool_choice"), tools))
