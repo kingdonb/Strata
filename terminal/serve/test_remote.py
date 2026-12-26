@@ -21,6 +21,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from serve.frontend import CALL_END, CALL_START, Event, THINK_END, ChatTemplate, ToolCall  # noqa: E402
@@ -1219,6 +1220,23 @@ class LaunchFlags(unittest.TestCase):
         pattern = re.compile(r"\b(?:10|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d+\.\d+\b")
         for path in (ROOT / "serve" / "remote.py", Path(__file__)):
             self.assertIsNone(pattern.search(path.read_text(encoding="utf-8")), f"RFC1918 literal in {path.name}")
+
+
+class BuiltInToolsHearOfTheEngine(unittest.TestCase):
+    """The server's own start hands the engine's address and key to the built-in Strata tools (serve/mcp.py builtin_strata_server)."""
+
+    def started_with(self, *argv):
+        from serve import server as S
+        with mock.patch.object(S, "builtin_strata_server", side_effect=SystemExit) as start, self.assertRaises(SystemExit):
+            S._main([*argv, "--port", "0"])
+        return start.call_args.kwargs
+
+    def test_a_front_end_names_its_engine_without_what_stands_before_the_at_sign(self):
+        kw = self.started_with("--engine", "remote", "--engine-url", "http://user:secret@engine.example:8080", "--engine-api-key", "sk-e")
+        self.assertEqual((kw["engine_url"], kw["engine_key"]), ("http://engine.example:8080", "sk-e"))
+
+    def test_any_other_start_names_none(self):
+        self.assertIsNone(self.started_with("--engine", "mock")["engine_url"])
 
 
 if __name__ == "__main__":

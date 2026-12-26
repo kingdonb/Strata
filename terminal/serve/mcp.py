@@ -51,6 +51,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -70,7 +71,7 @@ def resolve_image_results(settings: dict, has_picture_reader: bool) -> bool:
     return value if isinstance(value, bool) else bool(has_picture_reader)
 
 
-def builtin_strata_server(root=None, *, config=None, port=None, api_key=None):
+def builtin_strata_server(root=None, *, config=None, port=None, api_key=None, engine_url=None, engine_key=None):
     """The default "strata" entry: the Strata folder's own MCP server (tools/strata_mcp.py beside serve/), so the
     engine's web chat can answer "is Strata running?" with nothing configured.  Derived from this process's own
     layout - `root` defaults to the folder serve/ lives in - so a trimmed runtime install without the file simply
@@ -80,7 +81,11 @@ def builtin_strata_server(root=None, *, config=None, port=None, api_key=None):
     which server started them (STRATA_MCP_HOST_*), so they name it as the chat's own server, read its config and
     log, and can ask it for its status when it wants a key.  With a config, the Strata folder the tools work in is
     the folder that config is in - where an installed Terminal keeps its models' configs, which is not the folder
-    the code is in."""
+    the code is in.
+
+    `engine_url` and `engine_key` are a front-end's (--engine remote). Unless the engine's address is
+    this computer's own (_is_this_computer), the tools are told it: they then offer strata_status only, and it asks
+    that engine."""
     root = Path(root) if root else Path(__file__).resolve().parent.parent
     script = root / "tools" / "strata_mcp.py"
     if not script.is_file():
@@ -96,10 +101,24 @@ def builtin_strata_server(root=None, *, config=None, port=None, api_key=None):
         env["STRATA_MCP_HOST_PORT"] = str(int(port))
     if api_key:
         env["STRATA_MCP_HOST_KEY"] = str(api_key)      # the child's environment only: never logged, never in a tool answer
+    if engine_url and not _is_this_computer(engine_url):
+        env["STRATA_MCP_HOST_ENGINE_URL"] = str(engine_url)
+        if (engine_key or "").strip():
+            env["STRATA_MCP_HOST_ENGINE_KEY"] = engine_key.strip()
     out = {"command": sys.executable, "args": args, "cwd": str(root)}
     if env:
         out["env"] = env
     return out
+
+
+def _is_this_computer(url: str) -> bool:
+    """Whether the address is localhost, 127.0.0.1 or the like: a front-end on the engine's own computer, where every tool is true."""
+    name = urllib.parse.urlsplit(url).hostname or ""
+    try:
+        address = ipaddress.ip_address(name)
+        return address.is_loopback or address.is_unspecified
+    except ValueError:
+        return name == "localhost"
 
 
 class McpError(RuntimeError):

@@ -42,6 +42,7 @@ import sys
 import threading
 import time
 import traceback
+import http.client
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -60,6 +61,9 @@ STATE_DIR = ".strata-mcp"                             # in the Strata folder (gi
 # Set by a Strata server that starts this file for its own web chat (serve/mcp.py builtin_strata_server): its port,
 # its config file and its API key.  With them the tools know which server is "the one this chat runs on".
 ENV_HOST_PORT, ENV_HOST_CONFIG, ENV_HOST_KEY = "STRATA_MCP_HOST_PORT", "STRATA_MCP_HOST_CONFIG", "STRATA_MCP_HOST_KEY"
+# Set too when that server is only the page in front of an engine on another computer (--engine remote): the engine's address and key.
+# The tools then run beside the page, not beside the engine, so this computer's models, logs and hardware are not the chat's.
+ENV_HOST_ENGINE_URL, ENV_HOST_ENGINE_KEY = "STRATA_MCP_HOST_ENGINE_URL", "STRATA_MCP_HOST_ENGINE_KEY"
 HOST_WORDS = ("the Strata server this chat runs on: it started these tools for its own chat, and it is the model "
               "that is answering now")
 
@@ -78,8 +82,10 @@ def host_from_env(environ=None) -> dict | None:
     if not raw.isdigit() or not 0 < int(raw) < 65536:
         return None
     cfg = (environ.get(ENV_HOST_CONFIG) or "").strip()
+    engine = (environ.get(ENV_HOST_ENGINE_URL) or "").strip().rstrip("/")
     return {"port": int(raw), "config": Path(cfg) if cfg and Path(cfg).is_file() else None,
-            "key": (environ.get(ENV_HOST_KEY) or "").strip() or None}
+            "key": (environ.get(ENV_HOST_KEY) or "").strip() or None,
+            **({"engine": {"url": engine, "key": (environ.get(ENV_HOST_ENGINE_KEY) or "").strip() or None}} if engine else {})}
 
 # What setup.py offers, used only when setup.py cannot be imported (the numbers are setup's MODELS / FAMILIES /
 # CONTEXTS; tools/test_strata_mcp.py checks they still match).
@@ -490,13 +496,16 @@ def http_json(url: str, method="GET", body=None, api_key=None, timeout=3.0):
     req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
     if api_key:
         req.add_header("Authorization", f"Bearer {api_key}")
+    # an engine on another computer is asked the way the chat's own requests go there (serve/remote.py): through the proxy, if one is set
+    opener = _OPENER if url.startswith("http://127.0.0.1:") else urllib.request.build_opener()
     try:
-        with _OPENER.open(req, timeout=timeout) as r:
-            raw = r.read()
-            status = r.status
-    except urllib.error.HTTPError as e:
-        raw, status = e.read(), e.code
-    except (OSError, ValueError):
+        try:
+            with opener.open(req, timeout=timeout) as r:
+                raw = r.read()
+                status = r.status
+        except urllib.error.HTTPError as e:
+            raw, status = e.read(), e.code
+    except (OSError, ValueError, http.client.HTTPException):
         return 0, None
     try:
         return status, json.loads(raw or b"null")
@@ -2971,11 +2980,11 @@ class Strata:
         with ThreadPoolExecutor(max_workers=min(8, len(ports))) as pool:
             return list(pool.map(lambda p: self.probe(p, deep), ports))
 
-    def probe(self, port: int, deep=True) -> dict | None:
+    def probe(self, port: int | None, deep=True, engine: dict | None = None) -> dict | None:
         """What answers on 127.0.0.1:port: a Strata server's facts, {"other": True} for something else, None for
-        nothing."""
-        base = f"http://127.0.0.1:{port}"
-        if not port_accepts(port):
+        nothing. With `engine` ({"url", "key"}, port None) the same of an engine on another computer."""
+        base = engine["url"] if engine else f"http://127.0.0.1:{port}"
+        if not engine and not port_accepts(port):
             self._non_strata_ports.discard(port)
             return None
         st, health = http_json(base + "/health", timeout=self.health_timeout)
@@ -2990,7 +2999,7 @@ class Strata:
                 "api_key_required": bool(health.get("api_key"))}
         if not deep:
             return info
-        key = self.api_key_for(port)
+        key = engine["key"] if engine else self.api_key_for(port)    # another computer never gets a key of this one's configs
         st, v1 = http_json(base + "/v1/status", api_key=key, timeout=self.health_timeout)
         if st == 200 and isinstance(v1, dict):
             info["engine_version"] = v1.get("engine")
@@ -3603,6 +3612,16 @@ GPUS_PATTERN = r"all|\d{1,2}(,\d{1,2}){1,7}"
 MODEL_ID_PATTERN = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}"
 
 
+# The one tool of a page whose engine is on another computer (Tools.defs): every other one works on this computer's files and programs.
+STATUS_ELSEWHERE = {
+    "name": "strata_status", "title": "Strata status",
+    "description": "Which model does this chat run on, and how is it doing? The engine runs on another computer. Reports its address, model, "
+                   "context, engine version, busy or idle, the speed of its last request, and that computer's graphics card and memory "
+                   "in use. It does not know which other models are installed there. Read-only.",
+    "inputSchema": {"type": "object", "additionalProperties": False, "properties": {}},
+    "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}}
+
+
 def tool_defs(models: dict, families: dict, contexts: list) -> list:
     port = {"type": "integer", "minimum": 1024, "maximum": 65535,
             "description": "the server's port (default: the installed model's port, usually 8080)"}
@@ -3787,6 +3806,8 @@ class Tools:
         self.s = strata
 
     def defs(self) -> list:
+        if (self.s.host or {}).get("engine"):
+            return [STATUS_ELSEWHERE]
         models, families, contexts = self.s.tables()[:3]
         return tool_defs({**{name: {} for name in self.s.own_size_names() if name not in models}, **models}, families, contexts)
 
@@ -3862,8 +3883,26 @@ class Tools:
         return {"summary": f"{found}; your files are not changed.", "scan": result}
 
     # ---- strata_status
+    def status_elsewhere(self, engine: dict) -> dict:
+        """strata_status when the engine is on another computer: what the engine itself says, and nothing about this one."""
+        info = self.s.probe(None, engine=engine)
+        if info is None or info.get("other"):
+            what = "does not answer" if info is None else "is not what answers"
+            return {"summary": f"The engine of this chat runs on another computer and {what} at {engine['url']}. The page itself works; "
+                               "a person has to look at the engine on its own computer", "running": []}
+        del info["port"]
+        if "note" in info:
+            info["note"] = ("the engine does not take the key this page was started with (STRATA_ENGINE_API_KEY), so its version, speed and "
+                            "graphics card are not known")
+        info.update(this_chat=True, started_by="a person, on the engine's own computer; it cannot be stopped or changed from this chat")
+        state = "" if "busy" not in info else ", busy" if info["busy"] else ", idle"
+        return {"summary": f"Strata is running on another computer, at {info['url']}: {info.get('model')}{state} (this is the model this chat "
+                           "runs on)" + (" (model unloaded; the next request loads it)" if info.get("loaded") is False else ""), "running": [info]}
+
     def strata_status(self, port=None, hardware=True) -> dict:
         s = self.s
+        if (s.host or {}).get("engine"):
+            return self.status_elsewhere(s.host["engine"])
         s.reap()
         servers = [info for info in s.probe_many(s.ports(port)) if info is not None]
         tracked = s.tracked_server()
@@ -4740,6 +4779,11 @@ INSTRUCTIONS = ("Strata runs a large AI model (Qwen3.8-Flash-Next, a mixture of 
                 "strata_start, strata_stop, strata_logs for problems, strata_connect_info to point other apps at it.")
 
 
+INSTRUCTIONS_ELSEWHERE = ("Strata runs the AI model of this chat on another computer; this page only passes the chat on to it. strata_status says "
+                          "which model it is, whether it is busy, and how fast it answered last. Installing, starting, stopping or changing "
+                          "a model is not possible from here: a person does it on the engine's computer.")
+
+
 class McpServer:
     def __init__(self, strata: Strata, out=None):
         self.strata = strata
@@ -4790,7 +4834,8 @@ class McpServer:
             return self.result(rid, {"protocolVersion": self.protocol,
                                      "capabilities": {"tools": {"listChanged": False}},
                                      "serverInfo": {"name": "strata", "title": "Strata", "version": VERSION},
-                                     "instructions": INSTRUCTIONS + self.host_words()})
+                                     "instructions": INSTRUCTIONS_ELSEWHERE if (self.strata.host or {}).get("engine")
+                                     else INSTRUCTIONS + self.host_words()})
         if method == "ping":
             return self.result(rid, {})
         if method == "tools/list":
