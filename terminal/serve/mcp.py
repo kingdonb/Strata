@@ -36,12 +36,16 @@ if sys.platform == "win32":
 import collections
 import base64
 import hashlib
+import http.client
+import ipaddress
 from pathlib import Path
 import json
 import os
 import re
 import shutil
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -56,6 +60,7 @@ PROTOCOL = "2025-06-18"               # the MCP revision Strata asks for; the se
 # image_results: None = not set in the config, which means on when the loaded model has a picture reader (#2343, the owner's rule
 # that every picture-capable model reads pictures by default); true / false in the config decide it (resolve_image_results)
 DEFAULTS = {"timeout_s": 60.0, "max_result_chars": 20000, "max_rounds": 8, "start_timeout_s": 120.0, "image_results": None}
+RETRY_S = 30.0    # an address that did not answer is tried again when the tools are asked for, at most this often
 
 
 def resolve_image_results(settings: dict, has_picture_reader: bool) -> bool:
@@ -335,6 +340,99 @@ class StdioTransport:
             pass
 
 
+def _dns_address(dns) -> tuple[str, int]:
+    """("10.43.0.10", 53) from "10.43.0.10" or "10.43.0.10:53"; ValueError for anything else."""
+    if not isinstance(dns, str):
+        raise ValueError("not a text")
+    host, colon, port = dns.partition(":")
+    number = int(port) if colon else 53
+    if not 0 < number < 65536:
+        raise ValueError("no such port")
+    return str(ipaddress.IPv4Address(host)), number
+
+
+def lookup(name: str, dns: str, timeout: float = 2.0) -> str:
+    """The IPv4 address of `name`, asked at the DNS server `dns` and not at this computer's own; OSError without one."""
+    try:
+        return str(ipaddress.ip_address(name.strip("[]")))   # an address already
+    except ValueError:
+        pass
+    ident = os.urandom(2)
+    question = b"".join(bytes([len(part)]) + part for part in name.rstrip(".").encode("idna").split(b".")) + b"\0\0\x01\0\x01"
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.connect(_dns_address(dns))                       # connected: only that server's packets arrive
+        for _ in range(2):                                 # a packet can be lost
+            s.send(ident + b"\x01\0\0\x01" + b"\0\0" * 3 + question)
+            end = time.monotonic() + timeout
+            while (left := end - time.monotonic()) > 0:
+                s.settimeout(left)
+                try:
+                    data = s.recv(4096)
+                except TimeoutError:
+                    break
+                except OSError as e:
+                    raise OSError(f"the DNS server {dns} did not answer: {e}") from None
+                if data[:2] == ident:
+                    try:
+                        address = _address_in(data)
+                    except (IndexError, struct.error):
+                        raise OSError(f"the DNS server {dns} sent an answer that cannot be read") from None
+                    code = data[3] & 15                    # 0: it knows the name, 3: there is no such name
+                    if address is None:
+                        raise OSError(f"the DNS server {dns} does not know {name}" if code == 3 else
+                                      f"the DNS server {dns} has no IPv4 address for {name}" if code == 0 else
+                                      f"the DNS server {dns} could not answer for {name} (code {code})")
+                    return address
+    raise OSError(f"the DNS server {dns} did not answer")
+
+
+def _address_in(data: bytes) -> str | None:
+    """The first IPv4 address in a DNS answer (RFC 1035)."""
+    def after_name(i):
+        while data[i]:
+            if data[i] >= 0xC0:                            # a pointer to an earlier name ends this one
+                return i + 2
+            i += data[i] + 1
+        return i + 1
+    questions, answers = struct.unpack_from("!HH", data, 4)
+    at = 12
+    for _ in range(questions):
+        at = after_name(at) + 4
+    for _ in range(answers):
+        at = after_name(at)
+        kind, _, _, size = struct.unpack_from("!HHIH", data, at)
+        at += 10
+        if kind == 1 and size == 4 and len(data) >= at + 4:
+            return socket.inet_ntoa(data[at:at + 4])
+        at += size
+    return None
+
+
+def opener(dns: str | None):
+    """urllib's urlopen; with `dns`, one whose connections go to the address that DNS server gives for the host name.
+    It is looked up for each connection, so a service that was made anew is found.  The Host header and the TLS check
+    keep the name, and no proxy is used: it would not know the name either."""
+    if not dns:
+        return urllib.request.urlopen
+
+    def connection(kind):
+        def make(host, **more):
+            c = kind(host, **more)
+            c._create_connection = lambda address, *rest, **named: socket.create_connection(
+                (lookup(address[0], dns), address[1]), *rest, **named)
+            return c
+        return make
+
+    class Http(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(connection(http.client.HTTPConnection), req)
+
+    class Https(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(connection(http.client.HTTPSConnection), req)
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), Http, Https).open
+
+
 class HttpTransport:
     """A server at an address (Streamable HTTP): every message is a POST; the answer is JSON or an event stream that
     carries it.  The session id the server hands out at `initialize` rides on every later request."""
@@ -343,6 +441,7 @@ class HttpTransport:
     def __init__(self, name: str, cfg: dict):
         self.name, self.url = name, str(cfg["url"])
         self.headers = {str(k): str(v) for k, v in (cfg.get("headers") or {}).items()}
+        self.open = opener(cfg.get("dns"))
         self.session = None
         self.protocol = None                             # sent as MCP-Protocol-Version once negotiated
         self.next_id = 0
@@ -368,7 +467,7 @@ class HttpTransport:
         try:
             req = urllib.request.Request(self.url, data=json.dumps(msg, ensure_ascii=False).encode("utf-8"),
                                          headers=self._headers(), method="POST")
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with self.open(req, timeout=timeout) as r:
                 if r.headers.get("Mcp-Session-Id"):
                     self.session = r.headers["Mcp-Session-Id"]
                 if slot is None:                         # a notification: 202, nothing to read
@@ -395,7 +494,7 @@ class HttpTransport:
             body = ""
             try:
                 body = e.read(65536).decode("utf-8", "replace")
-            except OSError:
+            except (OSError, http.client.HTTPException):
                 pass
             detail = body[:300]
             gone = bool(self.session) and (e.code == 404 or (e.code == 400 and _session_gone_text(body)))
@@ -405,7 +504,7 @@ class HttpTransport:
             if slot is None:
                 raise err from None
             slot.error = err
-        except (OSError, ValueError, McpError) as e:
+        except (OSError, ValueError, McpError, http.client.HTTPException) as e:   # the last: an answer cut off, or no HTTP at all
             err = e if isinstance(e, McpError) else McpError(f"could not reach {self.url}: {e}")
             if slot is None:
                 raise err from None
@@ -465,7 +564,7 @@ class HttpTransport:
             return
         try:                                             # end the session on the server (it may not allow that)
             req = urllib.request.Request(self.url, headers=self._headers(), method="DELETE")
-            urllib.request.urlopen(req, timeout=3).close()
+            self.open(req, timeout=3).close()
         except (OSError, ValueError):
             pass
 
@@ -484,10 +583,16 @@ class McpServer:
         self.transport = None
         self.lock = threading.Lock()
         self.last_start = 0.0
+        self.said = None                 # the failure printed last: tried again, the same one is not printed again
 
     def start(self) -> bool:
         with self.lock:
             return self._start()
+
+    def start_again(self) -> None:
+        with self.lock:
+            if self.status != "ready":   # a call may have started it while this waited for the lock
+                self._start()
 
     def _start(self) -> bool:
         if self.transport is not None:
@@ -517,16 +622,19 @@ class McpServer:
                 cursor = page.get("nextCursor")
                 if not cursor:
                     break
-            self.tools, self.status = tools, "ready"
+            self.tools, self.status, self.said = tools, "ready", None
             names = ", ".join(x["name"] for x in tools[:8]) + (", ..." if len(tools) > 8 else "")
             print(f"[strata] MCP server {self.name!r}: {len(tools)} tool{'s' * (len(tools) != 1)}"
                   f"{' (' + names + ')' if tools else ''}", flush=True)
             return True
         except McpError as e:
+            self.last_start = time.monotonic()             # the pause counts from here: a server that hangs has one too
             self.status, self.error, self.tools = "failed", str(e), []
             t.close()
-            print(f"[strata] MCP server {self.name!r} did not start: {e}. Its tools are left out; the chat works "
-                  "without them.", flush=True)
+            if self.said != self.error:
+                print(f"[strata] MCP server {self.name!r} did not start: {e}. Its tools are left out; the chat works "
+                      "without them." + (" It is tried again later." if self.kind == "http" else ""), flush=True)
+            self.said = self.error
             return False
 
     def call(self, tool: str, arguments: dict, timeout: float, cancel=None) -> dict:
@@ -553,11 +661,13 @@ class McpServer:
                 if attempt == 2:
                     raise
             except McpError as e:
-                if not t.alive():
+                if self.transport is t and not t.alive():  # not when another call has started it anew meanwhile
                     self.status, self.error = "stopped", str(e)
                 raise
 
     def close(self):
+        if self.kind == "http" and self.status == "starting":
+            return                       # a try holds the lock, up to start_timeout_s, and there is no session to end
         with self.lock:
             if self.transport is not None:
                 self.transport.close()
@@ -640,6 +750,7 @@ class McpHub:
         self.servers = {name: McpServer(name, cfg, self.settings) for name, cfg in servers.items()}
         self.threads: list[threading.Thread] = []
         self._routes: dict[str, tuple[McpServer, str]] = {}
+        self._retry_lock = threading.Lock()
 
     def start(self, wait: bool = False):
         """Start every server on its own thread (npx may download a package first: that must not delay the chat)."""
@@ -656,9 +767,20 @@ class McpHub:
         for t in self.threads:
             t.join(None if end is None else max(0.0, end - time.monotonic()))
 
+    def _retry_failed(self) -> None:
+        """Try the addresses that did not answer again, on their own threads: the server may only have been late (a
+        computer that starts, a container that is replaced).  A program is not tried: it fails the same way each time,
+        and npx could download a package for each try."""
+        with self._retry_lock:
+            for s in self.servers.values():
+                if s.kind == "http" and s.status == "failed" and time.monotonic() - s.last_start >= RETRY_S:
+                    s.status = "starting"                # seen at once: one try at a time, and the page asks again
+                    threading.Thread(target=s.start_again, daemon=True, name=f"mcp-{s.name}").start()
+
     def routes(self) -> dict[str, tuple[McpServer, str]]:
         """tool name the model sees -> (server, the tool's own name).  A server that stopped after it was ready keeps
         its tools here: a call starts it again."""
+        self._retry_failed()
         out = {}
         for s in self.servers.values():
             if s.status not in ("ready", "stopped"):
@@ -760,6 +882,12 @@ def _check_server(name, cfg, where) -> dict:
                              "Strata speaks Streamable HTTP - most servers offer it at /mcp")
         if not isinstance(cfg.get("headers") or {}, dict):
             raise SystemExit(f"[strata] {where}: MCP server {name!r}: \"headers\" must be an object")
+        if cfg.get("dns") is not None:
+            try:
+                _dns_address(cfg["dns"])
+            except ValueError:
+                raise SystemExit(f"[strata] {where}: MCP server {name!r}: \"dns\" must be the address of a DNS server, "
+                                 f"such as \"10.43.0.10\" (got {cfg['dns']!r})") from None
         return cfg
     if not isinstance(cfg.get("command"), str) or not cfg["command"].strip():
         raise SystemExit(f"[strata] {where}: MCP server {name!r} needs \"command\" (a program to start) or \"url\"")
@@ -780,59 +908,104 @@ def servers_from(block, where: str) -> dict[str, dict]:
             if not (isinstance(c, dict) and c.get("disabled") is True)}
 
 
-def settings_from(cfg: dict) -> dict:
-    """The run config's optional `"mcp"` block: timeout_s, max_result_chars, max_rounds, start_timeout_s, image_results,
-    builtin_strata."""
+def settings_from(cfg: dict, where: str = "config") -> dict:
+    """The optional `"mcp"` block of the run config (or of the file `where` names): timeout_s, max_result_chars,
+    max_rounds, start_timeout_s, image_results, builtin_strata."""
     out = {}
     for key, value in (cfg.get("mcp") or {}).items():
         number = isinstance(value, (int, float)) and not isinstance(value, bool)
         if key == "image_results":
             if not isinstance(value, bool):
-                raise SystemExit(f"[strata] config mcp.{key}={value!r}: expected a boolean")
+                raise SystemExit(f"[strata] {where} mcp.{key}={value!r}: expected a boolean")
             out[key] = value
         elif key in ("timeout_s", "start_timeout_s"):
             if not number or value <= 0:
-                raise SystemExit(f"[strata] config mcp.{key}={value!r}: expected a number of seconds > 0")
+                raise SystemExit(f"[strata] {where} mcp.{key}={value!r}: expected a number of seconds > 0")
             out[key] = float(value)
         elif key in ("max_result_chars", "max_rounds"):
             if not number or value != int(value) or value < 1:
-                raise SystemExit(f"[strata] config mcp.{key}={value!r}: expected a positive integer")
+                raise SystemExit(f"[strata] {where} mcp.{key}={value!r}: expected a positive integer")
             out[key] = int(value)
         elif key == "builtin_strata":
             if not isinstance(value, bool):
-                raise SystemExit(f"[strata] config mcp.{key}={value!r}: expected true or false")
+                raise SystemExit(f"[strata] {where} mcp.{key}={value!r}: expected true or false")
             out[key] = value
         else:
-            print(f"[strata] config mcp.{key}={value!r}: unknown key, ignored", flush=True)
+            print(f"[strata] {where} mcp.{key}={value!r}: unknown key, ignored", flush=True)
     return out
 
 
-def hub_from_config(cfg: dict, mcp_config_path: str | None = None, defaults: dict | None = None) -> McpHub | None:
+def shared_config():
+    """The MCP servers of every model on this computer: mcp.json beside the skills folder in the Strata settings folder
+    (~/.config/strata/mcp.json, %APPDATA%\\Strata\\mcp.json).  None when there is no home folder.  Never created."""
+    try:
+        from strata_control import profiles
+        return profiles.profile_dir().parent / "mcp.json"
+    except RuntimeError:                                   # Path.home() without a home folder
+        return None
+
+
+def _servers_file(path, where: str):
+    """(the file's servers block, the whole file) of a file in Claude Desktop's format; SystemExit naming it otherwise."""
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"[strata] {where}: {e}") from None
+    block = data.get("mcpServers", data.get("mcp_servers")) if isinstance(data, dict) else None
+    if block is None:
+        raise SystemExit(f"[strata] {where}: expected {{\"mcpServers\": {{...}}}}")
+    return block, data
+
+
+def _shared_servers(path) -> tuple[dict, set, dict]:
+    """(servers, every name written there, settings) of the shared file; all empty when there is none.  A damaged file
+    stops the start: a model that came up without its tools would hide it."""
+    if path is None or not os.path.lexists(path):
+        return {}, set(), {}
+    where = str(path)
+    block, data = _servers_file(path, where)
+    servers = servers_from(block, where)
+    if not isinstance(data.get("mcp") or {}, dict):
+        raise SystemExit(f"[strata] {where}: \"mcp\" must be an object")
+    if os.name != "nt":                                    # on Windows the mode bits do not decide who reads a file
+        from strata_control.private_config import holds_secret
+        if holds_secret(data) and os.stat(path).st_mode & 0o077:
+            print(f"[strata] WARNING: {where} holds the headers or the environment of an MCP server, often a key, and "
+                  f"other users of this computer can open it. Make it yours only: chmod 600 {where}", flush=True)
+    return servers, {str(n) for n in block}, settings_from(data, where)
+
+
+def hub_from_config(cfg: dict, mcp_config_path: str | None = None, defaults: dict | None = None,
+                    shared=None) -> McpHub | None:
     """The run config's `"mcp_servers"` (or `"mcpServers"`) plus the servers in the --mcp-config file (Claude
     Desktop's format: {"mcpServers": {...}}); a name in both takes the file's entry.  `defaults` (from serve/server.py:
     the built-in "strata" server) is added at the lowest precedence - any "strata" key the person wrote, even a
-    `disabled: true`, suppresses it, and so does `"mcp": {"builtin_strata": false}`.  None when there are none."""
-    servers = {}
-    provided = set()
+    `disabled: true`, suppresses it, and so does `"mcp": {"builtin_strata": false}`.  None when there are none.
+    `shared` (shared_config()) is the file every model reads: the run config's entry of the same name replaces the one
+    there, `"disabled": true` leaves it out for this model, and the run config's `"mcp"` values win one by one."""
+    from_shared, provided, shared_settings = _shared_servers(shared)
+    servers = dict(from_shared)
     for block in (cfg.get("mcp_servers"), cfg.get("mcpServers")):
         if isinstance(block, dict):
             provided.update(str(n) for n in block)
+            for name in block:                             # a disabled one too: this model does without it
+                servers.pop(str(name), None)
     servers.update(servers_from(cfg.get("mcp_servers"), "config mcp_servers"))
     servers.update(servers_from(cfg.get("mcpServers"), "config mcpServers"))
-    file_block = None
     if mcp_config_path:
-        try:
-            with open(mcp_config_path, encoding="utf-8-sig") as f:
-                data = json.load(f)
-        except (OSError, ValueError) as e:
-            raise SystemExit(f"[strata] --mcp-config {mcp_config_path}: {e}") from None
-        file_block = data.get("mcpServers", data.get("mcp_servers")) if isinstance(data, dict) else None
-        if file_block is None:
-            raise SystemExit(f"[strata] --mcp-config {mcp_config_path}: expected {{\"mcpServers\": {{...}}}}")
+        where = f"--mcp-config {mcp_config_path}"
+        file_block, _ = _servers_file(mcp_config_path, where)
         if isinstance(file_block, dict):
             provided.update(str(n) for n in file_block)
-        servers.update(servers_from(file_block, f"--mcp-config {mcp_config_path}"))
-    settings = settings_from(cfg)
+            for name in map(str, file_block):
+                if name in from_shared and servers.get(name) is from_shared[name]:
+                    del servers[name]                      # `"disabled": true` there leaves out the shared one as well
+        servers.update(servers_from(file_block, where))
+    settings = {**shared_settings, **settings_from(cfg)}
+    taken = [name for name, entry in from_shared.items() if servers.get(name) is entry]
+    if taken:
+        print(f"[strata] MCP servers for every model, from {shared}: {', '.join(taken)}", flush=True)
     if defaults and "strata" not in provided and settings.get("builtin_strata") is not False:
         if defaults.get("strata"):
             servers.setdefault("strata", defaults["strata"])
@@ -843,7 +1016,7 @@ def hub_from_config(cfg: dict, mcp_config_path: str | None = None, defaults: dic
 
 if __name__ == "__main__":                               # python -m serve.mcp config.json: list what a config offers
     hub = hub_from_config(json.load(open(sys.argv[1], encoding="utf-8-sig")) if len(sys.argv) > 1 else {},
-                          sys.argv[2] if len(sys.argv) > 2 else None)
+                          sys.argv[2] if len(sys.argv) > 2 else None, shared=shared_config())
     if hub is None:
         sys.exit("no MCP servers configured")
     hub.start(wait=True)

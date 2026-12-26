@@ -370,7 +370,7 @@ from serve.frontend import (CALL_END, CALL_START, FUNC_END, FUNC_START, THINK_EN
                             forced_call, images_of, literal_tags, mark_json_literals, mark_think_literals, openai_to_messages, require_messages,
                             tool_choice_of, unmark_think_literals, thinking_enabled, WRITTEN_CALLS,
                             continuation_of, CONTINUE_KEY)
-from serve.mcp import McpCancelled, builtin_strata_server, hub_from_config, resolve_image_results  # noqa: E402
+from serve.mcp import McpCancelled, builtin_strata_server, hub_from_config, resolve_image_results, shared_config  # noqa: E402
 from serve import appendlog  # noqa: E402
 from serve.hy4_flash_pictures import Hy4FlashPictures
 from serve import runconfig  # noqa: E402
@@ -12531,7 +12531,12 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
               f"Check {label}.",
               file=sys.stderr, flush=True)
         return 2
-    hub = hub_from_config(cfg, a.mcp_config, defaults={"strata": strata_default} if strata_default else None)   # before the minutes of loading: a bad entry stops here
+    shared_mcp = shared_config()                         # the servers of every model (~/.config/strata/mcp.json)
+    if a.offline and shared_mcp is not None and os.path.lexists(shared_mcp):   # written for all models, not for this start: left out, not refused
+        print(f"[strata] --offline: the MCP servers in {shared_mcp} are left out", flush=True)
+        shared_mcp = None
+    hub = hub_from_config(cfg, a.mcp_config, defaults={"strata": strata_default} if strata_default else None,
+                          shared=shared_mcp)               # before the minutes of loading: a bad entry stops here
     try:
         skills_folder = skills.skills_dir()              # before loading: a bad STRATA_SKILLS_DIR stops here too
     except ValueError as e:
