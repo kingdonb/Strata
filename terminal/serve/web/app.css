@@ -449,6 +449,9 @@ h2.card-title .st-icon { width: 18px; height: 18px; color: var(--st-ink-muted); 
 #skills-list { display: grid; gap: 10px; }
 .skill-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
 .skill-row .st-toggle { flex: none; }
+.skill-row .st-toggle:disabled { opacity: .45; cursor: not-allowed; }
+.skill-row strong { font-weight: inherit; }
+#skills-note { margin: 0; }
 .skill-row__text { overflow-wrap: anywhere; min-width: 0; }
 .skill-row__note { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .st-drawer .toggle-row { gap: 14px; }

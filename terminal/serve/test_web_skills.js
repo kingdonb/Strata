@@ -318,6 +318,15 @@ async function a_click_never_rebuilds_and_never_disables() {
   h.probe.served = [{name: "beta", size: 10}, {name: "big", problem: "too long for the server"}, {name: "gamma", size: 30}];
   await h.loadSkills();                                // a late answer rebuilds the list
   same(h.probe.focused, ["beta"], "the focus is back on the button with the same data-skill");
+  // saved as off: when the drawer opens again with the very same list, a skill with a problem cannot be switched on again
+  const p = harness({served: [{name: "big", problem: "too long for the server"}], settings: {skills: ["big"]}});
+  p.ctxt.loadDrawer(p.ctxt.settings);
+  await p.loadSkills();
+  const its = () => p.els["skills-list"].querySelectorAll("button[role=switch]")[0];
+  p.els["skills-list"].onclick({target: {closest: its}});
+  assert.ok(!its().disabled && its().attrs["aria-checked"] === "false", "switched off, and still usable");
+  p.ctxt.loadDrawer({...p.ctxt.settings, skills: []});
+  assert.equal(its().disabled, true, "now it is off for good");
 }
 
 async function a_refused_list_is_reread_before_the_error() {

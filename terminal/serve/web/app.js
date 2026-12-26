@@ -1213,7 +1213,7 @@ function renderSkills() {
   const rows = skills.concat([...skillsHeld].filter((n) => !skills.some((s) => s.name === n)).map((name) => ({name, ghost: true})));
   $("skills-group").hidden = !rows.length;
   if (!rows.length) { skillsDrawn = ""; return; }
-  const sig = JSON.stringify(rows.map((s) => [s.name, s.description || "", s.problem || "", s.size || 0, !!s.ghost]));
+  const sig = JSON.stringify(rows.map((s) => [s.name, s.description || "", s.problem || "", s.size || 0, !!s.ghost, skillLocked(s)]));
   const list = $("skills-list");
   if (sig !== skillsDrawn) {
     const had = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.skill : null;
@@ -1223,15 +1223,16 @@ function renderSkills() {
   }                                                 // a late answer redraws the rows from drawerSkills
   for (const b of list.querySelectorAll("button[role=switch]")) b.setAttribute("aria-checked", String(drawerSkills.has(b.dataset.skill)));
 }
+// a skill with a problem cannot be switched on; one that was on when the drawer opened can still be switched off
+const skillLocked = (s) => !!s.problem && !drawerSkills.has(s.name) && !skillsHeld.has(s.name);
 function skillRow(s) {
   const note = s.ghost ? "not on this server now" : s.problem ? s.problem : (s.description || "");
   const head = s.ghost || s.problem ? "" : ` <span class="muted small">· ${esc(fileSize(s.size))}</span>`;
-  const held = skillsHeld.has(s.name);                // a row that was on when the drawer opened stays usable
   const off = !drawerSkills.has(s.name);
   return `<div class="skill-row"><span class="skill-row__text"><strong dir="auto">${esc(s.name)}</strong>${head}` +
     `<span class="skill-row__note muted small" dir="auto" title="${esc(note)}">${esc(note)}</span></span>` +
     `<button type="button" class="st-toggle" role="switch" data-skill="${esc(s.name)}" aria-label="${esc(s.name)}"` +
-    ` aria-checked="${!off}"${s.problem && off && !held ? " disabled" : ""}></button></div>`;
+    ` aria-checked="${!off}"${skillLocked(s) ? " disabled" : ""}></button></div>`;
 }
 $("skills-list").onclick = (e) => {
   const b = e.target.closest("button[role=switch]");
