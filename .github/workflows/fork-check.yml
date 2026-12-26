@@ -84,7 +84,8 @@ jobs:
         run: node --test app/host/tests/gate-strata-tools.test.mjs
       - name: Python packages for the tests
         run: python -m pip install -r terminal/requirements.txt -r terminal/requirements-dev.txt
-      # The three test_web_*.py files and one class of test_frontend.py pin the fork's per-round thinking on the web page.
+      # The three test_web_*.py files and one class of test_frontend.py pin the fork's per-round thinking on the web page;
+      # terminal/serve/test_web_skills.py is about the skill switches (the page half of skills).
       # TruncateHistoryThinkingBridge is the fork's too; the other classes of test_frontend.py are upstream's and not run.
       - name: The fork's own tests (Cascade-3 control and serving, the Wolf train, the fork's run configs, the web page)
         env:
@@ -107,6 +108,7 @@ jobs:
             terminal/serve/test_cascade3_kind.py \
             terminal/serve/test_cascade3_resume.py \
             terminal/serve/test_web_tool_rows.py \
+            terminal/serve/test_web_skills.py \
             terminal/serve/test_web_thinking_rounds.py \
             terminal/serve/test_web_follow.py \
             terminal/serve/test_frontend.py::PerRoundThinkingIsCarriedOntoTheRedesign \
@@ -116,6 +118,7 @@ jobs:
             terminal/serve/test_muse_history_as_written.py \
             terminal/serve/test_muse_kind.py \
             terminal/serve/test_remote.py \
+            terminal/serve/test_skills.py \
             terminal/serve/test_server.py::SilentEngine \
             terminal/serve/test_intel_serve_sampling_keys.py \
             tools/test_cascade3_reference.py \

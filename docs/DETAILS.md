@@ -10,7 +10,7 @@ New here? Start with the [README](../README.md). Installing is in [INSTALL.md](I
 
 > **On this page:** [Quick start](#quick-start) · [Speed](#speed-measured) · [Which model?](#which-model) ·
 > [Windows](#windows) · [Linux](#linux) · [Memory modes](#memory-modes) · [Sharing the GPU](#sharing-the-gpu-with-other-programs-optional) ·
-> [API](#using-it) · [MCP tools](#tools-from-mcp-servers) · [MCP server](#manage-strata-from-your-ai-assistant-mcp-server) ·
+> [API](#using-it) · [MCP tools](#tools-from-mcp-servers) · [Skills](#skills-for-the-web-chat) · [MCP server](#manage-strata-from-your-ai-assistant-mcp-server) ·
 > [Images](#images-vision) · [Speed settings](#speed-settings) · [CPU workers](#cpu-workers-and-thread-placement) ·
 > [Per-card defaults](#rtx-30-series-sm_86-and-tesla-p100-sm_60-bitwise-decode-switches-on-by-default) ·
 > [Troubleshooting](#troubleshooting) · [How it works](#how-it-works) · [Credits](#credits-and-licenses) ·
@@ -497,6 +497,7 @@ The server listens on `http://127.0.0.1:8080` (`--port` in setup, or edit the ru
 | The same for Prometheus with vLLM's metric names | `GET /metrics` with `Accept: text/plain` or `?format=prometheus` |
 | Request totals in llama-server's metric names | `GET /metrics/prometheus` |
 | The MCP servers, their state and tools ([below](#tools-from-mcp-servers)) | `GET /mcp` |
+| The skills a chat can use ([below](#skills-for-the-web-chat)) | `GET /skills` |
 | API request monitor ([below](#api-request-monitor)) | `GET /api-monitor`, `GET /api/requests` |
 
 `POST /v1/completions` takes one string `prompt` verbatim, including special tokens, and returns the raw
@@ -835,6 +836,9 @@ strata serve --profile strata-<model>.json --engine remote --engine-url http://c
   the `STRATA_ENGINE_API_KEY` environment variable): it sends `Authorization: Bearer ...` on every delegated call.
   The token is read once at start, kept in memory, never written to a file or a plan, and never printed. Your users
   still authenticate against the front-end's own `--api-key` and Host/CORS settings (above).
+  When the upstream refuses that token, or none is set, the front-end's log says so once: at its start, or at the first
+  request when the engine came up later. Every delegated request then fails with a 502 that names the variable (a chat
+  or Responses stream: with an error in the stream). A 401 is always about the key the user sent to the front-end.
 - **What stays on the front-end:** the web UI, the MCP hub — `--mcp-config` tools are discovered and run here, so
   the engine host never needs to reach your MCP servers — the Host-header guard, the request monitor and `/metrics`.
   Tool results that would save a picture are off: the engine host could not read a file saved on the front-end.
@@ -855,7 +859,7 @@ Nothing pretends. When the resident server is down, the front-end says so; it ne
 | Asked | Engine answers | Engine down |
 | --- | --- | --- |
 | `GET /health` | `200` `"ok"` with an `engine` block | `200` `"degraded"`, the failure in the `engine` block |
-| the three generation routes | the upstream's answer, its status and error body on its errors | **503** |
+| the three generation routes | the upstream's answer, its status and error body on its errors (its 401 becomes a 502, see above) | **503** |
 | `POST /v1/completions` | **400**, not delegated | **400**, not delegated |
 | `/v1/models`, `/props`, `/slots`, token counts | the upstream's lists | **503** |
 | `/metrics` | ... `strata:engine_up 1` | still answered, `strata:engine_up 0` |
@@ -1092,6 +1096,13 @@ switch below is **off by default**; with all of them off the page behaves as it 
   waits and goes when the answer is done. *Interrupt*: the answer stops where it is, what was written stays and is marked
   interrupted, and your message goes at once; a tool that is running finishes first. Only one message waits, and **Take back**
   returns it to the box. Stop keeps a waiting message for you to send yourself.
+- **Skills.** Every skill the server offers gets a switch here (the list comes from the server's `GET /skills`; with no skills,
+  or every switch off, nothing changes). While a skill is on, every new chat follows it: the names go on the chat's first text
+  question, and a chat that has started keeps the skills it started with — turning a switch off never changes a chat that is
+  open. A chat warns once when a skill is gone, too large or has grown past the skills' byte limit (the server's own, else
+  64,000) — a new chat too, at its first question — and goes on without it. A chosen skill the server does not list any more
+  keeps its row, marked "not on this server now", until it is switched off. Rewinding to the first question and sending it
+  again starts the chat anew, with the switches as they are then. An imported chat has no skills.
 
 An answer's ` ```svg ` or ` ```html ` block gets a **Preview** button. The code is drawn in a frame that is cut off from the page:
 an empty sandbox (no scripts, forms, popups or downloads, and no access to the page, its storage or the server), a policy inside
@@ -1247,6 +1258,51 @@ computer; after saving, it is shown masked.
 **Security.** MCP tools run on your PC with your user's rights, and the model decides when to call them, also because of what
 it reads (a web page or file can contain instructions). Give a filesystem server only the folders it needs, prefer read-only
 tools and add only servers you trust. If Strata is reachable from other devices, set an API key.
+
+## Skills for the web chat
+
+A skill is a short text with standing instructions for the model: how you like your answers, how a job is done in your house,
+which words to avoid. You write it once, as a file, and switch it on in the web page's **Chat settings**. Every new chat then
+follows it, also when the model uses [tools](#tools-from-mcp-servers). Nothing is switched on by itself.
+
+**Add one.** Make a folder with the skill's name in the skills folder, and put a file `SKILL.md` in it:
+
+| System | Skills folder |
+|---|---|
+| Linux, Mac | `~/.config/strata/skills` |
+| Windows | `%APPDATA%\Strata\skills` |
+
+For example `~/.config/strata/skills/short-answers/SKILL.md`:
+
+```markdown
+---
+name: short-answers
+description: Short answers in plain words.
+---
+Answer in at most five sentences. Use plain words. If you are not sure, say so.
+```
+
+The page reads the folder again each time you open Chat settings; no restart is needed. The folder is the same for every model
+and stays when Strata is updated. To use another one, set `STRATA_SKILLS_DIR` to its full path before you start Strata.
+
+- The skill's name is the **name of its folder**. The `description` is shown next to the switch. The text below the second `---` is
+  what the model reads. The lines between the two `---` may be left out.
+- One `SKILL.md`, and all skills of a chat together, may have up to 64,000 bytes. A longer one is listed as too long and cannot be used.
+  A skill takes room in the context of every chat that uses it.
+- Links to folders are followed, so one folder can serve several programs that read `SKILL.md` files.
+- If you edit a skill, the chats that use it follow the new text from their next question on. Strata then reads each of those chats
+  again once from the start.
+- Only `SKILL.md` is read. Other files in the folder, for example `scripts/`, are not read, run or sent.
+- The page can only read skills. Adding, changing and deleting is done in the folder.
+- The desktop app has its own skills in another folder.
+
+**Put nothing secret in a skill.** Everyone who can open the page can switch it on and have the model read it out.
+
+For other programs: `GET /skills` answers `{"limit": 64000, "skills": [{"name", "description", "size"}]}`; a skill that cannot be used
+has `problem` instead of `size`. A request to `/v1/chat/completions` names its skills with `"strata_skills": ["short-answers"]`. Strata
+puts their text in front of the request's system message, always in the same order. An unknown name is a 400, and so is
+`strata_skills` together with `strata_prefix`. As with `strata_mcp`, a page of another site cannot use it. A request without the field
+is not changed.
 
 ## Manage Strata from your AI assistant (MCP server)
 

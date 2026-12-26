@@ -13,6 +13,7 @@ function harness(){
  let term="stop",done=true;
  const ctxt={messages:[],busy:null,health:{family:"qwen4",model:"test-ultra"},settings:{temperature:0,thinking:"high",mcp:false},
   mcpInfo:{tools:0},thinkingForFamily:v=>v,renderChat(){},appendReply:()=>({}),refreshAfterReply(){},$:()=>({lastElementChild:{}}),
+  chatSkillNames:()=>[],
   AbortController,TextEncoder,TextDecoder,performance,setTimeout:()=>1,clearTimeout(){},window:{addEventListener(){},removeEventListener(){}},document:{addEventListener(){},removeEventListener(){}},
   setBusy(){},paintLive(){},projectionLoaded:()=>false,headers:()=>({}),requestAnimationFrame:()=>1,cancelAnimationFrame(){},
   updateAssistant(){},scrollDown(){},saveChat(){},settlePending(){},toast(){},fmt:String,tr:(_k,s)=>s,userText:m=>m.text,

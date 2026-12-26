@@ -425,6 +425,7 @@ from serve import remote as remote_api  # noqa: E402
 from serve.remote import RemoteEngine, UpstreamError, UpstreamUnreachable  # noqa: E402,F401
 from serve import muse_vision
 from serve import images as images_api  # noqa: E402
+from serve import skills  # noqa: E402
 
 
 # Opt-in "reasoning_soft_landing": true.  Whatever set the budget (the config, the request, POST /settings, or the
@@ -5685,6 +5686,7 @@ class Service:
         self.status_lock = threading.Lock()
         self.admission_changed = threading.Condition(self.status_lock)
         self.mcp = None                                  # serve/mcp.py's McpHub when MCP servers are configured
+        self.skills = None                               # the skills folder (serve/skills.py) when there is one
         self.offline = False                             # no image URL fetch or MCP subprocess in strict local mode
         self.telemetry_key = ""                         # optional read-only key, valid only on /v1/telemetry
         # sharing the GPU with other programs (all off by default): unload the engine after this many idle seconds,
@@ -9034,10 +9036,16 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
             tools = None
             system_end = next((index for index, message in enumerate(messages)
                                if message.get("role") not in ("system", "developer")), len(messages))
-            messages.insert(system_end, {"role": "system", "content":
-                f"The tool-use limit of {max_rounds} rounds has been reached. No tools are available for this final "
-                "reply. Answer the user's original request in their language using the results already obtained. "
-                "Explain any gaps in the available evidence. Do not request or emit further tool calls."})
+            note = (f"The tool-use limit of {max_rounds} rounds has been reached. No tools are available for this final "
+                    "reply. Answer the user's original request in their language using the results already obtained. "
+                    "Explain any gaps in the available evidence. Do not request or emit further tool calls.")
+            if system_end and getattr(svc, "nemochonk", False):   # its template writes only the last system message: one, with both
+                own = messages[system_end - 1]
+                text = own.get("content") or ""
+                messages[system_end - 1] = {**own, "content": f"{text}\n\n{note}" if isinstance(text, str) else
+                                            [*text, {"type": "text", "text": f"\n\n{note}"}]}
+            else:
+                messages.insert(system_end, {"role": "system", "content": note})
             yield "mcp", {"event": "limit", "max_rounds": max_rounds}
         try:
             ids, thinking, max_new = svc.prepare(messages, tools, kw, max_req, cancel=cancel)
@@ -9994,6 +10002,12 @@ def make_handler(svc: Service):
                 if self._authorized():
                     self._json(200, svc.mcp.status() if svc.mcp else {"servers": [], "tools": 0})
                 return
+            if path == "/skills":
+                # the skills the chat can be given (serve/skills.py): the same access rule as /mcp, and, the route
+                # staying outside /v1/, no CORS headers for it (_cors adds those to /v1/* only)
+                if self._authorized():
+                    self._json(200, skills.listing(svc.skills))
+                return
             if path == "/v1/mcp/tools":                      # the chat's ask mode: the same tools as OpenAI schemas
                 if self._authorized():
                     self._json(200, svc.mcp.openai_tools() if svc.mcp else [])
@@ -10870,6 +10884,10 @@ def make_handler(svc: Service):
 
         def _openai(self, req):
             req = svc.with_shared(req, "openai")
+            if "strata_skills" in req:
+                if not self._own_page("skills can be used"):   # the strata_mcp rule: Strata's own page, JSON only
+                    return
+                req = skills.add_to_request(req, svc.skills)   # merges the skills, strips the field (serve/skills.py)
             if req.get("grammar") is not None:                # #10623: native engines have no GBNF grammar decoder; refuse loudly instead of silently generating unconstrained text
                 raise ValueError("grammar is not supported; use response_format with json_object or json_schema instead")
             ck = req.get("prompt_cache_key")                  # OpenAI: a string the client groups requests by: checked and otherwise ignored (a slot is chosen by what it holds of the prompt, never by a key)
@@ -11324,6 +11342,9 @@ def make_handler(svc: Service):
                 if req.get("strata_mcp") is True and svc.mcp is not None:
                     raise ValueError("strata_mcp is not counted: the MCP tools a chat request adds are not part of this "
                                      "count; send the request without it")
+                if req.get("strata_skills"):
+                    raise ValueError("strata_skills is not counted: the skill text a chat request adds is not part of "
+                                     "this count; send the request without it")
                 if tool_choice_of(req.get("tool_choice"))[0] == "none":
                     tools = None
                 force = svc.force_text(forced_call(req.get("tool_choice"), tools))
@@ -12511,6 +12532,13 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
               file=sys.stderr, flush=True)
         return 2
     hub = hub_from_config(cfg, a.mcp_config, defaults={"strata": strata_default} if strata_default else None)   # before the minutes of loading: a bad entry stops here
+    try:
+        skills_folder = skills.skills_dir()              # before loading: a bad STRATA_SKILLS_DIR stops here too
+    except ValueError as e:
+        ap.error(str(e))
+    if os.environ.get("STRATA_SKILLS_DIR") and not os.path.isdir(skills_folder):   # Path.is_dir() raises for a locked one
+        print(f"[strata] skills: STRATA_SKILLS_DIR={skills_folder} is not a folder this server can open; "
+              "going on without skills", flush=True)
     if a.offline and (hub is not None or cfg.get("before_load") or a.before_load):
         ap.error("--offline requires MCP servers and before_load commands to be disabled in this profile")
     if a.offline:
@@ -12647,6 +12675,8 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
               + (f" (model {engine.model_name})" if engine.model_name else "")
               + ("" if engine.last_error is None else
                  f"; it did not answer its health probe: {engine.last_error}"), flush=True)
+        if engine.last_error is None:
+            engine.check_key()                          # prints one WARNING when the engine refuses this front-end's key
         print("[strata] this front-end serves the web UI, the MCP tools and the API; generation, models, "
               "props, slots and token counts are delegated", flush=True)
     else:
@@ -12976,6 +13006,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         if svc.shared:
             print("[strata] other apps use the Chat settings: " +
                   ", ".join(f"{k}={v}" for k, v in svc.shared.items()), flush=True)
+    svc.skills = skills_folder                           # outside the hub block: skills need no MCP servers
     if hub is not None:
         import atexit
         svc.mcp = hub
