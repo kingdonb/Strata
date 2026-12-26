@@ -834,10 +834,11 @@ strata serve --profile strata-<model>.json --engine remote --engine-url http://c
   shown.
 - **The upstream's key:** when the resident server runs with `--api-key`, give the front-end `--engine-api-key` (or
   the `STRATA_ENGINE_API_KEY` environment variable): it sends `Authorization: Bearer ...` on every delegated call.
-  When that key is missing or wrong, the front-end says so at its start, and every request fails with a 502 (a stream:
-  with an error in the stream) that names the variable. A 401 is always about the key the user sent.
   The token is read once at start, kept in memory, never written to a file or a plan, and never printed. Your users
   still authenticate against the front-end's own `--api-key` and Host/CORS settings (above).
+  When the upstream refuses that token, or none is set, the front-end's log says so once: at its start, or at the first
+  request when the engine came up later. Every delegated request then fails with a 502 that names the variable (a chat
+  or Responses stream: with an error in the stream). A 401 is always about the key the user sent to the front-end.
 - **What stays on the front-end:** the web UI, the MCP hub — `--mcp-config` tools are discovered and run here, so
   the engine host never needs to reach your MCP servers — the Host-header guard, the request monitor and `/metrics`.
   Tool results that would save a picture are off: the engine host could not read a file saved on the front-end.
@@ -858,7 +859,7 @@ Nothing pretends. When the resident server is down, the front-end says so; it ne
 | Asked | Engine answers | Engine down |
 | --- | --- | --- |
 | `GET /health` | `200` `"ok"` with an `engine` block | `200` `"degraded"`, the failure in the `engine` block |
-| the three generation routes | the upstream's answer, its status and error body on its errors | **503** |
+| the three generation routes | the upstream's answer, its status and error body on its errors (its 401 becomes a 502, see above) | **503** |
 | `POST /v1/completions` | **400**, not delegated | **400**, not delegated |
 | `/v1/models`, `/props`, `/slots`, token counts | the upstream's lists | **503** |
 | `/metrics` | ... `strata:engine_up 1` | still answered, `strata:engine_up 0` |

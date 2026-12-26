@@ -12675,9 +12675,8 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
               + (f" (model {engine.model_name})" if engine.model_name else "")
               + ("" if engine.last_error is None else
                  f"; it did not answer its health probe: {engine.last_error}"), flush=True)
-        refused = engine.key_problem() if engine.last_error is None else None
-        if refused:
-            print(f"[strata] WARNING: {refused}", flush=True)
+        if engine.last_error is None:
+            engine.check_key()                          # prints one WARNING when the engine refuses this front-end's key
         print("[strata] this front-end serves the web UI, the MCP tools and the API; generation, models, "
               "props, slots and token counts are delegated", flush=True)
     else:

@@ -29,6 +29,7 @@ whose stream closes without its end marker is the same failure, never a finished
 """
 from __future__ import annotations
 
+import http.client
 import json
 import queue
 import threading
@@ -62,7 +63,7 @@ def is_remote(svc) -> bool:
 def redact(url: str) -> str:
     """The URL without any userinfo (a key in the address is never printed anywhere)."""
     parts = urlsplit(url)
-    return urlunsplit((parts.scheme, parts.netloc.split("@", 1)[-1], parts.path, "", ""))
+    return urlunsplit((parts.scheme, parts.netloc.rsplit("@", 1)[-1], parts.path, "", ""))
 
 
 class UpstreamError(RuntimeError):
@@ -110,7 +111,8 @@ class RemoteEngine:
 
     def __init__(self, url: str, api_key: str = "", silence_s: float = 300.0):
         self.url = url.strip().rstrip("/")
-        self.api_key = api_key or ""
+        self.api_key = (api_key or "").strip()          # a key read from a file ends with a line end; so are the server's own trimmed
+        self.key_warned = False                         # the log says once that the engine refuses the key
         self.silence_s = silence_s                      # the idle-read watchdog, as engine_silence_s is for a local engine
         self.max_context = 0
         self.batch = 1
@@ -175,15 +177,13 @@ class RemoteEngine:
     def reachable(self) -> bool:
         return self.probe() is not None
 
-    def key_problem(self) -> str | None:
-        """The sentence for the start when the engine refuses this front-end's key (/health answers without one)."""
+    def check_key(self) -> None:
+        """Ask once for something that needs the key (/health does not), so that the log names a refused one at the
+        start and not at a person's first question.  Any other failure is left to the health probe and the requests."""
         try:
             http_json(self, "/v1/models", timeout=PROBE_TIMEOUT_S)
-        except EngineKeyRefused as e:
-            return str(e)
-        except UpstreamError:                           # down, or busy: the health probe and the requests say that
+        except UpstreamError:
             pass
-        return None
 
     def learn_props(self, props: dict) -> None:
         """What the /props proxy saw: the engine's slots and context."""
@@ -233,14 +233,20 @@ def http_json(engine: RemoteEngine, path: str, body: dict | None = None, timeout
         except Exception:                               # noqa: BLE001 - the body is best-effort
             pass
         raise _status_error(engine, e.code, raw) from None
-    except (urllib.error.URLError, OSError, ValueError) as e:
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:
         raise UpstreamUnreachable(f"the engine at {engine.redacted_url()} did not answer: "
                                   f"{type(e).__name__}") from None
     return status, _json_of(raw)
 
 
 def _status_error(engine: RemoteEngine, code: int, raw: bytes) -> UpstreamStatus:
-    return EngineKeyRefused(engine) if code == 401 else UpstreamStatus(code, _json_of(raw), _body_message(raw, code))
+    if code != 401:
+        return UpstreamStatus(code, _json_of(raw), _body_message(raw, code))
+    refused = EngineKeyRefused(engine)
+    if not engine.key_warned:                           # at the start, or later when the engine came up after it
+        engine.key_warned = True
+        print(f"[strata] WARNING: {refused}", flush=True)
+    return refused
 
 
 def _json_of(raw):
@@ -294,7 +300,7 @@ class _UpstreamStream:
             except Exception:                           # noqa: BLE001
                 pass
             raise _status_error(self.engine, e.code, raw) from None
-        except (urllib.error.URLError, OSError, ValueError) as e:
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:
             raise UpstreamUnreachable(f"the engine at {self.engine.redacted_url()} did not answer: "
                                       f"{type(e).__name__}") from None
         self._thread = threading.Thread(target=self._read, daemon=True, name="strata-remote-read")

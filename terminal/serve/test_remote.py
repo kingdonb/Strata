@@ -512,7 +512,8 @@ class UpstreamAuth(unittest.TestCase):
         chat = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 16}
         asks = {"chat": ("/v1/chat/completions", chat), "messages": ("/v1/messages", chat),
                 "responses": ("/v1/responses", {"input": "hi"}), "count": ("/v1/messages/count_tokens", chat),
-                "models": ("/v1/models", None), "props": ("/props", None)}
+                "messages, streamed": ("/v1/messages", {**chat, "stream": True}),       # the count is asked first
+                "models": ("/v1/models", None), "props": ("/props", None), "slots": ("/slots", None)}
         for base, key, why in ((self.bad_base, None, "the one it was started with is wrong"),
                                (self.none_base, "the-persons-key", "none is set")):
             for what, (path, body) in asks.items():
@@ -526,17 +527,19 @@ class UpstreamAuth(unittest.TestCase):
                         said = json.loads(e.read().decode())["error"]["message"]
                         self.assertEqual(e.code, 502, said)
                     self.assertIn(why, said)
+                    self.assertIn("Your own key is not the problem", said)
                     self.assertIn("STRATA_ENGINE_API_KEY", said)
                     self.assertNotIn("not-the-key", said)
-            with self.subTest(what="a streamed chat, what the page asks for", why=why):   # its error is in the stream
-                request = urllib.request.Request(base + "/v1/chat/completions", data=json.dumps({**chat, "stream": True}).encode(),
-                                                 headers={"Content-Type": "application/json",
-                                                          **({"Authorization": f"Bearer {key}"} if key else {})})
-                with urllib.request.urlopen(request, timeout=30) as r:
-                    said = r.read().decode()
-                self.assertIn(why, said)
-                self.assertIn("STRATA_ENGINE_API_KEY", said)
-                self.assertNotIn("missing or wrong API key", said)
+            for path, body in (("/v1/chat/completions", chat), ("/v1/responses", {"input": "hi"})):   # what the page asks
+                with self.subTest(what=f"{path}, streamed", why=why):                                 # for: in the stream
+                    request = urllib.request.Request(base + path, data=json.dumps({**body, "stream": True}).encode(),
+                                                     headers={"Content-Type": "application/json",
+                                                              **({"Authorization": f"Bearer {key}"} if key else {})})
+                    with urllib.request.urlopen(request, timeout=30) as r:
+                        said = r.read().decode()
+                    self.assertIn(why, said)
+                    self.assertIn("STRATA_ENGINE_API_KEY", said)
+                    self.assertNotIn("missing or wrong API key", said)
 
     def test_the_persons_own_wrong_key_is_still_a_401(self):
         request = urllib.request.Request(self.none_base + "/v1/models", headers={"Authorization": "Bearer something-else"})
@@ -545,12 +548,48 @@ class UpstreamAuth(unittest.TestCase):
         with caught.exception as e:
             self.assertEqual(e.code, 401)
 
+    def test_the_log_says_it_once(self):
+        """Also when the engine came up after the front-end: at the first request, and not again at the next."""
+        import contextlib
+        import io
+        engine = RemoteEngine(self.upstream_base, api_key="not-the-key")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            for _ in range(3):
+                engine.check_key()
+        self.assertEqual(out.getvalue().count("WARNING: the engine at"), 1, out.getvalue())
+
     def test_the_start_says_it(self):
-        """One loud line when the front-end starts, not only at a person's first question."""
-        for key, expected in ((None, True), ("not-the-key", True), (self.KEY, False)):
-            with self.subTest(key=key), tempfile.TemporaryDirectory() as temp:
+        """One loud line when the front-end starts, not only at a person's first question - and none, and no failed
+        start, when the engine takes the key, wants none, or fails in another way."""
+        open_svc, open_httpd, open_base = make_server(MockEngine(self.tok, [GREETING], max_context=CTX), self.tok)
+        self.addCleanup(open_httpd.server_close)
+        self.addCleanup(open_httpd.shutdown)
+
+        class Odd(BaseHTTPRequestHandler):               # a good /health, and /<n>/v1/models answers n (0: cut off)
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                code = int(self.path.split("/")[1])
+                health = self.path.endswith("/health")
+                self.send_response(200 if health or not code else code)
+                self.send_header("Content-Length", "50" if not health and not code else "15")
+                self.end_headers()
+                self.wfile.write(b'{"loaded":true}')
+
+        odd = ThreadingHTTPServer(("127.0.0.1", 0), Odd)
+        self.addCleanup(odd.server_close)
+        self.addCleanup(odd.shutdown)
+        threading.Thread(target=odd.serve_forever, daemon=True).start()
+        there = f"http://127.0.0.1:{odd.server_address[1]}"
+        for key, url, expected in ((None, self.upstream_base, True), ("not-the-key", self.upstream_base, True),
+                                   (self.KEY, self.upstream_base, False), (self.KEY + "\n", self.upstream_base, False),
+                                   (None, open_base, False), (None, f"{there}/403", False), (None, f"{there}/404", False),
+                                   (None, f"{there}/0", False), (None, f"http://127.0.0.1:{dead_port()}", False),
+                                   (None, "http://user:secret@127.0.0.1", False)):
+            with self.subTest(key=key, url=url), tempfile.TemporaryDirectory() as temp:
                 cfg = Path(temp) / "remote-model.json"        # the bad "think_eos_ban" ends the start after that step
-                cfg.write_text(json.dumps({"tokenizer": "pack/full/tokenizer", "remote_url": self.upstream_base,
+                cfg.write_text(json.dumps({"tokenizer": "pack/full/tokenizer", "remote_url": url,
                                            "think_eos_ban": "stop here"}), encoding="utf-8")
                 env = {k: v for k, v in os.environ.items() if k not in ("STRATA_ENGINE_API_KEY", "STRATA_API_KEY")}
                 if key:
@@ -558,9 +597,12 @@ class UpstreamAuth(unittest.TestCase):
                 done = subprocess.run([sys.executable, str(SERVER), "--engine", "remote", "--config", str(cfg),
                                        "--host", "127.0.0.1", "--port", str(dead_port())],
                                       capture_output=True, text=True, timeout=60, cwd=str(ROOT), env=env)
-                self.assertIn("the engine is remote", done.stdout, done.stderr)
-                self.assertEqual("WARNING: the engine at" in done.stdout, expected, done.stdout)
-                self.assertNotIn(key or "not-the-key", done.stdout + done.stderr)
+                said = done.stdout + done.stderr
+                self.assertIn("think_eos_ban", done.stderr)   # the start got past the check
+                self.assertNotIn("Traceback", said)
+                self.assertEqual(said.count("WARNING: the engine at"), int(expected), said)
+                self.assertNotIn("secret", said)
+                self.assertNotIn((key or "not-the-key").strip(), said)
 
     def test_the_key_never_appears_in_a_response(self):
         for base in (self.ok_base, self.bad_base):
@@ -1171,6 +1213,7 @@ class LaunchFlags(unittest.TestCase):
     def test_redact_strips_userinfo(self):
         self.assertEqual(redact("http://chudmax-engine:8080"), "http://chudmax-engine:8080")
         self.assertEqual(redact("http://user:secret@chudmax-engine:8080/v1"), "http://chudmax-engine:8080/v1")
+        self.assertEqual(redact("http://user:se@cret@chudmax-engine:8080/v1"), "http://chudmax-engine:8080/v1")
 
     def test_no_rfc1918_addresses_in_the_new_sources(self):
         pattern = re.compile(r"\b(?:10|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d+\.\d+\b")
