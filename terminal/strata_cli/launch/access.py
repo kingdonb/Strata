@@ -369,11 +369,12 @@ def new_key() -> str:
 
 
 def _config_key(path) -> str | None:
+    """None: no key there. "": keys that have no one text (private_config.key_text)."""
+    from strata_control import private_config
     try:
-        key = str(json.loads(Path(path).read_text(encoding="utf-8-sig")).get("api_key") or "").strip()
+        return private_config.key_text(json.loads(Path(path).read_text(encoding="utf-8-sig")).get("api_key"))
     except (OSError, ValueError, AttributeError):
         return None
-    return key if key and key.lower() != "none" else None
 
 
 def kept_key(name: str | None = None) -> str | None:
@@ -387,8 +388,8 @@ def kept_key(name: str | None = None) -> str | None:
             try:
                 prof, _rev = profiles.load("launch-" + S.slug(name))
                 key = _config_key(prof.get("source_config"))
-                if key:
-                    return key
+                if key is not None:
+                    return key or None                         # "": a new key, never the key of another launch
             except Exception:                                  # noqa: BLE001 - no such profile yet
                 pass
             preset = store.load(name, missing_ok=True)
