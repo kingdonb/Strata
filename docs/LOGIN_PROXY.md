@@ -175,8 +175,7 @@ compared the plan with our cluster and with the source code of the programs. The
   (`STRATA_ENGINE_API_KEY`) is for the page alone. Let the deployment fail when the page's key is missing; Strata itself only warns.
 - **Best is a page key that only the login proxy has.** `STRATA_API_KEY` can hold several keys, separated by commas. Add one for the proxy, and
   the keys of people and programs can change without it. The proxy gets only its own key, with `Bearer` and one space in front. After a
-  change of the proxy's key, start both again: each reads it only at its start. One fault to know about: with several keys, Strata's own
-  tools cannot ask the page for its status. This matters only where the page and the model run on the same computer.
+  change of the proxy's key, start both again: each reads it only at its start.
 - **Let only the login proxy reach the page**, with a NetworkPolicy. Take that as a second fence. Depending on the network plugin it
   may not hold back programs that run on the node's own network. The first fence is the Strata key, in both ways.
 - **`trusted_proxy_ips` is the address your gateway's requests come from, as the login proxy sees it.** For a gateway on the node's own network
