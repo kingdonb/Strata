@@ -10,6 +10,10 @@ import subprocess
 import unittest
 
 APP = Path(__file__).with_name("web") / "app.js"
+# who answers a refused request: Strata names the kind of its refusal; a login proxy in front of the page (docs/LOGIN_PROXY.md) does not
+STRATA = '{"error": {"type": "authentication_error", "message": "missing or wrong API key"}}'
+PROXY, PROXY_PAGE = "{}", "<!DOCTYPE html><title>403 Forbidden</title>"
+SIGN_IN = "Your sign-in ran out. Reload the page to sign in again."
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
@@ -131,8 +135,8 @@ console.log(JSON.stringify({typing, value: field.value, hidden: !note.textConten
 ''')
         self.assertEqual(got, {"typing": True, "value": "wrong-key and mo", "hidden": True, "invalid": "false", "selected": 1})
 
-    def polls(self, steps):
-        """The page's own poll(), once per step: [what the person saves first or None, what the server answers]."""
+    def polls(self, steps, stored=None, notes=False):
+        """The page's own poll(), once per step: [what the person saves first or None, what the server answers, and the body of a refusal]."""
         src = APP.read_text(encoding="utf-8")
         poll = src[src.index("async function poll() {"):]
         poll = poll[:poll.index("\n}\n") + 3]
@@ -144,24 +148,26 @@ const modelButton = () => {{}}, render = () => {{ pill = "Idle"; }}, sampleHw = 
 const hydrateToolImages = () => {{}}, StrataExperts = {{reset() {{}}}}, loadHealth = async () => {{}}, loadMcp = () => {{}}, loadSkills = () => {{}};
 const loadShared = () => {{}};
 field.classList = monitorAge.classList;                 // every element without a stand-in of its own
-let answer = 0;
+let answer = 0, refusal = "";
 const fetch = async () => {{
   if (!answer) throw new TypeError("no answer");
-  return {{status: answer, ok: answer === 200, json: async () => ({{live: {{state: "idle"}}, engine: {{}}, requests: [], hardware: {{}}}})}};
+  const text = answer === 200 ? '{{"live": {{"state": "idle"}}, "engine": {{}}, "requests": [], "hardware": {{}}}}' : refusal;
+  return {{status: answer, ok: answer === 200, json: async () => {{ if (text === "cut") throw new DOMException("aborted", "AbortError"); return JSON.parse(text); }}}};
 }};
 {poll}
 (async () => {{
   const seen = [];
-  for (const [key, code] of {json.dumps(steps)}) {{
+  for (const [key, code, body] of {json.dumps(steps)}) {{
     const before = notices.length;
     if (key !== null) edit(key);
     answer = code;
+    refusal = body || {json.dumps(STRATA)};
     await poll();
-    seen.push([pill, note.dataset.state, notices.slice(before).map(n => n[1])]);
+    seen.push([pill, note.dataset.state, notices.slice(before).map(n => n[1]), monitorAge.hidden ? "" : monitorAge.textContent, notices.slice(before).map(n => n[2])].slice(0, {5 if notes else 3}));
   }}
   console.log(JSON.stringify(seen));
 }})();
-""")
+""", stored=stored)
 
     def test_the_page_says_what_each_answer_of_the_server_means(self):
         self.assertEqual(self.polls([[None, 401], ["wrong", 401], [None, 401], ["right", 200], [None, 200], [None, 401]]), [
@@ -180,6 +186,49 @@ const fetch = async () => {{
 
     def test_a_403_says_nothing_about_the_key(self):
         self.assertEqual(self.polls([["a-key", 403]])[0][1], "")
+
+    def test_a_sign_in_that_ran_out_is_not_a_key_problem(self):
+        # The login proxy brings the key, so an old key in this browser plays no part either.
+        for stored in (None, {"strata.apikey": '"an-old-key"'}):
+            for code, body in ((401, PROXY), (401, PROXY_PAGE), (401, "null"), (401, '{"error": "unauthorized"}'), (403, PROXY_PAGE)):
+                with self.subTest(stored=stored, code=code, body=body):
+                    self.assertEqual(self.polls([[None, 200], [None, code, body], [None, code, body], [None, 200]], stored, notes=True), [
+                        ["Idle", "", [], "", []],
+                        ["Signed out", "", ["Signed out"], SIGN_IN, [SIGN_IN]],
+                        ["Signed out", "", [], SIGN_IN, []],                   # said once
+                        ["Idle", "", [], "", []]])                             # the note is hidden again
+
+    def test_a_key_problem_after_the_sign_in_is_a_key_problem_again(self):
+        self.assertEqual(self.polls([[None, 401, PROXY], [None, 200], [None, 401]]), [
+            ["Signed out", "", ["Signed out"]], ["Idle", "", []], ["API key needed", "missing", ["API key needed"]]])
+        self.assertEqual(self.polls([[None, 401, PROXY], ["wrong", 401]])[1], ["API key not accepted", "wrong", []])
+
+    def test_a_refusal_that_is_cut_off_says_nothing_about_the_sign_in(self):
+        self.assertEqual(self.polls([[None, 401, "cut"]]), [["Server not reachable", None, []]])
+
+    def refused(self, start, end, code, body, stored=None):
+        """The page's own words for a request that was refused: the lines of app.js from "start" to "end", which set msg."""
+        src = APP.read_text(encoding="utf-8")
+        lines = src[src.index(start):]
+        lines = lines[:lines.index(end)]
+        return self.run_js(f"""
+const r = {{status: {code}, json: async () => JSON.parse({json.dumps(body)})}}, loadSkills = async () => {{}}, opts = {{}}, messages = [];
+(async () => {{
+  {lines}
+  console.log(JSON.stringify(msg));
+}})();
+""", stored=stored)
+
+    def test_a_refused_question_and_a_refused_load_say_it_too(self):
+        question = ("let msg = `HTTP ${r.status}`", "throw new Error(msg);\n    }\n    const reader")
+        load = ("let body = {};\n    try { body = await r.json(); }", "const failTitle")
+        for lines in (question, load):
+            for stored in (None, {"strata.apikey": '"an-old-key"'}):
+                with self.subTest(lines=lines[0], stored=stored):
+                    self.assertEqual(self.refused(*lines, 401, PROXY, stored), SIGN_IN)
+                    self.assertEqual(self.refused(*lines, 401, PROXY_PAGE, stored), SIGN_IN)
+                    self.assertIn("key", self.refused(*lines, 401, STRATA, stored))
+        self.assertEqual(self.refused(*question, 403, '{"error": {"message": "only from this page"}}'), "only from this page")
 
     def test_the_key_problem_has_one_wording_in_every_place(self):
         src = APP.read_text(encoding="utf-8")
