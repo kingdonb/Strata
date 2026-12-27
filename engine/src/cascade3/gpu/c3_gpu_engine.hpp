@@ -925,10 +925,12 @@ public:
     // plain two-step restore, which stays working for its other callers.
     int restore_host_snap_slot(int slot, const float* src_conv_host, const float* src_ssm_host,
                                const void* src_kv_host, int kv_pos, cudaStream_t stream,
-                               cudaError_t* first_err);
+                               cudaError_t* first_err, int src_pos = 0);
     cudaError_t save_slot_kv_prefix(int slot, void* dst_host, int kv_pos, cudaStream_t stream);
+    // src_pos: how many tokens the host copy holds, when that is more than the kv_pos restored
+    // from it (a parked conversation gives back a shorter boundary of itself); 0 = the same.
     cudaError_t restore_slot_kv_prefix(int slot, const void* src_host, int kv_pos,
-                                       cudaStream_t stream);
+                                       cudaStream_t stream, int src_pos = 0);
 
     // The one entry point a serving loop calls.  See the class comment.
     // When need_logits is false (prompt prefill tokens 0..N-2), skips final_norm, lm_head, argmax,

@@ -294,6 +294,22 @@ int main() {
         check(std::memcmp(conv_back.data(), conv_in.data(), conv_b) == 0 &&
                   std::memcmp(ssm_back.data(), ssm_in.data(), ssm_b) == 0,
               "F4: the healthy restore lands the snapshot's exact Mamba-2 bytes");
+
+        // The same copy gives back a shorter boundary of itself (BF16: 8 tokens parked, 5 asked).
+        const int part = 5;
+        const int st_part = engine.restore_host_snap_slot(
+            0, reinterpret_cast<const float*>(conv_in.data()),
+            reinterpret_cast<const float*>(ssm_in.data()), kv_in.data(), part, g_stream, &fe, reuse);
+        check(st_part == 0 && engine.kv_pos(0) == part, "a shorter boundary restores");
+        std::vector<uint8_t> kv_back(c3_host_snap_kv_bytes(part));
+        check(engine.save_slot_kv_prefix(0, kv_back.data(), part, g_stream) == cudaSuccess,
+              "the shorter boundary's rows save back");
+        bool heads = true;
+        for (size_t p = 0; p < kC3HostSnapPlanes; ++p)
+            heads = heads && std::memcmp(kv_back.data() + p * c3_host_snap_plane_chunk_bytes(part),
+                                         kv_in.data() + p * c3_host_snap_plane_chunk_bytes(reuse),
+                                         c3_host_snap_plane_chunk_bytes(part)) == 0;
+        check(heads, "every plane holds the head of its longer chunk");
     }
 
     // ---- F5: a prefill chunk never reports an older step's non-finite row ----

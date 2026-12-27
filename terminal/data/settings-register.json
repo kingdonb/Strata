@@ -6037,7 +6037,7 @@
    "reads": [
     {
      "file": "engine/src/cascade3/c3_main.cpp",
-     "line": 4816,
+     "line": 5045,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -6053,16 +6053,20 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 16247,
-     "value": "str(snap)"
+     "line": 16429,
+     "value": "None"
+    },
+    {
+     "file": "terminal/setup.py",
+     "line": 16431,
+     "value": "frozenset({cascade3_fit.SNAP_MB_OLD_SETUP})"
     }
    ],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/CASCADE3.md:321",
-    "docs/CASCADE3.md:322",
-    "docs/CASCADE3.md:373",
-    "docs/CASCADE3.md:374",
+    "docs/CASCADE3.md:339",
+    "docs/CASCADE3.md:419",
+    "docs/CASCADE3.md:421",
     "docs/chudmax-sessions/2026-12-21.md:42",
     "docs/chudmax-sessions/2026-12-21.md:49"
    ],

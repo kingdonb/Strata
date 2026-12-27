@@ -295,6 +295,10 @@ if(STRATA_CASCADE3_MAIN)
           c3_gpu_engine CUDA::cudart_static CUDA::cublas)
       target_compile_definitions(strata-cascade3 PRIVATE
           C3_MAIN_WITH_CUDA=1 STRATA_CASCADE3_HAS_GPU_ENGINE=1)
+      # How much RAM a parked conversation may take (host snapshots): the shared reader, which knows
+      # a container's limit too.
+      target_sources(strata-cascade3 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core/conversation_memory.cpp)
+      target_include_directories(strata-cascade3 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../include)
     else()
       target_link_libraries(strata-cascade3 PRIVATE
           c3_mamba2_cuda c3_attn_cuda c3_moe_cuda CUDA::cudart_static)

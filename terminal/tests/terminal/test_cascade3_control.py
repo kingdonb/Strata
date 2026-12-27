@@ -127,14 +127,6 @@ class TestCascade3ElasticKv(unittest.TestCase):
         self.assertAlmostEqual(bf512["kv_gib"], 524288 * 6144 / 2 ** 30, places=2)     # 3.00 GiB
         self.assertLess(q512["kv_gib"], bf512["kv_gib"])
 
-    def test_snap_mb_recommend(self):
-        self.assertEqual(FIT.snap_mb_recommend(64.0), 4096)   # MiB, the engine's unit: one 512K snapshot is ~1,608 (q8) or ~3,120 (bf16)
-        self.assertEqual(FIT.snap_mb_recommend(32.0), 4096)
-        self.assertIsNone(FIT.snap_mb_recommend(31.9))
-        self.assertIsNone(FIT.snap_mb_recommend(16.0))
-        self.assertIsNone(FIT.snap_mb_recommend(None))
-        self.assertIsNone(FIT.snap_mb_recommend(0))
-
 
 class TestCascade3LaunchWiring(unittest.TestCase):
     """The dtype rides the launch's existing choice plumbing: setup writes it, describe_config reads it back,
@@ -269,7 +261,7 @@ class TestCascade3LaunchWiring(unittest.TestCase):
             self.assertEqual(cfg["args"][cfg["args"].index("--kv-dtype") + 1], "q8")
             self.assertEqual(cfg["args"][cfg["args"].index("--elastic-kv") + 1], "on")
             self.assertEqual(cfg["kv_dtype"], "q8")
-            self.assertEqual(cfg["env"], {"STRATA_C3_HOST_SNAP_MB": "4096"})   # 64 GB of RAM: the 512K snapshots fit
+            self.assertNotIn("env", cfg)                                       # the room for parked conversations is the engine's to size
             cfg = run(131072, kv_dtype="q8")                                   # an explicit q8 at the trained context
             self.assertEqual(cfg["args"][cfg["args"].index("--kv-dtype") + 1], "q8")
             self.assertNotIn("--elastic-kv", cfg["args"])                      # the engine's auto ladder is on from 65536 anyway
@@ -281,9 +273,7 @@ class TestCascade3LaunchWiring(unittest.TestCase):
             self.assertNotIn("--kv-dtype", cfg["args"])
             self.assertNotIn("--elastic-kv", cfg["args"])
             self.assertEqual(cfg["kv_dtype"], "bf16")
-            cfg = run(524288, ram=16.0)                                        # a small host: no env line, the engine default stands
-            self.assertNotIn("env", cfg)
-            cfg = run(524288, **{"STRATA_C3_HOST_SNAP_MB": "8192"})            # the person's own budget wins (the lanecell rule): setup backs off, the environment flows through
+            cfg = run(524288, **{"STRATA_C3_HOST_SNAP_MB": "8192"})            # exported by the person: it reaches the engine by itself, the config must not hide it
             self.assertNotIn("env", cfg)
 
 
@@ -399,9 +389,9 @@ class TestCascade3SetupAgain(unittest.TestCase):
     def test_the_snapshot_budget_is_setups_until_the_person_changes_it(self):
         name = "STRATA_C3_HOST_SNAP_MB"
         cfg, _ = self.run_setup(131072)
-        self.assertEqual(cfg["env"], {name: "4096"})
-        self.edit(cfg, env={**cfg["env"], "STRATA_X": "1"})
-        self.assertEqual(self.run_setup(131072, ram=16.0)[0]["env"], {"STRATA_X": "1"})          # less memory: setup's own value goes, the person's entry stays
+        self.assertNotIn("env", cfg)                                                              # the engine sizes it
+        self.edit(cfg, env={name: "4096", "STRATA_X": "1"})
+        self.assertEqual(self.run_setup(131072)[0]["env"], {"STRATA_X": "1"})                     # what an earlier setup wrote goes, the person's entry stays
         for value in ("4096", "1024"):
             self.edit(cfg, env={name: value})
             new, said = self.run_setup(131072, env={name: "8192"})

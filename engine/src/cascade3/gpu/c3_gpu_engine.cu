@@ -3220,11 +3220,12 @@ cudaError_t C3GpuEngine::save_slot_kv_prefix(int slot, void* dst_host, int kv_po
 }
 
 cudaError_t C3GpuEngine::restore_slot_kv_prefix(int slot, const void* src_host, int kv_pos,
-                                                cudaStream_t stream) {
+                                                cudaStream_t stream, int src_pos) {
     using A = C3AttnDims;
+    if (src_pos == 0) src_pos = kv_pos;
     if (!inited_ || stream == nullptr || src_host == nullptr) return cudaErrorInvalidValue;
     if (slot < 0 || slot >= cfg_.n_slots) return cudaErrorInvalidValue;
-    if (kv_pos < 0 || kv_pos > cfg_.kv_capacity) return cudaErrorInvalidValue;
+    if (kv_pos < 0 || kv_pos > cfg_.kv_capacity || src_pos < kv_pos) return cudaErrorInvalidValue;
     if (kv_pos == 0) return cudaSuccess;
     // An adopted prefix longer than the allocated tier grows first (the need is the prefix's
     // reach past the slot's current position; a rewind restore needs no growth at all).
@@ -3238,7 +3239,9 @@ cudaError_t C3GpuEngine::restore_slot_kv_prefix(int slot, const void* src_host, 
         return cudaMemcpyAsync(nullptr, nullptr, 16, cudaMemcpyHostToDevice, stream);
     }
     const uint8_t* src = static_cast<const uint8_t*>(src_host);
-    const size_t chunk = c3_host_snap_plane_chunk_bytes(kv_pos, cfg_.kv_dtype);
+    // The chunks lie src_pos tokens apart (the copy's own length); the head of each is read.
+    const size_t chunk = c3_host_snap_plane_chunk_bytes(src_pos, cfg_.kv_dtype);
+    const size_t head_bytes = c3_host_snap_plane_chunk_bytes(kv_pos, cfg_.kv_dtype);
     for (int layer = 0; layer < A::kNLayers; ++layer)
         for (int kv = 0; kv < 2; ++kv)
             for (int head = 0; head < A::kNKVHeads; ++head) {
@@ -3247,8 +3250,8 @@ cudaError_t C3GpuEngine::restore_slot_kv_prefix(int slot, const void* src_host, 
                     const size_t dst_elem =
                         c3_attn_kv_plane_base(slot, layer, kv, head, A::kNLayers, A::kNKVHeads,
                                               kv_tier_, A::kHeadDim);
-                    C3_GPU_CUDA_CHECK(cudaMemcpyAsync(
-                        d_kv_ + dst_elem, src + chunk_off, chunk, cudaMemcpyHostToDevice, stream));
+                    C3_GPU_CUDA_CHECK(cudaMemcpyAsync(d_kv_ + dst_elem, src + chunk_off, head_bytes,
+                                                      cudaMemcpyHostToDevice, stream));
                 } else {
                     C3_GPU_CUDA_CHECK(cudaMemcpyAsync(
                         d_kvq_data_ + c3_kvq_data_plane_base(slot, layer, kv, head, kv_tier_),
@@ -3256,7 +3259,7 @@ cudaError_t C3GpuEngine::restore_slot_kv_prefix(int slot, const void* src_host, 
                         cudaMemcpyHostToDevice, stream));
                     C3_GPU_CUDA_CHECK(cudaMemcpyAsync(
                         d_kvq_scale_ + c3_kvq_scale_plane_base(slot, layer, kv, head, kv_tier_),
-                        src + chunk_off + (size_t)kv_pos * (size_t)A::kHeadDim,
+                        src + chunk_off + (size_t)src_pos * (size_t)A::kHeadDim,
                         (size_t)kv_pos * 2u, cudaMemcpyHostToDevice, stream));
                 }
             }
@@ -3278,10 +3281,11 @@ cudaError_t C3GpuEngine::restore_slot_kv_prefix(int slot, const void* src_host, 
 // A fatal first error ends the engine at the caller's check before any of this matters.
 int C3GpuEngine::restore_host_snap_slot(int slot, const float* src_conv_host,
                                         const float* src_ssm_host, const void* src_kv_host,
-                                        int kv_pos, cudaStream_t stream, cudaError_t* first_err) {
+                                        int kv_pos, cudaStream_t stream, cudaError_t* first_err,
+                                        int src_pos) {
     cudaError_t rc = restore_slot_states_host(slot, src_conv_host, src_ssm_host, stream);
     if (rc == cudaSuccess) {
-        rc = restore_slot_kv_prefix(slot, src_kv_host, kv_pos, stream);
+        rc = restore_slot_kv_prefix(slot, src_kv_host, kv_pos, stream, src_pos);
         if (rc == cudaSuccess) {
             set_kv_pos(slot, kv_pos);
             return 0;

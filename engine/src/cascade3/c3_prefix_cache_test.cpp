@@ -560,6 +560,25 @@ void test_ckpt_pair_failure_decision() {
           "interior save + a non-OOM error, empty ring: skip");
 }
 
+// The next turn of the slot's own chat: no restore, the slot stands where the prompt goes on.
+void test_live_goes_on() {
+    std::printf("c3_prefix_cache_test: the chat goes on where the slot stands\n");
+    const std::vector<int> live = {1, 2, 3, 4, 5};
+    check(c3_live_goes_on(live, 5, false, {1, 2, 3, 4, 5, 6}), "a prompt that goes on");
+    check(!c3_live_goes_on(live, 5, false, live), "the same tokens: one must be left to read");
+    check(!c3_live_goes_on(live, 5, false, {1, 2, 3, 4}), "a shorter prompt");
+    check(!c3_live_goes_on(live, 5, false, {1, 2, 3, 9, 5, 6}), "another word in the reply");
+    check(!c3_live_goes_on(live, 5, true, {1, 2, 3, 4, 5, 6}), "a step failed half way: the state is not trusted");
+    check(!c3_live_goes_on(live, 4, false, {1, 2, 3, 4, 5, 6}), "a read that was stopped: the position is behind the tokens");
+    check(!c3_live_goes_on({}, 0, false, {1}), "an empty slot");
+    C3PrefixRing ring;
+    check(c3_ring_last_prompt(ring) == 0, "no checkpoint: no last prompt");
+    c3_ring_save(ring, {1, 2}, 2, 0, nullptr);
+    c3_ring_save(ring, {1, 2, 3}, 3, 1, nullptr);
+    c3_ring_save_interior(ring, {1, 2, 3, 4}, 4, 2, nullptr);
+    check(c3_ring_last_prompt(ring) == 3, "the longest turn, not the grid checkpoint");
+}
+
 }  // namespace
 
 int main() {
@@ -569,6 +588,7 @@ int main() {
     test_ckpt_pair_failure_decision();
     test_mamba2_restore_equivalence();
     test_attention_boundary_equivalence();
+    test_live_goes_on();
     std::printf("c3_prefix_cache_test: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

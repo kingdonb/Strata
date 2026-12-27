@@ -2088,7 +2088,11 @@ class Cascade3Script(unittest.TestCase):
         self.assertIn("--include 'licenses/*'", self.text[package:])
         includes = {name for path in (REPO / "engine" / "src" / "cascade3").rglob("*") if path.suffix in (".cpp", ".hpp", ".cu", ".cuh", ".mm", ".metal")
                     for name in re.findall(r'^#include "([^"]+)"', path.read_text(encoding="utf-8"), re.M)}
-        self.assertEqual({name.rsplit("/", 1)[-1][:3] for name in includes}, {"c3_"})     # every file it includes by name is the engine's own
+        shared = "strata/core/conversation_memory"                                    # the one file of Strata's core it takes: the free RAM (parked conversations)
+        self.assertEqual({name for name in includes if not name.rsplit("/", 1)[-1].startswith("c3_")}, {shared + ".hpp"})   # the rest is the engine's own
+        taken = (REPO / "engine" / "src" / "core" / "conversation_memory.cpp", REPO / "engine" / "include" / f"{shared}.hpp", REPO / "engine" / "include" / "strata" / "core" / "cgroup_mount.hpp")
+        inside = {name for path in taken for name in re.findall(r'^\s*#\s*include "([^"]+)"', path.read_text(encoding="utf-8"), re.M)}
+        self.assertEqual(inside, {shared + ".hpp", "strata/core/cgroup_mount.hpp", "strata/platform/commit.hpp"})           # and that one takes nothing from outside Strata
 
 
 class ControlLicence(unittest.TestCase):
