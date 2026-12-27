@@ -144,8 +144,10 @@ class Chat(unittest.TestCase):
                 self.assertEqual(body["skills"][2]["problem"], "too long: the limit is 64,000 bytes")
                 self.assertNotIn(str(folder), json.dumps(body))          # no disk path anywhere
                 svc.api_key = "k"                                        # with a key set, no access without it
-                status, _, _ = get_json(base, "/skills")
-                self.assertEqual(status, 401)
+                for path in ("/skills", "/metrics"):
+                    status, body, _ = get_json(base, path)
+                    self.assertEqual(status, 401)
+                    self.assertEqual(body["error"]["type"], "authentication_error")   # how the page knows that Strata itself refused
                 status, body, _ = get_json(base, "/skills", {"Authorization": "Bearer k"})
                 self.assertEqual(status, 200)
                 svc.api_key = None

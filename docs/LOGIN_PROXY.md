@@ -194,10 +194,15 @@ stop and remove models. When the model runs on another computer, they only look.
 
 ## Good to know
 
-**When the login has run out while the page is open,** your next question gets a red message that the server needs an API key. That is
-misleading here: you do not need a key. **Reload the page.** You are signed in again without a passkey, as long as you are still
-signed in at the login service. Your chat and the question you sent are still there. Text that you typed and did not send is lost.
-Without the `api_routes` line the message is "Failed to fetch", and the page says "Server not reachable".
+**When the login has run out while the page is open,** the header says "Signed out" and a message asks you to reload the page. **Reload it.**
+You are signed in again without a passkey, as long as you are still signed in at the login service. Your chat and the question you
+sent are still there. Without the `api_routes` line the message is "Failed to fetch", and the page says "Server not reachable".
+
+A reload loses text that you typed and did not send. To keep it, open the page in a second tab and sign in there. The first tab comes back by
+itself after some seconds.
+
+Up to `v0.2.44-mbp.rtx.1` the page says instead that the server needs an API key, or that your key was not accepted. That is misleading here:
+you do not need a key. Reload the page there too. The request monitor for developers (`--api-monitor`, off by default) still asks for a key.
 
 **An answer that is running is finished,** also when the login runs out in the middle.
 

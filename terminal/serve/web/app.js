@@ -184,8 +184,13 @@ function headers(json = false) {
   return h;
 }
 $("api-key").value = apiKey;
+// Strata names the kind of its refusal. A refusal without one is from a login proxy in front of the page (docs/LOGIN_PROXY.md):
+// the sign-in ran out. The proxy brings the key itself, so a key in this browser plays no part.
+let signedOut = false;
+const fromProxy = (refusal) => typeof refusal?.error?.type !== "string";
+const signInAgain = () => tr("toast.signedOut", "Your sign-in ran out. Reload the page to sign in again.");
 // A server that refuses a request says "missing or wrong key". The page knows which of the two it was.
-const keyProblem = () => apiKey ? tr("pill.keyWrong", "API key not accepted") : tr("pill.keyNeeded", "API key needed");
+const keyProblem = () => signedOut ? tr("pill.signedOut", "Signed out") : apiKey ? tr("pill.keyWrong", "API key not accepted") : tr("pill.keyNeeded", "API key needed");
 const keyWrong = () => tr("toast.keyWrong", "The server did not accept your key. Enter this server's key under About > Settings.") + " " + keyFrom();
 let keyCheck = "";                                      // a key was just saved and the server has not answered yet: "saved", or "page" without storage
 function keyNote(state) {
@@ -463,14 +468,18 @@ async function poll() {
                           {headers: headers(), signal: controller.signal, cache: "no-store"});
     if (credentials !== apiKey) return;
     if (r.status === 401 || r.status === 403) {
+      let refusal = null;
+      try { refusal = await r.json(); } catch (e) { if (!(e instanceof SyntaxError)) throw e; }     // a proxy may answer with a web page
+      if (credentials !== apiKey) return;
+      signedOut = fromProxy(refusal);
       clearProtectedReadings();
       metricsFailures++;
-      stale(apiKey ? "The server did not accept your API key. Enter it again under About to see current readings."
+      stale(signedOut ? signInAgain() : apiKey ? "The server did not accept your API key. Enter it again under About to see current readings."
                    : "Enter your API key under About to see current readings.");
       setPill("error", keyProblem());
-      if (r.status === 403) { keyCheck = ""; keyNote(""); }     // not about the key: this address or this page is not allowed
+      if (signedOut || r.status === 403) { keyCheck = ""; keyNote(""); }     // not about the key: this address or this page is not allowed
       else if (keyAnswer(false)) keyWarned = true;
-      if (!keyWarned) { keyWarned = true; toast("warn", keyProblem(), apiKey ? keyWrong() : tr("toast.keyAbout", "This server needs a key: add it under About > Settings.") + " " + keyFrom(), 12000); }
+      if (!keyWarned) { keyWarned = true; toast("warn", keyProblem(), signedOut ? signInAgain() : apiKey ? keyWrong() : tr("toast.keyAbout", "This server needs a key: add it under About > Settings.") + " " + keyFrom(), 12000); }
     } else if (r.ok) {
       const m = await r.json();
       if (credentials !== apiKey) return;
@@ -502,6 +511,7 @@ async function poll() {
         if (tab === "about") loadConfig();
       }
       metricsFailures = 0;
+      signedOut = false;
       sampleHw(m.hardware || {}, ["reading","generating","queued"].includes(m.live.state) || m.live.queued > 0,
                `${m.totals?.since}|${m.engine.model || ""}`);
       render(m);
@@ -638,7 +648,7 @@ $("unload-btn").onclick = async () => {
     let body = {};
     try { body = await r.json(); } catch (e) { /* the connection dropped */ }
     const status = body.status || "";
-    const msg = (body.error && body.error.message) ||
+    const msg = r.status === 401 && fromProxy(body) ? signInAgain() : (body.error && body.error.message) ||
                 (r.status === 401 && apiKey ? keyWrong() : r.status === 401 ? tr("toast.keyAbout2", "API key needed: add it under About > Settings.") + " " + keyFrom() : tr("toast.httpAnswer", "The server answered HTTP {code}.", {code: r.status}));
     const failTitle = loadingNow ? tr("model.loadFailed", "Load failed") : tr("model.unloadFailed", "Unload failed");
     if (loadingNow) {
@@ -2236,10 +2246,10 @@ async function generateReply(opts = {}) {
     const r = await fetch("v1/chat/completions", {method: "POST", headers: headers(true), body: JSON.stringify(body),
                                                    signal: controller.signal});
     if (!r.ok) {
-      let msg = `HTTP ${r.status}`;
+      let msg = `HTTP ${r.status}`, refusal = null;
       try {
-        const body = await r.json();
-        const detail = body?.error?.message ?? body?.error ?? body?.detail;
+        refusal = await r.json();
+        const detail = refusal?.error?.message ?? refusal?.error ?? refusal?.detail;
         if (typeof detail === "string" && detail) msg = detail;
       } catch (e) { /* A proxy can return a plain 413 without JSON. */ }
       if (r.status === 400 && msg.startsWith("strata_skills")) {
@@ -2264,7 +2274,7 @@ async function generateReply(opts = {}) {
               tr("toast.pictureDraft", "Remove the unreadable picture from the message box, then send again."), 6000);
         return;
       }
-      if (r.status === 401) msg = apiKey ? keyWrong() : tr("toast.keyNeeded", "This server needs an API key: add it under About > Settings.") + " " + keyFrom();
+      if (r.status === 401) msg = fromProxy(refusal) ? signInAgain() : apiKey ? keyWrong() : tr("toast.keyNeeded", "This server needs an API key: add it under About > Settings.") + " " + keyFrom();
       throw new Error(msg);
     }
     const reader = r.body.getReader(), dec = new TextDecoder();
