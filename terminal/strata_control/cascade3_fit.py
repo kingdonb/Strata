@@ -27,12 +27,9 @@ PINNED_EXPERTS_GIB = (F.EXPERTS * F.EXPERT_MIB_Q4G32) / 1024.0  # ~15.38 GiB
 #: flag set until the q8 default flips). --kv q8 stays available at 128K.
 AUTO_KV_DTYPE_MIN_CONTEXT = F.TRAINED_CONTEXT + 1
 
-#: STRATA_C3_HOST_SNAP_MB's high-RAM figure (MiB, the engine's unit) and the RAM it asks for:
-#: one 512K snapshot is about 1,608 MiB on q8 and 3,120 MiB on bf16, and the engine's default
-#: 2,048 MiB budget refuses the bf16 one outright (a snapshot bigger than the whole budget is
-#: never saved). 4096 holds either at 512K and two q8 entries (cap 4).
-SNAP_MB_HIGH_RAM = 4096
-SNAP_MB_HIGH_RAM_MIN_GIB = 32.0
+#: What setup wrote for STRATA_C3_HOST_SNAP_MB until engine 0.1.96.1 (from 32 GB of RAM). The engine sizes the room for parked
+#: conversations itself now, from the RAM that is free once the model is loaded; a setup run drops this value from an older config.
+SNAP_MB_OLD_SETUP = "4096"
 
 
 def effective_kv_dtype(ctx: int, kv_dtype: str | None = None) -> str:
@@ -41,14 +38,6 @@ def effective_kv_dtype(ctx: int, kv_dtype: str | None = None) -> str:
     trained context (``AUTO_KV_DTYPE_MIN_CONTEXT``) and ``bf16`` at 131,072 and below."""
     want = F.KV_DTYPE_ALIASES.get(str(kv_dtype or "").strip().lower(), "")
     return want if want in F.KV_DTYPE_RATES else ("q8" if int(ctx) >= AUTO_KV_DTYPE_MIN_CONTEXT else "bf16")
-
-
-def snap_mb_recommend(ram_gib: float | None) -> int | None:
-    """The STRATA_C3_HOST_SNAP_MB value to write for this PC (MiB): 4096 from 32 GB of RAM so
-    512K snapshots fit cleanly without eviction, else None (the engine's own default 2048 stands)."""
-    if ram_gib is None or float(ram_gib) <= 0:
-        return None
-    return SNAP_MB_HIGH_RAM if float(ram_gib) >= SNAP_MB_HIGH_RAM_MIN_GIB else None
 
 
 def plan_cascade3(

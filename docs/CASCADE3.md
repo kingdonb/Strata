@@ -313,23 +313,38 @@ sub-prompt) ring-misses there, and the engine resets the slot before it prefills
 main chat's whole state and made the chat's next turn re-read the entire history (observed 2026-12-21: a 14,634
 token chat, a 333 token side request, then a full 38.3 s re-prefill).
 
-The engine now stashes that state to host RAM before the reset destroys it, and gives it back when the chat's
-next turn arrives. A snapshot is about 6 KiB per context token of KV plus a fixed 47.6 MiB of Mamba-2 state
-(52 MiB at 1K, 144 MiB at 16K, 816 MiB at 128K), and the swap over PCIe takes milliseconds, not seconds:
+The engine now parks that state in host RAM before the reset destroys it, and gives it back when the chat's
+next turn arrives. The VRAM prefix cache is untouched and still serves the consecutive turns of one chat for
+free. The restore is bitwise-exact (the saved bytes come back unchanged), so the interrupted run's output is
+identical to an uninterrupted one - measured with `tools/fork/cascade3_host_snap_parity.py` on a real pack
+(engine 0.1.92: 32 generated tokens bitwise equal after an interrupt-and-restore at 768 tokens, 5.9 ms restore,
+224 ms request vs 1866 ms uninterrupted).
 
-    [c3] prefix_cache: host_snap saved 799 tokens (52.3 MiB)   <- at the side request's start
-    [c3] prefix_cache: host_snap saved 768 tokens (52.1 MiB)   <- the main chat's checkpoint
-    [c3] prefix_cache: miss lcp=0/832 tokens                   <- the chat's next turn
-    [c3] prefix_cache: host_snap hit 768/832 (5.9 ms)          <- restored; only the new suffix is prefilled
+From engine 0.1.96.2 on, one parked entry is one whole conversation:
 
-The VRAM prefix cache is untouched and still serves the consecutive turns of one chat for free; the host cache
-only answers the requests the ring cannot. The restore is bitwise-exact (the saved bytes come back unchanged),
-so the interrupted run's output is identical to an uninterrupted one - measured with
-`tools/fork/cascade3_host_snap_parity.py` on a real pack (32 generated tokens bitwise equal after an
-interrupt-and-restore at 768 tokens, 5.9 ms restore, 224 ms request vs 1866 ms uninterrupted).
+- The KV is saved once, about 6 KiB per context token (3 KiB with q8 or fp8). Beside it lie up to four *marks*, the places
+  the chat may go on from, with 47.6 MiB of Mamba-2 state each: the live end, the end of the last prompt, the
+  checkpoint on the 1,024 grid just below it, and one earlier turn. A chat of 100,000 tokens takes about 780 MiB with
+  four marks (490 MiB with q8). Before, every mark was a snapshot with its own copy of the KV, and four snapshots
+  were the most in all: **two side requests in a row pushed the main chat out**, whatever the budget was.
+- A chat that goes on replaces its older version in RAM, so it takes one place and not one per turn - also when its
+  client leaves the thinking out of the last reply or writes the reply its own way.
+- Making room never throws out the conversation that the request is coming back to. Short chats take turns in the
+  room of other short ones; a longer chat leaves only when nothing shorter is left.
+- Two chats that begin the same (one system prompt) no longer overwrite each other: when a prompt starts inside the
+  chat on the card and 2,048 tokens or more would be overwritten, that chat is parked first.
+- The next turn of the chat on the card goes on where the card stands. Before, it started at the end of the last
+  prompt and the model read its own last reply again.
+- A conversation of fewer than 512 tokens is not parked. Reading it again takes less than the copy is worth.
 
-Host RAM is bounded by `STRATA_C3_HOST_SNAP_MB` (default 2048, at most 4 snapshots, oldest evicted first);
-`STRATA_C3_HOST_SNAP_MB=0` turns the feature off entirely, and no card memory is used at any setting.
+Played through the engine's bookkeeping without a card (2,160 requests of random chats, retries, edits and side
+requests, half of them with 700 MiB and half with 4 GiB of room), the older store reused 31 to 37 % of what could have
+been reused, this one 79 to 85 %.
+
+The room is the engine's to choose, once the model is loaded: 40 % of the RAM that is free above 2.5 GiB, at least 2 GiB
+and at most 8 GiB. Before each save it looks at the free RAM again, and what would leave the computer less than
+2.5 GiB is not parked. `STRATA_C3_HOST_SNAP_MB=N` names another room, 0 turns parking off. No card
+memory is used at any setting. This is the CUDA engine; the Metal engine keeps the turns of one chat only.
 
 ## Serving it: quantized + elastic KV (the tier ladder)
 
@@ -356,7 +371,7 @@ context, not a mechanical limit - the 6 attention layers are NoPE (no positional
 are a pure recurrence - so serving beyond it works; output quality there is unverified, and the startup log says
 so. A q8/fp8 KV at 512K costs 1.52 GiB per slot, where BF16 would cost 3 GiB.
 
-The host snapshot cache (above) rides along: a snapshot carries the dtype it was saved with and sizes its bytes
+The parked conversations (above) ride along: each carries the dtype it was saved with and sizes its bytes
 from the active dtype's rate (3,120 B/token for q8/fp8); a snapshot is never converted between dtypes - a
 mismatched one is treated as a lookup miss.
 
@@ -407,14 +422,11 @@ The Terminal picks these knobs up, so you never hand-edit a run config to use th
   the folder works too) uses your file where it is. Strata reads its header and checks that the file is whole, then says
   that it uses it. It never moves, changes or deletes it. A later setup run finds it again through the run config. Only
   the small tokenizer files are downloaded.
-- The conversation-snapshot budget scales itself on high-RAM hosts: from 32 GB of RAM, setup writes
-  `STRATA_C3_HOST_SNAP_MB=4096` into the run config, so a 512K snapshot (about 1,608 MiB on q8, 3,120 MiB on
-  bf16) fits cleanly instead of being refused by the 2,048 default. If you have exported your own
-  `STRATA_C3_HOST_SNAP_MB` when setup runs, setup writes none, and the engine reads what is exported when the
-  server starts. Once the run config holds a value, that value wins: exporting another one later changes nothing.
-  To change it then, name it at the start: `strata launch --family cascade-3 --set STRATA_C3_HOST_SNAP_MB=8192`.
-  Or run setup again with yours exported. The numbers: 128K 0.75 GiB / 0.38 GiB, 256K 1.50 / 0.76, 512K
-  3.00 / 1.52 (bf16 / q8, per slot).
+- The room for parked conversations is not in the run config: the engine sizes it at the start (see "the host snapshot
+  cache" above). Until engine 0.1.96.1 setup wrote `STRATA_C3_HOST_SNAP_MB=4096` from 32 GB of RAM; a setup run
+  removes that value, and keeps any other one you put there. To name the room at a start:
+  `strata launch --family cascade-3 --set STRATA_C3_HOST_SNAP_MB=16384`. The KV of one conversation: 128K 0.75 GiB /
+  0.38 GiB, 256K 1.50 / 0.76, 512K 3.00 / 1.52 (bf16 / q8).
 - Quality past the trained 131K is unverified (the engine and the TUI say so); no speed claim exists yet for
   q8/fp8 or for 256K/512K.
 

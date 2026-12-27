@@ -16422,17 +16422,13 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
         "host": getattr(a, "host", None) or "127.0.0.1",
         "kv_dtype": dtype or "bf16",
     }
-    # The conversation-snapshot budget (MiB): a bigger one on high-RAM hosts so 512K snapshots
-    # fit without eviction. The person's own STRATA_C3_HOST_SNAP_MB in the environment wins
-    # (the lanecell rule: a run config never overrides what was exported at setup).
-    # In the earlier config the value setup writes is setup's, any other is the person's (carry_over).
-    snap = cascade3_fit.snap_mb_recommend(float(ram) if ram else None)
+    # The room for parked conversations (STRATA_C3_HOST_SNAP_MB) is the engine's to size, from the RAM that is
+    # free once the model is loaded: setup writes none. The value earlier setups wrote goes from the config, any
+    # other one there is the person's and stays (carry_over); with one exported now, neither may hide it.
     if "STRATA_C3_HOST_SNAP_MB" in os.environ:
         SETUP_ENV_VALUES.pop("STRATA_C3_HOST_SNAP_MB", None)
     else:
-        SETUP_ENV_VALUES["STRATA_C3_HOST_SNAP_MB"] = frozenset({str(cascade3_fit.SNAP_MB_HIGH_RAM)})
-        if snap:
-            cfg["env"] = {"STRATA_C3_HOST_SNAP_MB": str(snap)}
+        SETUP_ENV_VALUES["STRATA_C3_HOST_SNAP_MB"] = frozenset({cascade3_fit.SNAP_MB_OLD_SETUP})
     if getattr(a, "api_key", None):
         cfg["api_key"] = a.api_key
     if getattr(a, "browser", None) is not None:
