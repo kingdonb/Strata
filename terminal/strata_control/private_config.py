@@ -23,6 +23,18 @@ def holds_secret(cfg) -> bool:
                for key in ("mcp_servers", "mcpServers") if isinstance(cfg.get(key), dict) for entry in cfg[key].values())
 
 
+def key_text(value) -> str | None:
+    """A run config's "api_key" as the one text that --api-key and a launch take: a list of keys becomes "k1,k2", which the server reads as the same keys.
+    None: there is no key ("none" is served without one on purpose). "": there are keys, but no text for them, because a key with a comma in it would
+    become two keys, and the one key "none" would serve without a key."""
+    if isinstance(value, (list, tuple)):
+        keys = [k for k in (str(k).strip() for k in value) if k]
+        text = ",".join(keys)
+        return "" if any("," in k for k in keys) or text.lower() == "none" else text or None
+    text = str(value or "").strip()
+    return text if text and text.lower() != "none" else None
+
+
 def prepare(target, path, cfg=None) -> None:
     """Call this before `target` is written: the temporary file that replaces the run config `path` with `cfg`, or (no `cfg`) a copy of `path`.
     When the config holds a key, or `path` is its owner's only already, `target` is made empty and 0600 here, so nobody else can read it at any moment. Otherwise nothing happens.

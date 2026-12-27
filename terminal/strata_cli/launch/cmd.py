@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 from strata_cli.launch import settings as S
-from strata_control import qwen4_family
+from strata_control import private_config, qwen4_family
 from strata_cli.launch.catalog import pick_row
 
 EXAMPLES = """\
@@ -1045,8 +1045,9 @@ def launch_info(name: str | None = None) -> dict | None:
     port = (pick or {}).get("port") or (preset.port if preset else S.DEFAULT_PORT)
     url = (pick or {}).get("url") or f"http://127.0.0.1:{port}"
     urls = access.urls_for(S.LaunchSettings(access="lan", port=port)) if (pick or {}).get("host") == "0.0.0.0" else [url]
+    key = private_config.key_text(cfg.get("api_key"))
     return {"url": url, "urls": urls, "lan_url": urls[1] if len(urls) > 1 else None,
-            "key": (cfg.get("api_key") if str(cfg.get("api_key") or "").strip().lower() != "none" else None) or (preset.api_key if preset else None),
+            "key": key if key is not None else (preset.api_key if preset else None),
             "model": cfg.get("model_name") or "strata", "context": _cfg_context(cfg), "running": bool(pick), "name": (pick or {}).get("name") or (preset.name if preset else None),
             "port": port, "access": preset.access if preset else None}
 
@@ -1054,6 +1055,7 @@ def launch_info(name: str | None = None) -> dict | None:
 def setup_config_keys(wanted: str | None = None) -> list[tuple[str, Path, str]]:
     """(model id, config file, API key) for the models setup.py set up (strata-<model>.json in the install folders) that carry a key, #3570.
     `wanted` keeps the model whose id is that name or ends with it (coder-iq1_m for IQ1_M); case does not matter."""
+    from strata_cli.launch import access
     from strata_control import models
     try:
         listed = models.list_installed().get("models", [])
@@ -1067,11 +1069,8 @@ def setup_config_keys(wanted: str | None = None) -> list[tuple[str, Path, str]]:
         model_id = str(entry.get("id") or Path(source).stem)
         if wanted and not (model_id.lower() == wanted.lower() or model_id.lower().endswith(wanted.lower())):
             continue
-        try:
-            key = str(json.loads(Path(source).read_text(encoding="utf-8-sig")).get("api_key") or "").strip()
-        except (OSError, ValueError, AttributeError):
-            continue
-        if key and key.lower() != "none":
+        key = access._config_key(source)
+        if key is not None:
             found.append((model_id, Path(source), key))
     return found
 
@@ -1127,12 +1126,18 @@ def run_launch(a: argparse.Namespace) -> int:
             return 0
         if a.show_key:
             info = launch_info(a.preset)
+            no_text = ("That server has a list of API keys that cannot be shown as one key: a key in it has a comma, or is the word none. "
+                       "Read them in its run config, under \"api_key\".")
             if info and info.get("key"):
                 _say(info["key"])
                 return 0
+            if info and info.get("key") == "":
+                return fail(no_text, 5)
             if not a.preset:
                 # not a launch: a model set up by setup.py keeps its key in its own strata-<model>.json (#3570)
                 found = setup_config_keys(getattr(a, "model", None))
+                if len(found) == 1 and not found[0][2]:
+                    return fail(no_text, 5)
                 if len(found) == 1:
                     _say(found[0][2])
                     if not machine:

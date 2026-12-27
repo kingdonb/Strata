@@ -9537,7 +9537,10 @@ def refresh_untouched_config(cfg_path: Path, cfg: dict, a=None) -> bool:
     if ch.get("host"):
         cmd += ["--host", str(ch["host"])]
     if ch.get("api_key"):
-        cmd += ["--api-key", str(ch["api_key"])]
+        key = private_config.key_text(ch["api_key"]) if isinstance(ch["api_key"], list) else str(ch["api_key"])
+        if not key:
+            return False                               # a list of keys that --api-key cannot say: the config stays as the person wrote it
+        cmd += ["--api-key", key]
     if ch.get("port"):
         cmd += ["--port", str(ch["port"])]
     if ch.get("vram_reserve_mib") is not None:
