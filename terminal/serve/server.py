@@ -12518,7 +12518,10 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     # "strata_mcp": true, like every other server's; the person's own "strata" entry (even a disabled one) or
     # "mcp": {"builtin_strata": false} suppresses the row. A strict-offline profile starts without it (the check
     # below stays about the person's own servers), and so does a trimmed runtime without the file.
-    strata_default = builtin_strata_server(config=a.config, port=a.port, api_key=preflight_api_key,
+    own_keys = key_list(preflight_api_key)               # the tools send one key, and the server may have several, in "api_keys" too
+    if not own_keys and isinstance(cfg.get("api_keys"), dict):
+        own_keys = [str(k).strip() for k in cfg["api_keys"]]
+    strata_default = builtin_strata_server(config=a.config, port=a.port, api_key=own_keys[0] if own_keys else None,
                                            engine_url=remote_api.redact(remote_url) if remote_url else None,
                                            engine_key=a.engine_api_key) if not a.offline else None
     # Compile the model's exported template (or the bundled one) before loading the model or vision encoder.

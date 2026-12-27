@@ -176,7 +176,8 @@ VRAM and pinned RAM itself, as when you close the window. Then the server ends:
 While a request is running, the tool refuses unless you pass `force: true`.
 
 **Status.** The tool reads `GET /health`, `/v1/status`, `/status` and `/metrics` on 127.0.0.1.
-If a config of the folder sets an `api_key`, the tool sends that key with its own requests. It never shows the key.
+If a config of the folder sets `api_key` or `api_keys`, the tool sends that key with its own requests. If there are several, it sends the first.
+It never shows the key.
 
 ## Safety
 

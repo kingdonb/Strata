@@ -1735,7 +1735,7 @@ class Strata:
                 else ("gpu" if hy4_flash_shard else "on" if val("--vision") else self.family_pictures(cfg, val)),
                 "kv_dtype": val("--kv-dtype"),                      # Cascade-3's KV planes' storage (None: the engine's bf16 default stands; desc_matches maps both spellings)
                 "port": cfg.get("port", self.default_port()), "host": cfg.get("host", "127.0.0.1"),
-                "gpu": cfg.get("gpu"), "gpu_roles": cfg.get("gpu_roles"), "api_key_set": bool(cfg.get("api_key")),
+                "gpu": cfg.get("gpu"), "gpu_roles": cfg.get("gpu_roles"), "api_key_set": self.config_key(cfg) is not None,
                 "low_ram": "--resident-experts" in a or "--mmap-experts" in a,
                 "start_script": script.name if script.exists() else None,
                 "ready": not missing and bool(cfg), "missing_files": missing[:3], "parts_missing": len(gaps),
@@ -2954,21 +2954,28 @@ class Strata:
                 ps.append(DEFAULT_PORT)
         return list(dict.fromkeys(int(p) for p in ps))
 
+    @staticmethod
+    def config_key(cfg: dict) -> str | None:
+        """One key that a server with this config accepts: the first, when it has several ("k1,k2", a list, or "api_keys")."""
+        k, limits = cfg.get("api_key"), cfg.get("api_keys")
+        if isinstance(k, str) and k.strip().lower() == "none":
+            return None                                  # served without a key on purpose
+        keys = list(k) if isinstance(k, list) else str(k or "").split(",")
+        keys += limits if isinstance(limits, dict) else []
+        return next((str(x).strip() for x in keys if str(x).strip()), None)
+
     def api_key_for(self, port: int) -> str | None:
         """The key a config of this folder set for that port (used for our own requests; never shown)."""
-        def real(cfg):                                   # "api_key": "none" = served without a key on purpose
-            k = cfg.get("api_key")
-            return k if k and str(k).strip().lower() != "none" else None
         if self.host and port == self.host["port"] and self.host["key"]:
             return self.host["key"]                      # the key of the server that started these tools
         fallback = self.default_port()
         for c in self.configs():
             cfg = self.read_config(c)
-            if real(cfg) and int(cfg.get("port", fallback)) == port:
-                return cfg["api_key"]
+            if self.config_key(cfg) and int(cfg.get("port", fallback)) == port:
+                return self.config_key(cfg)
         for c in self.configs():
-            if real(self.read_config(c)):
-                return self.read_config(c)["api_key"]
+            if self.config_key(self.read_config(c)):
+                return self.config_key(self.read_config(c))
         return None
 
     def probe_many(self, ports: list[int], deep=True) -> list:
@@ -4747,7 +4754,7 @@ class Tools:
                         f"base URL {base}" + (" (an API key is required)" if key_needed else " (any API key works)")),
             "running": bool(target), "openai_base_url": f"{base}/v1", "anthropic_base_url": base,
             "anthropic_messages_endpoint": f"{base}/v1/messages", "chat_page": base + "/", "model": model,
-            "api_key": ("required: the \"api_key\" value in the Strata folder's strata-<model>.json"
+            "api_key": ("required: one key from \"api_key\" (or \"api_keys\") in the Strata folder's strata-<model>.json"
                         if key_needed else "not required (send any value)"),
             "examples": {
                 "claude_code": {"env": {"ANTHROPIC_BASE_URL": base, "ANTHROPIC_AUTH_TOKEN": key,
