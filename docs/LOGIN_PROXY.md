@@ -86,7 +86,8 @@ printf %s "THE-CLIENT-SECRET"                   > login/client-secret
 printf %s "$(openssl rand -hex 16)"             > login/cookie-secret
 ```
 
-- The first file gets **the key from step 1**. The word `Bearer` and one space belong into the file, in front of the key.
+- The first file gets **the key from step 1**. The word `Bearer` and one space belong into the file, in front of the key. It must be one key. If
+  your page has several, separated by commas, take one of them: the page refuses a whole list.
 - There must be **no line break at the end** of a file. oauth2-proxy uses the file as it is. In the trial a line break after the
   client secret gave "500 Internal Server Error" after the login. `printf` as above writes none; `echo` does.
 
@@ -128,7 +129,7 @@ redirect_url = "https://strata.example.com/oauth2/callback"
 email_domains = ["*"]                   # who may come in is decided by the group
 cookie_secret_file = "/login/cookie-secret"
 cookie_samesite = "lax"                 # important, see "Watch out for"
-cookie_refresh = "1h"                   # ask the login service again every hour
+cookie_refresh = "50m"                  # ask the login service again before its token runs out (60 minutes at Pocket ID)
 api_routes = ["^/[^?]"]                 # everything but the start page: 401 instead of a detour to the login
 skip_provider_button = true
 reverse_proxy = true
@@ -158,18 +159,37 @@ stops at the start.
 
 ## For Kubernetes administrators
 
-We planned this for our own cluster on 2026-12-02. It is not switched on there yet, so this part is a plan and not a tried recipe.
+We planned this for our own cluster on 2026-12-02. It is not switched on there yet, so this part is a plan and not a tried recipe. On 2026-12-26 we
+compared the plan with our cluster and with the source code of the programs. The points about addresses, labels, keys and the order come from that.
 
+- **The addresses above are for one computer.** In a pod, `127.0.0.1` is the pod itself. There the login proxy listens on `0.0.0.0:4180`, and `uri`
+  is the address of the page's Service.
+- **Give the login proxy labels of its own.** With the labels of the page, the page's Service would send people to the wrong pods, and
+  every rule that lets the page through would let the proxy through too, for example to a tool server.
+- **Put the login proxy in first, and switch the route later.** Let it run beside the page while people still use the key. Look at it through a
+  port-forward: `/ping` answers 200, and `/` leads to the login service. Then switch the route in a change of its own, so that the way
+  back is one step.
 - **One value switches between the two ways.** For "bring your own key" the route goes to the page. For the login it goes to the
   login proxy, and the proxy goes to the page. The page is the same in both.
-- **Two keys in two Secrets.** The page's key (`STRATA_API_KEY`) is for the page and the login proxy. The key of the engine
+- **Two keys in two Secrets.** The page's key (`STRATA_API_KEY`) is for the page, and the login proxy sends it. The key of the engine
   (`STRATA_ENGINE_API_KEY`) is for the page alone. Let the deployment fail when the page's key is missing; Strata itself only warns.
+- **Best is a page key that only the login proxy has.** `STRATA_API_KEY` can hold several keys, separated by commas. Add one for the proxy, and
+  the keys of people and programs can change without it. The proxy gets only its own key, with `Bearer` and one space in front. After a
+  change of the proxy's key, start both again: each reads it only at its start. One fault to know about: with several keys, Strata's own
+  tools cannot ask the page for its status. This matters only where the page and the model run on the same computer.
 - **Let only the login proxy reach the page**, with a NetworkPolicy. Take that as a second fence. Depending on the network plugin it
   may not hold back programs that run on the node's own network. The first fence is the Strata key, in both ways.
+- **`trusted_proxy_ips` is the address your gateway's requests come from, as the login proxy sees it.** For a gateway on the node's own network
+  that can be the node's address on the pod network. A wrong address costs you the visitor's address in the logs. Never leave
+  the setting out: then every sender is trusted.
 - **Ask `/health` for the probes**, at the page itself and not through the login proxy. It needs no key, and it answers also
   when the model is down.
 - **The login service needs one address for everyone.** The login proxy must reach it under the same name as the browser. If the
   name leads somewhere else inside the cluster, give the pod the right address with `hostAliases`.
+- **The login proxy stops at its start when the login service is away,** and the cluster then tries again with longer and longer pauses. oauth2-proxy
+  has a setting for that, `skipDiscovery`, with the addresses of the login service written down. We have not tried it.
+- **Give the login proxy time to end.** Kubernetes stops a pod after 30 seconds, and that cuts a long answer. Set
+  `terminationGracePeriodSeconds` to the longest answer you expect, for example the `timeout` from step 4.
 
 ## From five logins to one
 
@@ -206,9 +226,10 @@ you do not need a key. Reload the page there too. The request monitor for develo
 
 **An answer that is running is finished,** also when the login runs out in the middle.
 
-**Taking somebody out of the group** works within an hour with these settings, not at once. The login proxy asks again every hour
-(`cookie_refresh`), and Pocket ID's access token lasts 60 minutes unless you change it for the client. A longer time in either place
-keeps the person in for longer. **Without the two settings `cookie_refresh` and `offline_access`, a person you took out can stay in
+**Taking somebody out of the group** works within an hour with these settings, not at once. The login proxy asks again after 50 minutes
+(`cookie_refresh`), and Pocket ID's access token lasts 60 minutes unless you change it for the client. Keep `cookie_refresh` a little
+shorter than the token: then a renewal that fails for a moment can be tried again while the old token is still good. A longer time in
+either place keeps the person in for longer. **Without the two settings `cookie_refresh` and `offline_access`, a person you took out can stay in
 for up to 7 days.**
 
 **Signing out.** The page has no button for it. `https://strata.example.com/oauth2/sign_out` alone does not help: the login service still
@@ -221,7 +242,7 @@ https://strata.example.com/oauth2/sign_out?rd=https%3A%2F%2Fid.example.com%2Fapi
 Other apps can stay open until their own login runs out. The chats stay in the browser too, so clear them on a computer that you share.
 
 **When the login service is down,** nobody can sign in, and the login proxy cannot start. People who are signed in can go on until their
-login is renewed the next time, so for an hour at most. When the service is back, they reload the page.
+token runs out, so for an hour at most. When the service is back, they reload the page.
 
 ## Watch out for
 
@@ -229,7 +250,7 @@ login is renewed the next time, so for an hour at most. When the service is back
   keeps it from doing that for pages of other sites. That matters for the chat: with an API key set, Strata does not check which web
   page sends a plain chat request. For chats with tools or skills and for changes to the settings it still checks that.
 - **Put only apps you trust under the same domain,** here `example.com`. `lax` does not hold those back. They could start plain chats
-  with your login.
+  with your login. That is one thing a typed key does better: the browser never sends it by itself.
 - **Nobody should get past the login proxy without the key.** Let the page listen on `127.0.0.1`, or let only the proxy reach it. If
   somebody gets there anyway, the page still asks for the key.
 - **Programs cannot sign in with a passkey.** A coding tool or a script gets 401 from the login proxy, also with the right Strata key.
@@ -260,7 +281,7 @@ nothing here says anything about a model's speed.
 | A chat started by another app under the same domain | A plain chat reached the model. With tools or a skill it did not |
 
 There were two rounds. The second one used the files and the start line as printed above, with other names and ports, a certificate of our
-own and shorter times to see the renewal. The two rows about long answers are from the first round: the same settings, but the login
+own and shorter times to see the renewal. `cookie_refresh` was `1h` in the file then; the 50 minutes come from oauth2-proxy's documentation. The two rows about long answers are from the first round: the same settings, but the login
 proxy ran as root in its container.
 
 **Not tried:** a real model behind it, Docker, Safari and Firefox, a phone, other login services or login proxies, the Kubernetes part, and an
