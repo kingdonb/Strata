@@ -115,6 +115,38 @@ class HostedTools(unittest.TestCase):
         self.assertNotIn("note", info)                   # no "wants an API key this folder's configs do not have"
         self.assertEqual(info["last_request"]["predicted_per_second"], 58.5)
 
+    def test_a_config_with_several_keys_gives_one_the_server_accepts(self):
+        from serve.server_parts.http_api import api_key_of, matched_key
+        for keys in (f"{KEY},sk-second", f" , {KEY} , sk-second", [KEY, "sk-second"], [f" {KEY}\n", "sk-second"], ["sk,with,commas", KEY]):
+            (self.code / "strata-q2_0.json").write_text(json.dumps({"port": self.port, "api_key": keys}), encoding="utf-8")
+            with self.subTest(keys=keys):
+                sent = self.tools(hosted=False)[1].api_key_for(self.port)
+                self.assertTrue(matched_key(sent, api_key_of(keys)), sent)
+        (self.code / "strata-q2_0.json").write_text(json.dumps({"port": self.port, "api_key": f"{KEY},sk-second"}), encoding="utf-8")
+        self.assertEqual(self.tools(hosted=False)[1].probe(self.port)["last_request"]["predicted_per_second"], 58.5)
+
+    def test_keys_with_limits_of_their_own_are_keys_too(self):
+        for own in ({}, {"api_key": ""}):                # "api_keys" alone: the server accepts these keys and no others
+            cfg = {"port": self.port, "api_keys": {f" {KEY}": {"name": "one", "max_concurrent": 1}, "sk-second": None}, **own}
+            (self.code / "strata-q2_0.json").write_text(json.dumps(cfg), encoding="utf-8")
+            with self.subTest(own=own):
+                self.assertEqual(self.tools(hosted=False)[1].api_key_for(self.port), KEY)
+        for wrong in (5, "sk-second", ["sk-second"], None):    # the server does not start with these; the tools must not fail over them
+            (self.code / "strata-q2_0.json").write_text(json.dumps({"port": self.port, "api_keys": wrong}), encoding="utf-8")
+            self.assertIsNone(self.tools(hosted=False)[1].api_key_for(self.port), wrong)
+
+    def test_the_one_key_of_a_config(self):
+        limits = {"sk-3": None}
+        for cfg, key in (({"api_key": "sk-1", "api_keys": limits}, "sk-1"), ({"api_key": "sk-1,sk-2"}, "sk-1"), ({"api_keys": limits}, "sk-3"),
+                         ({"api_key": "none"}, None), ({"api_key": " None "}, None), ({}, None)):
+            for port in (self.port, self.port + 1):      # a server can run on another port than its config says
+                (self.code / "strata-q2_0.json").write_text(json.dumps({"port": port, **cfg}), encoding="utf-8")
+                t, s = self.tools(hosted=False)
+                with self.subTest(cfg=cfg, port=port):
+                    self.assertEqual(s.api_key_for(self.port), key)
+            with self.subTest(cfg=cfg, asked="how to connect"), mock.patch.object(s, "probe", return_value=None):    # the server is not running
+                self.assertEqual(t.strata_connect_info()["api_key"].startswith("required"), key is not None)
+
     def test_status_names_the_chats_own_server_and_tells_busy_from_idle(self):
         t, s = self.tools()
         with mock.patch.object(s, "installed", return_value={"models": []}), mock.patch.object(s, "install_job", return_value=None):

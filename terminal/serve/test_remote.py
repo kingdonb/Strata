@@ -1344,10 +1344,16 @@ class LaunchFlags(unittest.TestCase):
 class BuiltInToolsHearOfTheEngine(unittest.TestCase):
     """The server's own start hands the engine's address and key to the built-in Strata tools (serve/mcp.py builtin_strata_server)."""
 
-    def started_with(self, *argv):
+    def started_with(self, *argv, config=None):
         from serve import server as S
-        with mock.patch.object(S, "builtin_strata_server", side_effect=SystemExit) as start, self.assertRaises(SystemExit):
-            S._main([*argv, "--port", "0"])
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ):
+            os.environ.pop("STRATA_API_KEY", None)
+            if config is not None:
+                path = Path(d) / "strata-test.json"
+                path.write_text(json.dumps(config), encoding="utf-8")
+                argv = ("--config", str(path), *argv)
+            with mock.patch.object(S, "builtin_strata_server", side_effect=SystemExit) as start, self.assertRaises(SystemExit):
+                S._main([*argv, "--port", "0"])
         return start.call_args.kwargs
 
     def test_a_front_end_names_its_engine_without_what_stands_before_the_at_sign(self):
@@ -1356,6 +1362,19 @@ class BuiltInToolsHearOfTheEngine(unittest.TestCase):
 
     def test_any_other_start_names_none(self):
         self.assertIsNone(self.started_with("--engine", "mock")["engine_url"])
+
+    def test_the_tools_get_one_key_that_the_server_accepts(self):
+        """A server can have several keys, a request carries one: with all of them in one header the tools got 401 from their own server."""
+        def key(*argv, **config):
+            return self.started_with("--engine", "mock", *argv, config=config)["api_key"]
+        self.assertEqual(key("--api-key", "sk-1"), "sk-1")
+        self.assertEqual(key("--api-key", "sk-1, sk-2"), "sk-1")
+        self.assertEqual(key(api_key=["sk,1", "sk-2"]), "sk,1")
+        limits = {" sk-3": {"max_concurrent": 1}, "sk-4": None}      # keys with limits of their own ("api_keys") are accepted too
+        self.assertEqual(key(api_keys=limits), "sk-3")
+        self.assertEqual(key(api_key="sk-1", api_keys=limits), "sk-1")
+        for none in ({}, {"api_key": "none"}, {"api_keys": {}}, {"api_keys": 5}, {"api_keys": "sk-3"}):    # the last two stop the start later
+            self.assertFalse(key(**none), none)
 
 
 if __name__ == "__main__":
