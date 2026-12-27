@@ -249,6 +249,25 @@ inline bool c3_ring_hit(const C3PrefixRing& ring, const std::vector<int>& prompt
     return true;
 }
 
+// Does the prompt simply go on where the slot stands?  live is every token the slot consumed (the
+// last prompt and the reply that was fed back), kv_pos its KV position, dirty the mark of a step
+// that failed half way.  Then nothing is restored: the KV and the Mamba-2 state are the prompt's
+// first kv_pos tokens as they are, and the model's own last reply is not read again.
+inline bool c3_live_goes_on(const std::vector<int>& live, int kv_pos, bool dirty,
+                            const std::vector<int>& prompt) {
+    return !dirty && kv_pos > 0 && live.size() == static_cast<size_t>(kv_pos) &&
+           prompt.size() > live.size() &&
+           std::memcmp(prompt.data(), live.data(), live.size() * sizeof(int)) == 0;
+}
+
+// Where the slot's last prompt ended: the longest turn checkpoint (0 when none was saved).
+inline size_t c3_ring_last_prompt(const C3PrefixRing& ring) {
+    size_t end = 0;
+    for (const C3PrefixRingEntry& e : ring.entries)
+        if (e.ck.valid && !e.interior) end = std::max(end, e.ck.tokens.size());
+    return end;
+}
+
 // Drops every entry whose tokens are NOT a strict prefix of the prompt (an entry equal in
 // length to the prompt goes too - there is no snapshot boundary to reuse below it and the
 // request's own save re-references it fresh).  This is the KV-plane provenance rule from

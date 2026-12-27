@@ -222,12 +222,12 @@ int c3_gpu_bridge_restore_slot_kv_prefix(C3GpuBridge engine, int slot, const voi
 // C3GpuEngine::restore_host_snap_slot for the status contract.
 int c3_gpu_bridge_restore_host_snap_slot(C3GpuBridge engine, int slot, const void* src_conv_host,
                                          const void* src_ssm_host, const void* src_kv_host,
-                                         int kv_pos, void* stream, int* first_err) {
+                                         int kv_pos, void* stream, int* first_err, int src_pos) {
     if (engine == nullptr) return cudaErrorInvalidValue;
     cudaError_t fe = cudaSuccess;
     const int st = impl(engine).restore_host_snap_slot(
         slot, static_cast<const float*>(src_conv_host), static_cast<const float*>(src_ssm_host),
-        src_kv_host, kv_pos, static_cast<cudaStream_t>(stream), &fe);
+        src_kv_host, kv_pos, static_cast<cudaStream_t>(stream), &fe, src_pos);
     if (st != 0) cudaGetLastError();  // the same rule as bridge_rc: the code is in first_err
     if (first_err != nullptr) *first_err = static_cast<int>(fe);
     return st;

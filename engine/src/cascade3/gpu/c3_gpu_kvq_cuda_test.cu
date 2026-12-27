@@ -505,6 +505,32 @@ int main() {
         check(std::memcmp(back_big.data(), snap_big.data(), snap_big.size()) == 0,
               "slot 0's 40K prefix restored byte-for-byte into the grown tier");
 
+        // A parked conversation gives back a shorter boundary of itself: the host copy holds
+        // big_pos tokens, 12,345 of them come back, and the row after them is not touched.
+        {
+            const int part = 12345;
+            check(engine.restore_slot_kv_prefix(1, snap_big.data(), part, g_stream, big_pos) ==
+                      cudaSuccess,
+                  "12,345 tokens restore out of the 40K copy");
+            std::vector<uint8_t> got(c3_host_snap_kv_bytes(part, C3KvDtype::Q8));
+            check(engine.save_slot_kv_prefix(1, got.data(), part, g_stream) == cudaSuccess,
+                  "the part saves back");
+            const size_t from = c3_host_snap_plane_chunk_bytes(big_pos, C3KvDtype::Q8);
+            const size_t to = c3_host_snap_plane_chunk_bytes(part, C3KvDtype::Q8);
+            const size_t rows = static_cast<size_t>(part) * 128u, scales = static_cast<size_t>(part) * 2u;
+            bool same = true;
+            for (size_t p = 0; p < kC3HostSnapPlanes; ++p)
+                same = same &&
+                       std::memcmp(got.data() + p * to, snap_big.data() + p * from, rows) == 0 &&
+                       std::memcmp(got.data() + p * to + rows,
+                                   snap_big.data() + p * from + static_cast<size_t>(big_pos) * 128u,
+                                   scales) == 0;
+            check(same, "every plane holds the head of its longer chunk, data and scales");
+            check(engine.restore_slot_kv_prefix(1, snap_small.data(), small_pos, g_stream, part - 5000) ==
+                      cudaErrorInvalidValue,
+                  "a copy shorter than what is asked of it is refused");
+        }
+
         // The ceiling still guards: past 65536 the restore is refused, and a rewind restore
         // (smaller than the tier) leaves the tier alone.
         std::vector<uint8_t> too_big(c3_host_snap_kv_bytes(70000, C3KvDtype::Q8));
