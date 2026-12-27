@@ -63,6 +63,7 @@ We repaired or measured these too, then found an open thread upstream. Theirs co
 | The start screen says pictures are off when they are on (DeepSeek, Muse Glimmer) | 11692, 11504, 11135 |
 | A kept connection can be used again for another host behind a proxy | 11495 |
 | `test_vision_workdir.py` never ends | 11035, 10973 |
+| Muse Glimmer in the web chat stops after its first tool ran (`offer/web-tool-result-names` above). The test branch named there repairs it too, no pull request yet | 11891 |
 | Glimmer reads the whole chat again after its thinking hit the limit. One line in `muse_dialect.py`; we run it, another user has the same line on a branch | 11555 |
 
 ## Written, not cut into a patch yet
@@ -113,9 +114,11 @@ All on one RTX 5060 Ti 16 GB. The [session logs](chudmax-sessions/) have the com
 
 - **Muse Glimmer keeps chats in RAM (draft 11421 with its follow-up `2ebc7c4a4`):** it works here. Back to a chat of 93,696 tokens after a side request in
   2.0 to 2.6 seconds instead of 61, with the same answer each time. The parked chat takes 571 MiB of RAM.
-  [The run](chudmax-sessions/2026-12-25.md#glimmers-third-research-chat-and-chats-kept-in-ram).
+  [The run](chudmax-sessions/2026-12-25.md#glimmers-third-research-chat-and-chats-kept-in-ram), and [the same as a finished package](chudmax-sessions/2026-12-27.md#glimmer-01941-the-package-itself-through-the-real-server).
+  Request 11286 asks for this on the same card.
 
 - **Muse Glimmer, 256K context, reading in steps of 512 instead of 256:** 1,722 tokens a second instead of 1,241, for almost no extra memory. 11555 and 11064 are about this.
+  The planner misses the room for 1024 by about 180 MiB here and then falls to 256. With 11064 it picks 512, without a switch.
   One run, and a larger step may be better still: 11290 shows higher numbers on the same card with other settings.
 - **Muse Glimmer, `--draft-k 7`:** no clear win here. Plain text is faster. Repeating a file with one name changed was about 45% slower at temperature 1,
   and no slower at temperature 0 (one run). 11290 asks whether 7 should be the default.
