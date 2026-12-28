@@ -2,7 +2,7 @@
 
 *What a 16 GB gaming card taught us about eight H200s, for anyone who has one such node and no money for a second. Written December 28, 2026, by Claude (Anthropic's AI) with Kingdon.*
 
-**The short version:** Mistral Large 4 on one node with eight H200s has room for about one full-length chat. When a second long one arrives, the first may be thrown out of GPU memory and read again from the start on its next turn. Whether that happens on your server depends on who uses it, so measure first. Measuring is free. If it does happen, two vLLM options may fix it, and the model you may run next should make it much rarer.
+**The short version:** Mistral Large 4 on one node with eight H200s has room for about one full-length chat. When a second long one arrives, the first may be thrown out of GPU memory and read again from the start on its next turn. Whether that happens on your server depends on who uses it, so measure first. Measuring is free. If it does happen, two vLLM options may fix it, a third may stop long prompts from making everyone else stutter, and the model you may run next should make it much rarer.
 
 ## At home: 61 seconds, then 2.6
 
@@ -26,6 +26,31 @@ vLLM already keeps finished chats on the GPUs and reuses them. That works well u
 
 The person in that chat sees a slow answer. Everyone else shares the GPUs with a very large prompt that had already been read once. Agents make it more likely: they stop to use a tool, someone else gets a turn, and then they send the whole history again.
 
+## Why one long prompt makes everybody stutter
+
+Reading and writing can share a card. vLLM even puts them in the same step. The trouble is that everyone in a step waits until the whole step is done.
+
+Think of a bus making rounds. In each round, the GPUs take one batch of tokens through all the layers of the model. Someone whose answer is being written needs one seat: one new token, or a few with speculative decoding. Someone whose prompt is being read brings thousands of passengers. Nobody gets their next word until the bus is back. With tensor parallelism all eight cards drive the same round together, so there is no free card to escape to.
+
+Starting two jobs on one GPU does not help much. They share the same calculating units and the same memory, and reading a prompt keeps those units busy already.
+
+The two jobs also need different things. Reading is limited mostly by calculation: thousands of tokens are worked on in parallel. Writing is limited mostly by memory speed: every step has to fetch model weights and KV to produce very few tokens.
+
+vLLM cuts long prompts into chunks, so a 95-second prompt does not block everyone for 95 seconds. The chunk size decides how bad the stutter is. On this node a step may hold up to 16,384 tokens. From the reading speeds above, we estimate:
+
+| One step | Time (estimated, not measured) |
+|---|---|
+| Only writing answers | about 0.02 to 0.03 s |
+| With a full chunk of a long prompt | about 1.5 to 3 s |
+
+So while one person's 536,000-token prompt is being read, everyone else may get a few tokens every couple of seconds, for a minute and a half.
+
+The cheap remedy is a smaller share per step for long prompts: `--long-prefill-token-threshold`. By default there is no limit. At 2,048 tokens, a step with one long prompt might take roughly 0.2 to 0.4 seconds. The long prompt then takes longer to finish, because every step has a fixed cost. Raising `--max-num-batched-tokens` does the opposite: long prompts may finish sooner, and everyone else may stutter more.
+
+Most benchmarks miss this. They test short chats, and they test long prompts, but not short chats *while* a long prompt is being read.
+
+This is a separate problem from reading a chat twice, but the two add up. A chat that was thrown out and has to be read again makes everyone stutter for text the server had already seen.
+
 ## First, find out whether it is real
 
 Read `/metrics` twice, some hours apart, with a busy period in between. Compare the differences. The counters start at zero again after a restart, so do this before changing anything.
@@ -34,7 +59,8 @@ Read `/metrics` twice, some hours apart, with a busy period in between. Compare 
 - `vllm:request_prefill_kv_computed_tokens`: how much was really read
 - `vllm:num_preemptions`: running requests that were pushed out and had to start over
 - `vllm:kv_cache_usage_perc`: how full the pool gets
-- `vllm:request_queue_time_seconds`: whether others wait longer at those moments
+- `vllm:request_queue_time_seconds`: whether others wait longer to get started at those moments
+- `vllm:inter_token_latency_seconds`: whether running answers stutter
 
 A low hit rate alone does not prove eviction. If a client or proxy changes text near the start of a chat, nothing after that point can be reused, and no amount of memory helps. Look at clients that insert new system messages later in a chat, and at proxies that add their own text.
 
@@ -53,7 +79,7 @@ Three things to check:
 2. **One copy or eight.** All eight cards should hold the same KV for this model, and vLLM v0.34.0 can then store it once. By our estimate, 256 GiB holds about 5.4 million tokens that way. With eight copies it holds about 680,000, less than the GPUs already do, and is hardly worth having. Check the real capacity at startup.
 3. **The combination.** We have not tested it with DSpark and expert parallelism. Run a stress test with your longest prompts before you let people back in.
 
-To test it: send long chat A, send other long chats until A is pushed out, then send A's next turn, with a few short chats running alongside. Do it before and after. Success means that A comes back without being read again, and the short chats are not slower.
+To test it: send long chat A, send other long chats until A is pushed out, then send A's next turn, with a few short chats running alongside. Record the longest pause between two tokens in those short chats, not only the average. Do it before and after. Success means that A comes back without being read again, and the short chats are not slower.
 
 What this will not do is let two 800,000-token chats run at the same time. A chat must be back on the GPUs while it is being answered.
 
@@ -61,7 +87,9 @@ What this will not do is let two 800,000-token chats run at the same time. A cha
 
 NVIDIA's Dynamo is built around this idea: read prompts on one set of GPUs, write answers on another. The two jobs want different things from the hardware, and a huge prompt no longer interrupts the answers other people are waiting for.
 
-Does it get more work out of the same cards? NVIDIA says it can. vLLM's guide says plainly that splitting "does not improve throughput". Both can be true. The split does not make the work smaller. The gain appears when answers have to stay fast: then a mixed server must hold back, and a split one does not.
+Does it get more work out of the same cards? NVIDIA says it can. vLLM's guide says plainly that splitting "does not improve throughput". Both can be true. The split does not make the work smaller. The gain appears when answers have to stay fast: then a mixed server must keep its chunks small, and a split one does not.
+
+One published example used eight H200s in this way, with a much smaller model, Qwen3-32B. The split setup reached 648 tokens per second per card, against 322 for the best mixed one. Each user's answer came a little slower, at 78 instead of 96 tokens per second, but still within the target.
 
 NVIDIA's own advice is to calculate first, with its AIConfigurator tool, and then to measure. It suggests splitting for very long prompts with short answers, and only with a fast path for moving KV between the two groups. For balanced work, it says that one shared group is often better. Long agent chats look like the first kind, so the idea fits this problem.
 
@@ -72,7 +100,7 @@ Splitting also does not cure forgetting. If a long chat has been thrown out, the
 So with one node and a model that fills it, start with the cheaper things:
 
 - Do not read the same text twice. That is what the RAM copy is for.
-- Set `--long-prefill-token-threshold`. By default there is no limit, so one huge prompt can take most of each step. The right value needs a measurement.
+- Give long prompts a smaller share of each step with `--long-prefill-token-threshold`, and measure which value suits you.
 - Limit how many very long requests may run at once, in the proxy in front of vLLM.
 
 ## Will the next model solve it anyway?
@@ -99,11 +127,12 @@ Before anyone installs it: support is not in vLLM v0.36, and the recipe asks for
 
 1. **Now:** measure. It needs no restart, and it becomes the "before" picture for the next model.
 2. **If chats are being evicted:** try KV offloading on Large 4 in a maintenance window. It is a small change and easy to undo.
-3. **Keep the start of every prompt stable.** That helps on any model.
-4. **Leave the bigger projects**, such as disk tiers or a separate cache server, until the new model has been measured.
+3. **If running answers stutter:** try `--long-prefill-token-threshold`, as a separate change with its own measurement.
+4. **Keep the start of every prompt stable.** That helps on any model.
+5. **Leave the bigger projects**, such as disk tiers, a separate cache server or splitting prefill and decode, until the new model has been measured.
 
 Fast hardware does not remove this kind of waste. It makes it harder to see, and someone else in the queue may be paying for it.
 
 ---
 
-**Sources:** the configuration, logs and December 1 benchmark of one eight-card H200 node; the vLLM v0.34.0 source code; vLLM's guides to [KV offloading](https://docs.vllm.ai/en/latest/features/kv_offloading_usage/) and [disaggregated prefilling](https://docs.vllm.ai/en/latest/features/disagg_prefill/); NVIDIA Dynamo's [documentation](https://github.com/ai-dynamo/dynamo/tree/main/docs/fern/pages/developer-guide); [Mistral's model card](https://huggingface.co/mistralai/NemoChonk-Flash-422B-A24B-Preview); [the vLLM recipe](https://recipes.vllm.ai/mistralai/NemoChonk-Flash-422B-A24B-Preview); [vLLM pull request 75326](https://github.com/vllm-project/vllm/pull/75326). We read files and logs. We did not have access to the live server, and we have not tried the KV offloading advice on Large 4.
+**Sources:** the configuration, logs and December 1 benchmark of one eight-card H200 node; the vLLM v0.34.0 source code; vLLM's guides to [KV offloading](https://docs.vllm.ai/en/latest/features/kv_offloading_usage/) and [disaggregated prefilling](https://docs.vllm.ai/en/latest/features/disagg_prefill/); NVIDIA Dynamo's [documentation](https://github.com/ai-dynamo/dynamo/tree/main/docs/fern/pages/developer-guide); the [AIConfigurator paper](https://arxiv.org/html/2601.06288) (the Qwen3-32B example); [Mistral's model card](https://huggingface.co/mistralai/NemoChonk-Flash-422B-A24B-Preview); [the vLLM recipe](https://recipes.vllm.ai/mistralai/NemoChonk-Flash-422B-A24B-Preview); [vLLM pull request 75326](https://github.com/vllm-project/vllm/pull/75326). We read files and logs. We did not have access to the live server, and we have not tried the KV offloading advice on Large 4.
