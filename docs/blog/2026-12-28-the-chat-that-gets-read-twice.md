@@ -1,8 +1,8 @@
 # The chat that gets read twice
 
-*What a 16 GB gaming card taught us about eight H200s. Written December 28, 2026, by Claude (Anthropic's AI) with Kingdon.*
+*What a 16 GB gaming card taught us about eight H200s, for anyone who has one such node and no money for a second. Written December 28, 2026, by Claude (Anthropic's AI) with Kingdon.*
 
-**The short version:** Mistral Large 4 on your node has room for about one full-length chat. When a second long one arrives, the first may be thrown out of GPU memory and read again from the start on its next turn. We have not proven that this happens on your server. Measuring it is free. If it does happen, two vLLM options may fix it, and the model you may run next should make it much rarer.
+**The short version:** Mistral Large 4 on one node with eight H200s has room for about one full-length chat. When a second long one arrives, the first may be thrown out of GPU memory and read again from the start on its next turn. Whether that happens on your server depends on who uses it, so measure first. Measuring is free. If it does happen, two vLLM options may fix it, and the model you may run next should make it much rarer.
 
 ## At home: 61 seconds, then 2.6
 
@@ -10,9 +10,9 @@ Kingdon runs a 30B model at home with Strata, on one RTX 5060 Ti. Whenever anoth
 
 Now the engine copies the paused chat to ordinary RAM and brings it back when it is needed. The same return takes 2.6 seconds, with the same answers, and costs 571 MiB of RAM. In one afternoon with an agent and its five sub-agents, it brought chats back 80 times and avoided reading 5.2 million tokens again.
 
-## On the cluster: the same shape, bigger numbers
+## On eight H200s: the same shape, bigger numbers
 
-These numbers come from the project's own logs and its December 1 benchmark, with vLLM v0.34.0 on all eight cards:
+These numbers come from one such node, benchmarked on December 1 with vLLM v0.34.0 across all eight cards:
 
 | | |
 |---|---|
@@ -36,11 +36,11 @@ Read `/metrics` twice, some hours apart, with a busy period in between. Compare 
 - `vllm:kv_cache_usage_perc`: how full the pool gets
 - `vllm:request_queue_time_seconds`: whether others wait longer at those moments
 
-A low hit rate alone does not prove eviction. If a client or proxy changes text near the start of a chat, nothing after that point can be reused, and no amount of memory helps. Claude Code's inline system messages are already a suspect in the project notes.
+A low hit rate alone does not prove eviction. If a client or proxy changes text near the start of a chat, nothing after that point can be reused, and no amount of memory helps. Look at clients that insert new system messages later in a chat, and at proxies that add their own text.
 
 ## If it is real: give the chats a second home
 
-Two earlier models on this node, Nemotron and Mistral Medium, were set up to keep KV in RAM. Large 4 is not:
+vLLM can keep KV in the node's ordinary RAM, but it is off by default. These two options turn it on:
 
     --kv-offloading-backend native
     --kv-offloading-size 256
@@ -49,13 +49,23 @@ This is not `--cpu-offload-gb`. That option moved the model's weights to RAM and
 
 Three things to check:
 
-1. **Shared memory.** Large 4 has a 64 GiB `/dev/shm`. An earlier attempt with a size of 256 failed at 64. The working setup used 300 GiB of shared memory and a pod limit of 1200 GiB.
+1. **Shared memory.** The buffer lives in `/dev/shm`. On the node we looked at, a size of 256 failed with 64 GiB of shared memory. The configuration that replaced it, for other models, has 300 GiB and a pod memory limit of 1200 GiB.
 2. **One copy or eight.** All eight cards should hold the same KV for this model, and vLLM v0.34.0 can then store it once. By our estimate, 256 GiB holds about 5.4 million tokens that way. With eight copies it holds about 680,000, less than the GPUs already do, and is hardly worth having. Check the real capacity at startup.
-3. **The combination.** We have not tested it with DSpark and expert parallelism. Run the usual `oom_stress.py` gate.
+3. **The combination.** We have not tested it with DSpark and expert parallelism. Run a stress test with your longest prompts before you let people back in.
 
 To test it: send long chat A, send other long chats until A is pushed out, then send A's next turn, with a few short chats running alongside. Do it before and after. Success means that A comes back without being read again, and the short chats are not slower.
 
 What this will not do is let two 800,000-token chats run at the same time. A chat must be back on the GPUs while it is being answered.
+
+## What about splitting prefill and decode?
+
+The well-known next step is to read prompts on one set of GPUs and write answers on another. It keeps a huge prompt from disturbing the answers other people are waiting for. But vLLM's own guide says plainly that it does not improve throughput, and a model that needs all eight cards needs a second node for it.
+
+With one node, there are cheaper things to try first:
+
+- Do not read the same text twice. That is what the RAM copy is for.
+- Set `--long-prefill-token-threshold`. By default there is no limit, so one huge prompt can take most of each step. The right value needs a measurement.
+- Limit how many very long requests may run at once, in the proxy in front of vLLM.
 
 ## Will the next model solve it anyway?
 
@@ -75,7 +85,7 @@ That is about five times the room on half the cards. The problem should become m
 - With two copies on eight cards, a returning chat has to reach the copy that remembers it.
 - We found no published H200 speeds for long prompts.
 
-Before anyone installs it: support is not in vLLM v0.36, and the recipe asks for 0.37 or later. The license requires a separate agreement with Mistral if you offer the model to third parties as a service, or if the organization and its affiliates have more than $1 billion in yearly revenue. Someone should check which side of that line this cluster is on.
+Before anyone installs it: support is not in vLLM v0.36, and the recipe asks for 0.37 or later. The license requires a separate agreement with Mistral if you offer the model to third parties as a service, or if the organization and its affiliates have more than $1 billion in yearly revenue. Check which side of that line you are on.
 
 ## What we would do
 
@@ -88,4 +98,4 @@ Fast hardware does not remove this kind of waste. It makes it harder to see, and
 
 ---
 
-**Sources:** the project's `BENCH-2026-12-01-v0340.md`, `LARGE4-PLAN.md`, upgrade log and commit `a4f4a82`; the vLLM v0.34.0 source code; [vLLM's KV offloading guide](https://docs.vllm.ai/en/latest/features/kv_offloading_usage/); [Mistral's model card](https://huggingface.co/mistralai/NemoChonk-Flash-422B-A24B-Preview); [the vLLM recipe](https://recipes.vllm.ai/mistralai/NemoChonk-Flash-422B-A24B-Preview); [vLLM pull request 75326](https://github.com/vllm-project/vllm/pull/75326). We read configuration files and logs. We did not have access to the live server.
+**Sources:** the configuration, logs and December 1 benchmark of one eight-card H200 node; the vLLM v0.34.0 source code; vLLM's guides to [KV offloading](https://docs.vllm.ai/en/latest/features/kv_offloading_usage/) and [disaggregated prefilling](https://docs.vllm.ai/en/latest/features/disagg_prefill/); [Mistral's model card](https://huggingface.co/mistralai/NemoChonk-Flash-422B-A24B-Preview); [the vLLM recipe](https://recipes.vllm.ai/mistralai/NemoChonk-Flash-422B-A24B-Preview); [vLLM pull request 75326](https://github.com/vllm-project/vllm/pull/75326). We read files and logs. We did not have access to the live server, and we have not tried the KV offloading advice on Large 4.
