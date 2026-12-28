@@ -59,9 +59,17 @@ What this will not do is let two 800,000-token chats run at the same time. A cha
 
 ## What about splitting prefill and decode?
 
-The well-known next step is to read prompts on one set of GPUs and write answers on another. It keeps a huge prompt from disturbing the answers other people are waiting for. But vLLM's own guide says plainly that it does not improve throughput, and a model that needs all eight cards needs a second node for it.
+NVIDIA's Dynamo is built around this idea: read prompts on one set of GPUs, write answers on another. The two jobs want different things from the hardware, and a huge prompt no longer interrupts the answers other people are waiting for.
 
-With one node, there are cheaper things to try first:
+Does it get more work out of the same cards? NVIDIA says it can. vLLM's guide says plainly that splitting "does not improve throughput". Both can be true. The split does not make the work smaller. The gain appears when answers have to stay fast: then a mixed server must hold back, and a split one does not.
+
+NVIDIA's own advice is to calculate first, with its AIConfigurator tool, and then to measure. It suggests splitting for very long prompts with short answers, and only with a fast path for moving KV between the two groups. For balanced work, it says that one shared group is often better. Long agent chats look like the first kind, so the idea fits this problem.
+
+The catch with one node is the model. If it needs all eight cards, there is nothing left to split. A model that fits on four changes that: four cards could read and four could write, if the software supports it for that model.
+
+Splitting also does not cure forgetting. If a long chat has been thrown out, the reading cards have to read it again. Dynamo has separate tools for that: it sends a returning chat to the worker that still remembers it, and it can keep KV outside the GPUs.
+
+So with one node and a model that fills it, start with the cheaper things:
 
 - Do not read the same text twice. That is what the RAM copy is for.
 - Set `--long-prefill-token-threshold`. By default there is no limit, so one huge prompt can take most of each step. The right value needs a measurement.
@@ -98,4 +106,4 @@ Fast hardware does not remove this kind of waste. It makes it harder to see, and
 
 ---
 
-**Sources:** the configuration, logs and December 1 benchmark of one eight-card H200 node; the vLLM v0.34.0 source code; vLLM's guides to [KV offloading](https://docs.vllm.ai/en/latest/features/kv_offloading_usage/) and [disaggregated prefilling](https://docs.vllm.ai/en/latest/features/disagg_prefill/); [Mistral's model card](https://huggingface.co/mistralai/NemoChonk-Flash-422B-A24B-Preview); [the vLLM recipe](https://recipes.vllm.ai/mistralai/NemoChonk-Flash-422B-A24B-Preview); [vLLM pull request 75326](https://github.com/vllm-project/vllm/pull/75326). We read files and logs. We did not have access to the live server, and we have not tried the KV offloading advice on Large 4.
+**Sources:** the configuration, logs and December 1 benchmark of one eight-card H200 node; the vLLM v0.34.0 source code; vLLM's guides to [KV offloading](https://docs.vllm.ai/en/latest/features/kv_offloading_usage/) and [disaggregated prefilling](https://docs.vllm.ai/en/latest/features/disagg_prefill/); NVIDIA Dynamo's [documentation](https://github.com/ai-dynamo/dynamo/tree/main/docs/fern/pages/developer-guide); [Mistral's model card](https://huggingface.co/mistralai/NemoChonk-Flash-422B-A24B-Preview); [the vLLM recipe](https://recipes.vllm.ai/mistralai/NemoChonk-Flash-422B-A24B-Preview); [vLLM pull request 75326](https://github.com/vllm-project/vllm/pull/75326). We read files and logs. We did not have access to the live server, and we have not tried the KV offloading advice on Large 4.
