@@ -76,7 +76,7 @@ OFF_KWARGS = {"reasoning_effort": "low"}
 # What closes the reasoning channel and opens the answer channel when its budget is spent, as the model and the template
 # write it: spelled otherwise, the next prompt of the chat differs here from what the engine holds (a long answer after it, and all is read again).
 WRAP_UP = EOM + _START + LEAD + "user" + MSG
-WRAP_UP_SHORT = WRAP_UP
+WRAP_UP_SHORT = EOM + LEAD + "user" + MSG
 
 
 def effort_kwargs(value) -> dict:

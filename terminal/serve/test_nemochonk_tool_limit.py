@@ -1,8 +1,8 @@
 """serve/test_nemochonk_tool_limit.py - NemoChonk keeps the chat's own system prompt when the web app's tool rounds run out.
 
-At the limit server.run_with_mcp adds a system message ("No tools are available for this final reply ...") behind the
-chat's own.  NemoChonk's template writes one system prompt, the last it finds, so the last answer was written without the
-person's instructions.
+NemoChonk's template writes one system prompt, the last it finds.  Up to 0.2.44 server.run_with_mcp added its note at the limit
+("No tools are available for this final reply ...") as a system message behind the chat's own, so the last answer was written
+without the person's instructions.  Upstream 0.2.45 writes the note behind the last tool result; this test keeps the rule.
 
 Mock engine and fake MCP server: no GPU, no model.
 
@@ -78,17 +78,20 @@ class ToolLimit(unittest.TestCase):
         return prompt.split("[SYSTEM_PROMPT]")[1].split("[/SYSTEM_PROMPT]")[0]
 
     def test_the_last_answer_keeps_the_system_prompt(self):
+        # upstream 0.2.45 writes the note behind the last tool result, so the system prompt is the chat's own, untouched
         for content in ("Answer in Greek.", [{"type": "text", "text": "Answer "}, {"type": "text", "text": "in Greek."}]):
             with self.subTest(content=content):
-                first, last = map(self.system_prompt, self.prompts({"role": "system", "content": content}))
+                prompts = self.prompts({"role": "system", "content": content})
+                first, last = map(self.system_prompt, prompts)
                 self.assertEqual(first, "Answer in Greek.")
-                self.assertTrue(last.startswith("Answer in Greek.\n\n"), last)
-                self.assertIn(NOTE, last)
+                self.assertEqual(last, "Answer in Greek.")
+                self.assertIn(NOTE, prompts[1])
 
-    def test_without_a_system_prompt_the_note_stands_alone(self):
+    def test_without_a_system_prompt_the_note_makes_none(self):
         first, last = self.prompts()
         self.assertNotIn("[SYSTEM_PROMPT]", first)
-        self.assertTrue(self.system_prompt(last).startswith("The tool-use limit of 1 rounds"))
+        self.assertNotIn("[SYSTEM_PROMPT]", last)
+        self.assertIn(NOTE, last)
 
 
 if __name__ == "__main__":
