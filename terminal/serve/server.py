@@ -11164,7 +11164,18 @@ def make_handler(svc: Service):
                 if remote_api.is_remote(svc):
                     health = svc.engine.probe()
                     reachable = health is not None
-                    body = {"status": "ok", "max_context": svc.reported_ctx(), "model": svc.model,
+                    self._json(200, {"status": "ok" if reachable else "degraded",
+                                     "max_context": svc.reported_ctx() if reachable else None,
+                                     "model": svc.model, "family": svc.engine.family,
+                                     "images": svc.has_vision(), "api_key": bool(svc.api_key),
+                                     "image_generation": False,
+                                     "loaded": svc.loaded(), "service": "strata",
+                                     "engine": {"mode": "remote", "url": svc.engine.redacted_url(),
+                                                "reachable": reachable, "loaded": svc.engine.remote_loaded,
+                                                **({"error": svc.engine.last_error}
+                                                   if svc.engine.last_error else {})}})
+                    return
+                body = {"status": "ok", "max_context": svc.reported_ctx(), "model": svc.model,
                         "family": svc.family,
                         "images": svc.has_vision(), "api_key": bool(svc.api_key),
                         "image_generation": svc.images is not None,
