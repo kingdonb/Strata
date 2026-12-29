@@ -5,6 +5,11 @@ Fixes and ideas from this fork that upstream Strata can use. Take one, take none
 Every fix here sits on upstream **v0.2.44** and is two commits: a test that fails, then the change that makes it pass. Its page has upstream's
 pull request form filled in: what was wrong, how to see it, what was run and what was not.
 
+**Against upstream v0.2.45** (`tools/fork/offers.py`, 2026-12-29): twelve of the seventeen still apply as they are. Five touch lines upstream
+changed and have not been cut again yet: `count-picture-tokens`, `glimmer-thinking-untrimmed`, `model-delete-guards`,
+`nemochonk-tool-limit-system-prompt` and `pinned-source-first`. Upstream wrote its own fix for what the last two are about, so those two
+are likely to be retired, not cut again.
+
 ## Taking one
 
 From a checkout of upstream, with the number from the table:
