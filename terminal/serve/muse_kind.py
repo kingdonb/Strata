@@ -109,11 +109,13 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
 
 
 def conversation_cache_args(args: list[str], cfg: dict, exe: str | None, announce: bool = True) -> list[str]:
-    """`--conversation-cache-mib N` for a strata-glimmer that can keep chats in RAM (upstream's draft 11421).  The card holds one chat: without this, a short side
-    request makes the engine read the long chat again from its first word.  N comes from strata_control/conversation_cache_size.py (the
-    weights are on the card, so they take nothing off the RAM; its slack covers the picture reader).
-    Nothing is added for an engine without the option, where the engine would not use it (not an NVIDIA card, two cards, --elastic, --parallel above 1), when the
-    person set the option (0 turns it off), or with STRATA_NO_AUTO_CONVERSATION_CACHE=1."""
+    """Fork: a strata-glimmer that can keep chats in RAM does it by default.  The card holds one chat: without this, a short side request
+    makes the engine read the long chat again from its first word.  The option is the one the engine has: `--slot-cache-mib N` (upstream's,
+    0.2.45) or `--conversation-cache-mib N` (the fork's engine 0.1.94.1, from upstream's draft 11421).  N comes from
+    strata_control/conversation_cache_size.py (the weights are on the card, so they take nothing off the RAM; its slack covers the picture
+    reader).  Nothing is added for an engine without either option, where the engine would not use it (not an NVIDIA card, two cards,
+    --elastic, --parallel above 1), when the person set it (the option in the args or `slot_cache_mib` in the run config; 0 turns it off),
+    or with STRATA_NO_AUTO_CONVERSATION_CACHE=1."""
     from serve.server_parts.engines import engine_has_text
     from strata_control import conversation_cache_size
 
@@ -123,10 +125,20 @@ def conversation_cache_args(args: list[str], cfg: dict, exe: str | None, announc
     if (cfg.get("backend") not in (None, "", "cuda") or value("--elastic") in ("1", "on", "true")
             or any(value(flag) not in ("0", "1") for flag in ("--parallel", "--batch", "--gpus"))):
         return args
-    if not exe or engine_has_text(exe, b"--conversation-cache-mib") is not True:
+    if not exe or "--slot-cache-mib" in args or "slot_cache_mib" in cfg:
         return args
-    return conversation_cache_size.args_with_budget(
-        args, say=(lambda text: print(f"[strata] {text}", flush=True)) if announce else None, cwd=cfg.get("cwd"), min_mib=0)
+    say = (lambda text: print(f"[strata] {text}", flush=True)) if announce else None
+    if engine_has_text(exe, b"--conversation-cache-mib") is True:
+        return conversation_cache_size.args_with_budget(args, say=say, cwd=cfg.get("cwd"), min_mib=0)
+    if engine_has_text(exe, b"--slot-cache-mib") is not True:
+        return args
+    sized = conversation_cache_size.args_with_budget(args, cwd=cfg.get("cwd"), min_mib=0)
+    if sized is args or sized[-2] != "--conversation-cache-mib":
+        return args
+    if say:
+        say(f"slot cache: up to {sized[-1]} MiB of RAM keep parked Muse Glimmer conversations (sized from this PC's RAM). "
+            '"slot_cache_mib" in the run config sets it, 0 turns it off')
+    return [*args, "--slot-cache-mib", sized[-1]]
 
 
 def model_path(cfg: dict) -> Path | None:
