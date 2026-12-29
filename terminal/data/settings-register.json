@@ -114594,13 +114594,13 @@
   {
    "name": "--thinking on|off",
    "kind": "launcher-flag",
-   "family": "qwen4-35b-a3b",
-   "status": "default",
-   "default": "high (on)",
-   "note": "for Qwen4-35B-A3B the older on / off word for --effort: on is high, off is off (strata_control/qwen4_family.py effort_of)",
+   "family": "ling-3.2-air",
+   "status": "opt-in",
+   "default": "off",
+   "note": "whether Ling-3.2-Air thinks before it answers (reasoning_content); off by default, a request can ask the other way. Goes to the run config key `thinking`, not to the engine",
    "where": {
     "terminal/strata_cli/launch/cmd.py": "\"--thinking\"",
-    "terminal/strata_control/qwen4_family.py": "EFFORT_FROM_THINKING"
+    "terminal/serve/ling32_dialect.py": "enable_thinking"
    }
   },
   {
@@ -114764,25 +114764,25 @@
   {
    "name": "--vision on/off/gpu/cpu",
    "kind": "launcher-flag",
-   "family": "qwen4-35b-a3b",
+   "family": "ling-3.2-air",
    "status": "default",
    "default": "on",
-   "note": "pictures for Qwen4-35B-A3B: on by default (the Vision shard Qwen4-35B-A3B-Vision.strata, 893 MB, is in the download set); off leaves the shard out. Only on an engine that says images=1 (serve starts without the reader and says so otherwise)",
+   "note": "pictures: on by default (the Vision shard Ling-3.2-Air-Vision.strata, 869 MB, is in the download set); off leaves the shard out; gpu / cpu name the picture encoder's device (the engine's --vision-device). A card of 24 GB or more reads on the card (about 1.6 GiB of its memory, freed when idle), a smaller one on the processor (about 1 GiB of RAM)",
    "where": {
     "terminal/strata_cli/launch/cmd.py": "\"--vision\"",
-    "terminal/strata_cli/launch/runner.py": "qwen4-35b-a3b"
+    "terminal/strata_cli/launch/runner.py": "--vision-device"
    }
   },
   {
    "name": "--vision FILE",
    "kind": "engine-flag",
-   "family": "qwen4-35b-a3b",
+   "family": "ling-3.2-air",
    "status": "default",
    "default": "on",
-   "note": "the Vision shard of Qwen4-35B-A3B the engine reads pictures with (flag name in qwen4_family.ENGINE_FILE_FLAGS, provisional until Q4-CORE's CORE-API.md); serve takes it out when the engine does not say images=1",
+   "note": "the Vision shard the engine reads pictures with; setup writes it, serve takes it out when the engine does not say images=1",
    "where": {
-    "terminal/strata_control/qwen4_family.py": "ENGINE_FILE_FLAGS",
-    "terminal/serve/qwen4_kind.py": "NO_IMAGES_NOTE"
+    "terminal/setup.py": "\"--vision\", str(vis_path)",
+    "terminal/serve/ling32_kind.py": "NO_IMAGES_NOTE"
    }
   },
   {
@@ -114824,13 +114824,13 @@
   {
    "name": "--mtp auto/on/off",
    "kind": "launcher-flag",
-   "family": "qwen4-35b-a3b",
+   "family": "ling-3.2-air",
    "status": "default",
-   "default": "auto",
-   "note": "the MTP sidecar of Qwen4-35B-A3B (Qwen4-35B-A3B-MTP.strata, 375 MB, in the default download set): the model's own multi-token-prediction layer drafts several tokens per step and the model checks them in one pass, so the answers are the same. auto (the default) lets the engine decide at start, on forces it, off leaves it out",
+   "default": "auto, except off on a discrete card of 12 GB or less",
+   "note": "the MTP sidecar (Ling-3.2-Air-MTP.strata, in the default download set, MIT): the model's own multi-token-prediction layer drafts several tokens per step and the model checks them in one pass, so the answers are the same. auto (the default): the ENGINE decides at start whether the sidecar pays here (`--mtp-auto`): loaded when the whole model is on the card or in one memory pool, never in tier C, and in tier B only over a host-to-device link of 32 GB/s or more (it measures the link); the status line says which it chose. EXCEPT on a discrete card of 12 GB or less, where the file takes room the expert pool needs: off by default there, not downloaded, not counted by the planner. `--mtp on` forces it, `--mtp off` always turns it off",
    "where": {
     "terminal/strata_cli/launch/cmd.py": "its MTP sidecar",
-    "terminal/strata_control/qwen4_family.py": "DEFAULT_MTP = True"
+    "terminal/strata_control/ling32_family.py": "DEFAULT_MTP = True"
    }
   },
   {
@@ -114938,6 +114938,18 @@
    }
   },
   {
+   "name": "--thinking on|off",
+   "kind": "launcher-flag",
+   "family": "qwen4-35b-a3b",
+   "status": "default",
+   "default": "high (on)",
+   "note": "for Qwen4-35B-A3B the older on / off word for --effort: on is high, off is off (strata_control/qwen4_family.py effort_of)",
+   "where": {
+    "terminal/strata_cli/launch/cmd.py": "\"--thinking\"",
+    "terminal/strata_control/qwen4_family.py": "EFFORT_FROM_THINKING"
+   }
+  },
+  {
    "name": "--loop on|off",
    "kind": "launcher-flag",
    "family": "qwen4-35b-a3b",
@@ -114983,6 +114995,42 @@
    "where": {
     "terminal/strata_control/qwen4_family.py": "GSQ_BUILDS",
     "terminal/strata_control/qwen4_fit.py": "gguf_mtp_bytes"
+   }
+  },
+  {
+   "name": "--mtp auto/on/off",
+   "kind": "launcher-flag",
+   "family": "qwen4-35b-a3b",
+   "status": "default",
+   "default": "auto",
+   "note": "the MTP sidecar of Qwen4-35B-A3B (Qwen4-35B-A3B-MTP.strata, 375 MB, in the default download set): the model's own multi-token-prediction layer drafts several tokens per step and the model checks them in one pass, so the answers are the same. auto (the default) lets the engine decide at start, on forces it, off leaves it out",
+   "where": {
+    "terminal/strata_cli/launch/cmd.py": "its MTP sidecar",
+    "terminal/strata_control/qwen4_family.py": "DEFAULT_MTP = True"
+   }
+  },
+  {
+   "name": "--vision on/off/gpu/cpu",
+   "kind": "launcher-flag",
+   "family": "qwen4-35b-a3b",
+   "status": "default",
+   "default": "on",
+   "note": "pictures for Qwen4-35B-A3B: on by default (the Vision shard Qwen4-35B-A3B-Vision.strata, 893 MB, is in the download set); off leaves the shard out. Only on an engine that says images=1 (serve starts without the reader and says so otherwise)",
+   "where": {
+    "terminal/strata_cli/launch/cmd.py": "\"--vision\"",
+    "terminal/strata_cli/launch/runner.py": "qwen4-35b-a3b"
+   }
+  },
+  {
+   "name": "--vision FILE",
+   "kind": "engine-flag",
+   "family": "qwen4-35b-a3b",
+   "status": "default",
+   "default": "on",
+   "note": "the Vision shard of Qwen4-35B-A3B the engine reads pictures with (flag name in qwen4_family.ENGINE_FILE_FLAGS, provisional until Q4-CORE's CORE-API.md); serve takes it out when the engine does not say images=1",
+   "where": {
+    "terminal/strata_control/qwen4_family.py": "ENGINE_FILE_FLAGS",
+    "terminal/serve/qwen4_kind.py": "NO_IMAGES_NOTE"
    }
   },
   {
@@ -115251,12 +115299,12 @@
   {
    "name": "--ctx N",
    "kind": "engine-flag",
-   "family": "glimmer",
+   "family": "nemochonk",
    "status": "default",
    "default": "131072",
-   "note": "context length in tokens (4096..1048576) for strata-glimmer",
+   "note": "the context in tokens (4K to 1M); the model's own contexts are the list of nemochonk_family.CONTEXTS",
    "where": {
-    "terminal/strata_control/glimmer_fit.py": "\"ctx\": \"--ctx\""
+    "terminal/strata_control/nemochonk_fit.py": "\"ctx\": \"--ctx\""
    }
   },
   {
@@ -115312,6 +115360,17 @@
    "note": "1 lists Muse-Glimmer 1.5 in catalogs before data/glimmer-sources.json flips released to true",
    "where": {
     "terminal/strata_control/glimmer_family.py": "STRATA_GLIMMER_SHOW"
+   }
+  },
+  {
+   "name": "--ctx N",
+   "kind": "engine-flag",
+   "family": "glimmer",
+   "status": "default",
+   "default": "131072",
+   "note": "context length in tokens (4096..1048576) for strata-glimmer",
+   "where": {
+    "terminal/strata_control/glimmer_fit.py": "\"ctx\": \"--ctx\""
    }
   },
   {
