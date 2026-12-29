@@ -1,6 +1,6 @@
 #!/bin/sh
 # tools/fork/glimmer_release.sh - the fork's release build of strata-glimmer for Linux x86_64, CUDA 13.
-# The engine is upstream's (v0.2.45, with its host RAM slot cache) plus one fix of the fork's: the live chat is parked when a request
+# The engine is upstream's (v0.2.46, with its host RAM slot cache) plus one fix of the fork's: the live chat is parked when a request
 # shares only its opening with it, and the drafter's memory of a chat is parked with it (docs/FORK.md). The fork builds this engine until upstream has the fix; then it carries upstream's again.
 #
 #   git archive --format=tar HEAD LICENSE engine tools/packaging terminal/strata_control tools/fork | ssh box 'rm -rf ~/glimmer-release/src && mkdir -p ~/glimmer-release/src && tar -x -C ~/glimmer-release/src'
@@ -8,7 +8,7 @@
 #
 # IMAGE is docker.io/nvidia/cuda:13.0.2-devel-ubuntu24.04 with cmake, ninja-build and python3 added.
 # Upstream's own builder does the work (tools/packaging/glimmer/build.py), so the cards, the flags, the libraries and the licence files
-# are upstream's. Only the version is ours: upstream's with one more number (0.1.97 gives 0.1.97.1), above the engine it comes from and
+# are upstream's. Only the version is ours: upstream's with one more number (0.1.98 gives 0.1.98.1), above the engine it comes from and
 # below every later engine of theirs. The builder and its check of the finished package both read it from engine/CMakeLists.txt, so it is
 # written there, in the copy at /w/src only.
 set -eu
