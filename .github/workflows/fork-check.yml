@@ -122,6 +122,8 @@ jobs:
             terminal/serve/test_muse_dialect.py \
             terminal/serve/test_muse_history_as_written.py \
             terminal/serve/test_muse_kind.py \
+            terminal/serve/test_fork_glimmer_parking.py \
+            terminal/serve/test_nemochonk_tool_limit.py \
             terminal/serve/test_remote.py \
             terminal/serve/test_skills.py \
             terminal/serve/test_server.py::SilentEngine \
