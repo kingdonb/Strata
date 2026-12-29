@@ -1894,6 +1894,7 @@ struct GlimmerEngine::Impl {
         if (tp_active) {
             if (!snapshot_rank(1, e.tp1_global_k, e.tp1_global_v, e.tp1_swa_k, e.tp1_swa_v)) return;
         }
+        snapshot_draft_kv(e);
         GLIMMER_CUDA_CHECK(cudaSetDevice(0));
         if (slot_cache.park(std::move(e))) {
             std::fprintf(stderr, "[glimmer] slot_cache parked %d tokens (%.1f MiB used / %.1f MiB budget, entries=%zu)\n",
@@ -2014,12 +2015,111 @@ struct GlimmerEngine::Impl {
         cached_prompt.assign(e.tokens.begin(), e.tokens.begin() + matched);
         kv_valid_end = matched;
         target_swa_oldest = earliest;
-        draft_kv_oldest = matched;
-        draft_kv_valid_from = matched;
+        const int draft_rows = restore_draft_kv(e, matched);
+        const int draft_from = matched - draft_rows;  // == matched when the drafter got nothing back
+        draft_kv_oldest = draft_from;
+        draft_kv_valid_from = draft_from;
         kv_corrupted = false;
-        std::fprintf(stderr, "[glimmer] slot_cache restored %d/%d tokens from host RAM (swa_oldest=%d)\n",
-                     matched, e.kv_len, earliest);
+        std::fprintf(stderr, "[glimmer] slot_cache restored %d/%d tokens from host RAM (swa_oldest=%d, draft_rows=%d)\n",
+                     matched, e.kv_len, earliest, draft_rows);
         return true;
+    }
+
+    // The drafter's KV ring is part of a conversation: without it a restored conversation drafts from an empty
+    // window and decodes slower until the window has filled again. Rows of positions [lo, kv_len) are parked.
+    void snapshot_draft_kv(ParkedSlotEntry& e) {
+        if (!model.df_cfg.enabled) return;
+        const auto& dc = model.df_cfg;
+        const int dd = model.draft_device;
+        auto& w = ws[dd];
+        if (w.df_cache_k.size() != static_cast<size_t>(dc.n_layers)) return;
+        const int cap = draft_kv_ring_cap;
+        const int64_t floor = std::max<int64_t>(0, std::max(draft_kv_oldest, draft_kv_valid_from));
+        int lo = static_cast<int>(std::min<int64_t>(floor, e.kv_len));
+        if (cap > 0) lo = std::max(lo, e.kv_len - cap);
+        const int rows = e.kv_len - lo;
+        if (rows <= 0) return;
+        const size_t rb = static_cast<size_t>(dc.n_kv) * static_cast<size_t>(dc.head_dim) * sizeof(__half);
+        const size_t layer_b = static_cast<size_t>(rows) * rb;
+        try {
+            e.draft_k.resize(layer_b * static_cast<size_t>(dc.n_layers));
+            e.draft_v.resize(layer_b * static_cast<size_t>(dc.n_layers));
+        } catch (...) {
+            e.draft_k = {};
+            e.draft_v = {};
+            return;
+        }
+        if (e.payload_bytes() > slot_cache.budget_bytes()) {  // the conversation alone still fits: park it without
+            e.draft_k = {};
+            e.draft_v = {};
+            return;
+        }
+        const int s0 = (cap > 0) ? (lo % cap) : lo;
+        const int n1 = (cap > 0) ? std::min(rows, cap - s0) : rows;
+        const int n2 = rows - n1;
+        GLIMMER_CUDA_CHECK(cudaSetDevice(dd));
+        for (int l = 0; l < dc.n_layers; ++l) {
+            const uint8_t* dk = reinterpret_cast<const uint8_t*>(w.df_cache_k[static_cast<size_t>(l)]);
+            const uint8_t* dv = reinterpret_cast<const uint8_t*>(w.df_cache_v[static_cast<size_t>(l)]);
+            uint8_t* hk = e.draft_k.data() + static_cast<size_t>(l) * layer_b;
+            uint8_t* hv = e.draft_v.data() + static_cast<size_t>(l) * layer_b;
+            GLIMMER_CUDA_CHECK(cudaMemcpy(hk, dk + static_cast<size_t>(s0) * rb,
+                                          static_cast<size_t>(n1) * rb, cudaMemcpyDeviceToHost));
+            GLIMMER_CUDA_CHECK(cudaMemcpy(hv, dv + static_cast<size_t>(s0) * rb,
+                                          static_cast<size_t>(n1) * rb, cudaMemcpyDeviceToHost));
+            if (n2 > 0) {
+                GLIMMER_CUDA_CHECK(cudaMemcpy(hk + static_cast<size_t>(n1) * rb, dk,
+                                              static_cast<size_t>(n2) * rb, cudaMemcpyDeviceToHost));
+                GLIMMER_CUDA_CHECK(cudaMemcpy(hv + static_cast<size_t>(n1) * rb, dv,
+                                              static_cast<size_t>(n2) * rb, cudaMemcpyDeviceToHost));
+            }
+        }
+        e.draft_lo = lo;
+        e.draft_rows = rows;
+        e.draft_layers = dc.n_layers;
+        e.draft_ring_cap = cap;
+        e.draft_row_bytes = rb;
+    }
+
+    // Writes the parked drafter rows of positions below `matched` back to their ring slots; returns how many.
+    int restore_draft_kv(const ParkedSlotEntry& e, int matched) {
+        if (!model.df_cfg.enabled) return 0;
+        const auto& dc = model.df_cfg;
+        const int dd = model.draft_device;
+        auto& w = ws[dd];
+        const int cap = draft_kv_ring_cap;
+        const size_t rb = static_cast<size_t>(dc.n_kv) * static_cast<size_t>(dc.head_dim) * sizeof(__half);
+        const int rows = e.draft_rows_below(matched);
+        if (rows <= 0 || e.draft_layers != dc.n_layers || e.draft_ring_cap != cap || e.draft_row_bytes != rb ||
+            w.df_cache_k.size() != static_cast<size_t>(dc.n_layers)) {
+            return 0;
+        }
+        const size_t layer_b = static_cast<size_t>(e.draft_rows) * rb;
+        if (e.draft_k.size() != layer_b * static_cast<size_t>(dc.n_layers) || e.draft_v.size() != e.draft_k.size()) return 0;
+        const int lo = e.draft_lo;
+        const int s0 = (cap > 0) ? (lo % cap) : lo;
+        const int n1 = (cap > 0) ? std::min(rows, cap - s0) : rows;
+        const int n2 = rows - n1;
+        GLIMMER_CUDA_CHECK(cudaSetDevice(dd));
+        for (int l = 0; l < dc.n_layers; ++l) {
+            uint8_t* dk = reinterpret_cast<uint8_t*>(w.df_cache_k[static_cast<size_t>(l)]);
+            uint8_t* dv = reinterpret_cast<uint8_t*>(w.df_cache_v[static_cast<size_t>(l)]);
+            const uint8_t* hk = e.draft_k.data() + static_cast<size_t>(l) * layer_b;
+            const uint8_t* hv = e.draft_v.data() + static_cast<size_t>(l) * layer_b;
+            GLIMMER_CUDA_CHECK(cudaMemcpyAsync(dk + static_cast<size_t>(s0) * rb, hk,
+                                               static_cast<size_t>(n1) * rb, cudaMemcpyHostToDevice, w.stream));
+            GLIMMER_CUDA_CHECK(cudaMemcpyAsync(dv + static_cast<size_t>(s0) * rb, hv,
+                                               static_cast<size_t>(n1) * rb, cudaMemcpyHostToDevice, w.stream));
+            if (n2 > 0) {
+                GLIMMER_CUDA_CHECK(cudaMemcpyAsync(dk, hk + static_cast<size_t>(n1) * rb,
+                                                   static_cast<size_t>(n2) * rb, cudaMemcpyHostToDevice, w.stream));
+                GLIMMER_CUDA_CHECK(cudaMemcpyAsync(dv, hv + static_cast<size_t>(n1) * rb,
+                                                   static_cast<size_t>(n2) * rb, cudaMemcpyHostToDevice, w.stream));
+            }
+        }
+        GLIMMER_CUDA_CHECK(cudaStreamSynchronize(w.stream));
+        GLIMMER_CUDA_CHECK(cudaSetDevice(0));
+        return rows;
     }
 
     CudaEventGuard ev_tap[2];

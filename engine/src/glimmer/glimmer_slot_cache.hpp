@@ -65,10 +65,27 @@ struct ParkedSlotEntry {
     std::vector<uint8_t> tp1_global_v;
     std::vector<uint8_t> tp1_swa_k;
     std::vector<uint8_t> tp1_swa_v;
+    // Optional drafter (DFlash) KV rows, so a restored conversation drafts as it did on the GPU.
+    // Layout: [draft_layers][draft_rows * draft_row_bytes], linearized chronologically for
+    //         positions [draft_lo .. draft_lo + draft_rows - 1], where draft_lo + draft_rows == kv_len.
+    int32_t draft_lo = 0;
+    int32_t draft_rows = 0;
+    int32_t draft_layers = 0;
+    int32_t draft_ring_cap = 0;
+    size_t draft_row_bytes = 0;
+    std::vector<uint8_t> draft_k;
+    std::vector<uint8_t> draft_v;
 
     size_t payload_bytes() const noexcept {
         return global_k.size() + global_v.size() + swa_k.size() + swa_v.size() +
-               tp1_global_k.size() + tp1_global_v.size() + tp1_swa_k.size() + tp1_swa_v.size();
+               tp1_global_k.size() + tp1_global_v.size() + tp1_swa_k.size() + tp1_swa_v.size() +
+               draft_k.size() + draft_v.size();
+    }
+
+    // How many parked drafter rows a resume at `matched` can use: those of positions [draft_lo, matched).
+    int draft_rows_below(int matched) const noexcept {
+        if (draft_rows <= 0 || matched <= draft_lo) return 0;
+        return std::min(draft_rows, matched - draft_lo);
     }
 
     // Exact prefix match length against `prompt_ids`, clamped to leave >= 1 uncached tail token

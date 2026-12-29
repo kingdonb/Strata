@@ -305,6 +305,22 @@ void test_host_slot_cache() {
     CHECK(HostSlotCache::leaves_conversation(90000, 12000), "a new chat behind the same system prompt parks it");
     CHECK(HostSlotCache::leaves_conversation(17000, 12000), "also when the shared system prompt is most of it");
     CHECK(HostSlotCache::leaves_conversation(400, 30), "a shared template header is not the same chat");
+    // 4. The drafter's rows are part of a parked conversation: counted against the budget, usable below the resume point.
+    {
+        ParkedSlotEntry e = make_entry(std::vector<int32_t>(6000, 7), 3952, 4000, 0x10);
+        const size_t without = e.payload_bytes();
+        CHECK(e.draft_rows_below(6000) == 0, "an entry parked without drafter rows gives none back");
+        e.draft_lo = 3700;
+        e.draft_rows = 2300;
+        e.draft_k.assign(2300, 0x21);
+        e.draft_v.assign(2300, 0x22);
+        CHECK(e.payload_bytes() == without + 4600, "drafter rows count against the budget");
+        CHECK(e.draft_rows_below(6000) == 2300, "a whole restore gets every drafter row");
+        CHECK(e.draft_rows_below(5000) == 1300, "a shorter match gets the rows below it");
+        CHECK(e.draft_rows_below(3700) == 0 && e.draft_rows_below(100) == 0, "a match below the drafter's window gets none");
+        HostSlotCache sc(without + 4600);
+        CHECK(sc.park(std::move(e)) && sc.used_bytes() == without + 4600, "and the cache accounts for them");
+    }
     std::printf("[PASS] test_host_slot_cache\n");
 }
 
