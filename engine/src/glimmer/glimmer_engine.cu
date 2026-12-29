@@ -1768,6 +1768,14 @@ struct GlimmerEngine::Impl {
         return k;
     }
 
+    // A request that reuses only `reused` tokens of the live conversation overwrites the rest: park it first when that
+    // is more than a short re-read. Call before anything is restored or written.
+    void park_live_if_left(int reused) {
+        if (!slot_cache.enabled() || paged_batch_active || kv_corrupted) return;
+        const int live_len = std::min(kv_valid_end, static_cast<int>(cached_prompt.size()));
+        if (HostSlotCache::leaves_conversation(live_len, reused)) park_live_solo_slot();
+    }
+
     void park_live_solo_slot() {
         if (!slot_cache.enabled() || paged_batch_active || kv_corrupted) return;
         const int kv_len = std::min(kv_valid_end, static_cast<int>(cached_prompt.size()));
@@ -9409,7 +9417,7 @@ void GlimmerEngine::prefill_tokens(const int32_t* token_ids, int T, int pos0,
     if (impl_->paged_batch_active && impl_->batch_active_count_impl() > 0) {
         throw std::runtime_error("Cannot run solo prefill_tokens while batch slots are active");
     }
-    if (pos0 == 0) impl_->park_live_solo_slot();   // a prompt with pictures reads through here
+    impl_->park_live_if_left(pos0);   // a prompt with pictures reads through here
     Impl::CacheInvalidateGuard inv_guard(impl_.get());
     impl_->cached_prompt.clear();
     if (pos0 == 0) {
@@ -9461,7 +9469,7 @@ void GlimmerEngine::ingest_embeddings(const float* emb_f32, int T, int pos0,
     if (impl_->paged_batch_active && impl_->batch_active_count_impl() > 0) {
         throw std::runtime_error("Cannot run solo ingest_embeddings while batch slots are active");
     }
-    if (pos0 == 0) impl_->park_live_solo_slot();   // a prompt with pictures reads through here
+    impl_->park_live_if_left(pos0);   // a prompt with pictures reads through here
     Impl::CacheInvalidateGuard inv_guard(impl_.get());
     impl_->cached_prompt.clear();
     if (pos0 == 0) {
@@ -9711,9 +9719,10 @@ std::vector<int32_t> GlimmerEngine::generate_with_prefix_cache(
                 prompt_ids, impl_->make_slot_cache_key(), impl_->target_sw_win, &parked_matched);
             const bool use_parked = parked != nullptr && parked_matched > cached;
             const ParkedSlotEntry restore_copy = use_parked ? *parked : ParkedSlotEntry{};
-            const int live_len = std::min(impl_->kv_valid_end, static_cast<int>(impl_->cached_prompt.size()));
-            if (use_parked || HostSlotCache::leaves_conversation(live_len, cached)) {
+            if (use_parked) {
                 impl_->park_live_solo_slot();
+            } else {
+                impl_->park_live_if_left(cached);
             }
             if (use_parked && impl_->restore_parked_solo_slot(restore_copy, parked_matched)) {
                 cached = parked_matched;
