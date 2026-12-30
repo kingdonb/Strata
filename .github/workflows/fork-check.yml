@@ -97,6 +97,7 @@ jobs:
             terminal/tests/terminal/test_fork_offers.py \
             terminal/tests/terminal/test_fork_private_run_configs.py \
             terminal/tests/terminal/test_fork_train_policy.py \
+            terminal/tests/terminal/test_fork_update_other_train_key.py \
             terminal/tests/terminal/test_fork_wolf_e2e.py \
             terminal/tests/terminal/test_fork_wolf_release.py \
             terminal/tests/terminal/test_netpolicy.py \

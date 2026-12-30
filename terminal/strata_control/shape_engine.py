@@ -745,6 +745,8 @@ def same_build_installed(shape: str, components: Path | None, pkg, *, check_file
     for item in installed(shape, components):
         if (feedmod.version_key(item.version) == want and item.backend == pkg.backend and (item.variant or "") == (pkg.variant or "")
                 and set(item.archs) == set(pkg.archs)):
+            if not signed_by_a_trusted_key(item):     # kingdonb fork: a start refuses it too, so it does not count as installed
+                continue
             if check_files:
                 try:
                     ec.verify(item, full=True)        # the check a start makes: every file's size and hash
@@ -752,6 +754,20 @@ def same_build_installed(shape: str, components: Path | None, pkg, *, check_file
                     continue
             return True
     return False
+
+
+def signed_by_a_trusted_key(item) -> bool:
+    """kingdonb fork: is this installed package unsigned, or signed by a key this Terminal trusts? A start refuses a package whose signature was made by another
+    key. The fork's two trains sign their own engines with different keys and give them the same version, so a PC that changed trains held a package of the feed's
+    very version that would never start, and `strata update` called it current (found on 2026-12-29, mbp.rtx to Wolf at v0.2.46). Reading the signature hashes no
+    file, so a launch checks it as well."""
+    if not getattr(item, "signature", None):
+        return True
+    try:
+        ec.verify_signature(item)
+    except ec.ComponentProblem:
+        return False
+    return True
 
 
 def newer_or_other_build(shape: str, components: Path | None, pkg, have: str | None, *, check_files: bool = True) -> bool:

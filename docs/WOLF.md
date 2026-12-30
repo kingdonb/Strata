@@ -128,6 +128,35 @@ nobody can pass you an old release as a new one. Both trains share that memory. 
 `strata update --force` does not help here. The file you moved also holds the update history and, if you went back to an
 older engine by hand, that choice. Wolf starts without them.
 
+### Engines the other train installed
+
+The two trains sign the engines they build themselves (Cascade-3, and Muse-Glimmer for NVIDIA cards on Linux) with their
+own keys, and a Terminal starts only packages signed by a key it trusts: upstream's and its own train's. So after a
+switch, the engines the other train installed do not start:
+
+```text
+The engine package failed its integrity check, so it was not started: 0.1.98.1 linux-x86_64-cuda: the signature was
+made by a key this PC does not trust ('e52bcd0bc55781a9').
+```
+
+Nothing is broken and the model files are untouched. From the first release after `v0.2.46`, `strata update` fetches
+this train's package in its place, also when it has the same version number.
+
+`v0.2.46-wolf.1` and `v0.2.46-mbp.rtx.1` do not do that yet: they call the engine current, because its version and its
+files match the feed. There, stop the model, delete the refused folders, and launch again:
+
+```sh
+E=~/.local/share/strata/components/shapes
+rm -rf $E/glimmer/engine/* $E/cascade3/engine/*
+rm -f $E/glimmer/.updates/state.json
+strata launch
+```
+
+The launch fetches the engine of the model you start. `strata update` alone does not: with no engine left for a
+family it has nothing to update. Engines of the other families are upstream's packages and need none of this. The
+first time this happened was the owner's Ubuntu machine on 2026-12-29, going from `v0.2.46-mbp.rtx.1` to
+`v0.2.46-wolf.1`.
+
 To go back to mbp.rtx, stop the model and run that train's installer. A newer release needs no extra step:
 
 ```sh
