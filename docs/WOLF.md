@@ -512,6 +512,17 @@ Checked on 2026-12-26, with the published `v0.2.44-mbp.rtx.1` and `v0.2.42-wolf.
   0.2.42 there although the newer Terminal is still on the disk, and that Wolf Terminal serves Muse-Glimmer (IQ3_XXS,
   NVIDIA RTX 5060 Ti 16 GB). The model file was already on the machine.
 
+Checked on 2026-12-29, with the Glimmer build job (pull request 292):
+
+- **One rehearsal passed** on GitHub from the branch `wolf-release/glimmer-engine`, on upstream v0.2.46. The new job
+  built `strata-glimmer` 0.1.98.1 for NVIDIA cards on a hosted Linux runner in 14 minutes: 775 MiB in the folder, the
+  same as the build made by hand for `v0.2.46-mbp.rtx.1`, and the package check passed. The audit passed and the
+  notes named who built each engine. A rehearsal packs no engine, so signing and packing that package with the Wolf
+  key has not run yet: the first release does that.
+- **The same engine source on a card**, as the mbp.rtx package: a chat of 33,574 tokens came back from memory in
+  under 5 seconds and wrote at 58 tokens per second, the speed and the answer of a chat that never left the card
+  (NVIDIA RTX 5060 Ti 16 GB). The package the Wolf workflow builds has not been run on a card.
+
 Not checked yet:
 
 - Going back to mbp.rtx on a machine that chose an older engine by hand, or with models in use.
