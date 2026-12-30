@@ -123,6 +123,8 @@ RELEASE_FOLDERS = {"engine": "engine", "drafters": "drafters", "shape_engines": 
 #: where the fork's own engine names its version
 CASCADE3_MAIN = "engine/src/cascade3/c3_main.cpp"
 _CASCADE3_VERSION = re.compile(r'^constexpr char kC3EngineVersion\[\] = "([^"\n]+)"', re.M)
+ENGINE_CMAKE = "engine/CMakeLists.txt"
+_ENGINE_VERSION = re.compile(r"^project\(strata VERSION ([0-9]+(?:\.[0-9]+)*) ", re.M)
 _PRODUCT_VERSION = re.compile(r'^PRODUCT_VERSION = "([^"\n]+)"', re.M)
 
 
@@ -233,6 +235,14 @@ def load_train(name: str, folder: Path | None = None) -> dict:
     shapes = feed.get("shapes")
     if not isinstance(shapes, list) or not shapes or not all(isinstance(s, str) and _SHAPE.fullmatch(s) for s in shapes) or len(set(shapes)) != len(shapes):
         bad.append('"feed.shapes" must list the model shapes whose engines the feed carries')
+    own_shapes, own_builds = feed.get("fork_shapes", []), feed.get("fork_builds", [])
+    if not isinstance(own_shapes, list) or not all(isinstance(s, str) for s in own_shapes) or (isinstance(shapes, list) and not set(own_shapes) <= set(shapes)):
+        bad.append('"feed.fork_shapes" must list shapes of "feed.shapes": the ones whose engines only the fork builds')
+    if not isinstance(own_builds, list) or not all(isinstance(r, dict) and all(isinstance(r.get(k), str) and re.fullmatch(r"[A-Za-z0-9._-]+", r.get(k) or "")
+                                                                             for k in ("shape", "platform", "backend", "variant")) for r in own_builds):
+        bad.append('"feed.fork_builds" must list rows with shape, platform, backend and variant: the builds the fork makes itself of an engine upstream publishes too')
+    elif isinstance(shapes, list) and isinstance(own_shapes, list) and any(r["shape"] not in shapes or r["shape"] in own_shapes for r in own_builds):
+        bad.append('every "feed.fork_builds" row names a shape of "feed.shapes" that is not in "feed.fork_shapes"')
     for key in ("main_engine", "drafters", "mac_engines"):
         if not isinstance(feed.get(key), bool):
             bad.append(f'"feed.{key}" must be true or false')
@@ -921,6 +931,35 @@ def parse_tag(tag: str, train: dict | None = None, *, rehearsal: bool = False, f
             "public_key": train["public_key"]}
 
 
+def engine_source_version(tree: Path) -> str | None:
+    """The version of the engine source in `tree` (engine/CMakeLists.txt), or None when it cannot be read. The fork's own build of an engine that
+    upstream publishes too carries this number with one more part (tools/fork/glimmer_release.sh: 0.1.98 gives 0.1.98.1)."""
+    try:
+        found = _ENGINE_VERSION.search((Path(tree) / ENGINE_CMAKE).read_text(encoding="utf-8"))
+    except OSError:
+        found = None
+    return found.group(1) if found else None
+
+
+def _build_of(e: dict) -> tuple:
+    """What one engine entry is a build of: (shape, platform, backend, variant)."""
+    return (e.get("shape"), e.get("platform"), e.get("backend"), e.get("variant") or "")
+
+
+def _version_above(one, other) -> bool:
+    """Is the version `one` above `other`, the way a Terminal compares them? False when either is no version number."""
+    from strata_control import feed as feedmod
+    try:
+        return feedmod.version_key(one) > feedmod.version_key(other)
+    except feedmod.FeedError:
+        return False
+
+
+def _own_file(url: str) -> bool:
+    """Is this address a file of the release itself (a plain strata-... name), and not a place where upstream published something?"""
+    return "/" not in url and "\\" not in url and url.startswith("strata-")
+
+
 def product_version(tree: Path) -> str:
     """PRODUCT_VERSION of terminal/strata_cli/__init__.py in `tree`, read as text (the tree may be another checkout than this tool's)."""
     path = Path(tree) / "terminal" / "strata_cli" / "__init__.py"
@@ -1202,7 +1241,9 @@ def audit(release: Path, train: dict, pub: Path, upstream_feed: Path, *, n: int 
     theirs = [({k: v for k, v in u.items() if k != "url"}, str(u.get("url") or "").rsplit("/", 1)[-1], str(u.get("url") or ""))
               for u in _packages(upstream_doc, "shape_engines") if isinstance(u, dict)]
     fork_shapes = set(train["feed"].get("fork_shapes") or ())
-    fork_named = set()
+    fork_builds = {(r["shape"], r["platform"], r["backend"], r["variant"]) for r in train["feed"].get("fork_builds") or ()}
+    source_version = engine_source_version(ROOT)
+    fork_named: dict[str, dict] = {}                        # the fork's own engine files of this release: address -> entry
     for e in engines:
         label = f"{e.get('shape')} {e.get('platform')} {e.get('backend')} {e.get('variant') or ''}".strip() if isinstance(e, dict) else repr(e)
         if not isinstance(e, dict) or e.get("shape") not in shapes:
@@ -1211,10 +1252,24 @@ def audit(release: Path, train: dict, pub: Path, upstream_feed: Path, *, n: int 
             continue
         url = str(e.get("url") or "")
         if e.get("shape") in fork_shapes:
-            if "/" in url or not url.startswith("strata-"):
+            if not _own_file(url):
                 say(f"the fork engine {label} is at {url!r}: expected a flat release asset name")
             else:
-                fork_named.add(url)
+                fork_named[url] = e
+            continue
+        if _own_file(url) and any(build[0] == e.get("shape") for build in fork_builds):
+            # the fork's own build of an engine upstream publishes too: beside upstream's entry, never in its place. It is one of the builds the
+            # train names, numbered one part above this tree's engine source and above upstream's package for the same card.
+            fork_named[url] = e
+            version = str(e.get("version") or "")
+            if _build_of(e) not in fork_builds:
+                say(f"the fork's own engine {label} ({url}) is not a build the {name} train makes itself (feed.fork_builds)")
+            elif not source_version or not re.fullmatch(re.escape(source_version) + r"\.[1-9][0-9]*", version):
+                say(f"the fork's own engine {label} ({url}) is version {version}, and {ENGINE_CMAKE} is at {source_version or 'no version this tool can read'}: "
+                    f"the fork's build carries that number with one more part, so this one is from another build")
+            elif any(isinstance(o, dict) and not _own_file(str(o.get("url") or "")) and _build_of(o) == _build_of(e)
+                     and not _version_above(version, o.get("version")) for o in engines):
+                say(f"the fork's own engine {label} ({url}) is version {version}, which is not above upstream's package for the same card: no Terminal would take it")
             continue
         parsed = urllib.parse.urlparse(url)
         parts = parsed.path.split("/")
@@ -1235,6 +1290,14 @@ def audit(release: Path, train: dict, pub: Path, upstream_feed: Path, *, n: int 
             elif not any(url == written if "://" in written else parts[1:3] == UPSTREAM.split("/") and len(parts) == 7 for written in same):
                 say(f"the engine {label} is at {url!r}, which is not where upstream's feed has that file "
                     f"({same[0] if '://' in same[0] else f'https://github.com/{UPSTREAM}/releases/download/<the release>/{same[0]}'})")
+    for url, e in sorted(fork_named.items()):               # the fork's own engines are files of the release: here, and whole
+        path = release / url
+        if not path.is_file():
+            say(f"{url} is named by the feed and is not in {release}")
+        elif path.stat().st_size != e.get("size"):
+            say(f"{url} is {path.stat().st_size} bytes and the feed says {e.get('size')}")
+        elif _sha256(path) != e.get("sha256"):
+            say(f"{url} does not have the SHA-256 the feed gives")
     have = {c.get("platform") for c in controls if isinstance(c, dict) and isinstance(c.get("platform"), str)}
     built = [row["platform"] for row in train["control"]]
     for platform in [row["platform"] for row in train["control"] if n != 0 or row["rehearsal"] == "always"]:      # N = 0 is a rehearsal: its Mac row is on request
@@ -1400,15 +1463,17 @@ def notes(train: dict, tag: str, release: Path, upstream_feed: Path, *, commit: 
             "| Family | Maker |", "| --- | --- |"]
     out += [f"| {f['title']} | {f.get('maker') or 'not stated'} |" for f in families]
     out += ["", "## Engines", "",
-            "The engine packages are upstream's. The feed names them where upstream published them, with upstream's sizes and SHA-256. "
-            "Nothing of upstream's was built or uploaded again.", "",
-            "| Family | Shape | System | Builds | Version |", "| --- | --- | --- | --- | --- |"]
+            "The feed names upstream's engine packages where upstream published them, with upstream's sizes and SHA-256. "
+            "Nothing of upstream's was built or uploaded again. A package built by this fork is a file of this release: "
+            "the release's workflow built it from the tagged commit and signed it with the train's key.", "",
+            "| Family | Shape | System | Builds | Version | Built by |", "| --- | --- | --- | --- | --- | --- |"]
     grouped: dict[tuple, list[str]] = {}
     for e in engines:
         build = f"{e.get('backend')} {e.get('variant') or ''}".strip()
-        grouped.setdefault((str(e.get("shape")), str(e.get("platform")), str(e.get("version"))), []).append(build)
-    for (shape, platform, engine_version), builds in sorted(grouped.items()):
-        out.append(f"| {(by_shape.get(shape) or {}).get('title', '')} | `{shape}` | {platform} | {', '.join(sorted(builds))} | {engine_version} |")
+        maker = "this fork" if _own_file(str(e.get("url") or "")) else "upstream"
+        grouped.setdefault((str(e.get("shape")), str(e.get("platform")), str(e.get("version")), maker), []).append(build)
+    for (shape, platform, engine_version, maker), builds in sorted(grouped.items()):
+        out.append(f"| {(by_shape.get(shape) or {}).get('title', '')} | `{shape}` | {platform} | {', '.join(sorted(builds))} | {engine_version} | {maker} |")
     out += ["", "## Left out", "", f"Upstream's feed for {info['upstream_tag']} also lists the following. This release's feed does not:", ""]
     words = {"engine": "the main engine (`engine`)", "drafters": "the drafters (`drafters`)", "models": "the feed's model list (`models`)",
              "dsv41": "the frozen DeepSeek engines (`dsv41`)", "app": "the desktop app (`app`)"}

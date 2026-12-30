@@ -12,6 +12,7 @@
 #             when the tagged commit is not on main, or when the train's public key file is not in the tree.
 #   tests     runs the fork's own tests of the train in a checkout that is not baked. No key, no secret.
 #   control   builds the Terminal (Control) package per system, from a checkout baked for the train. No key, no secret.
+#   cascade3, glimmer   build the two engines the fork makes itself (Linux x86_64, CUDA 13). No key, no secret.
 #   publish   a release only: takes upstream's engine entries, signs the feed, checks it, publishes it.
 #   rehearse  a rehearsal only: the same steps with a throwaway key, and the result is kept as an artifact, not published.
 #             It runs none of the steps that talk to GitHub's releases: the first release is their first run on GitHub.
@@ -301,9 +302,36 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ (github.event_name == 'push' && github.ref_type == 'tag') && 30 || 1 }}
 
+  # Muse Glimmer for NVIDIA cards on Linux: upstream's engine with the fork's parking fix (docs/FORK.md), built by upstream's own builder
+  # through tools/fork/glimmer_release.sh, which also gives it the version (the engine source's with one more part) and checks the
+  # finished package. It goes into the feed beside upstream's packages for every other card (tools/fork/trains/wolf.json, fork_builds).
+  # It compiles for six card generations, so it is the longest job of a run.
+  glimmer:
+    name: Engine / glimmer (linux-x86_64 CUDA 13)
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build and verify strata-glimmer inside CUDA 13 container
+        run: |
+          commit=$(git rev-parse --short=12 'HEAD^{commit}')
+          mkdir -p "$RUNNER_TEMP/glimmer/src"
+          git archive --format=tar HEAD LICENSE engine tools/packaging terminal/strata_control tools/fork | tar -x -C "$RUNNER_TEMP/glimmer/src"
+          docker run --rm -e COMMIT="$commit" -v "$RUNNER_TEMP/glimmer:/w" \
+            docker.io/nvidia/cuda:13.0.2-devel-ubuntu24.04 sh /w/src/tools/fork/glimmer_release.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: ${{ (github.event_name == 'push' && github.ref_type == 'tag') && 'wolf-glimmer-linux-x86_64' || 'wolf-rehearsal-glimmer-linux-x86_64' }}
+          path: ${{ runner.temp }}/glimmer/out
+          if-no-files-found: error
+          retention-days: ${{ (github.event_name == 'push' && github.ref_type == 'tag') && 30 || 1 }}
+
   publish:
     name: Sign and publish
-    needs: [plan, tests, control, cascade3]
+    needs: [plan, tests, control, cascade3, glimmer]
     if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -329,6 +357,11 @@ jobs:
         with:
           name: wolf-cascade3-linux-x86_64
           path: ${{ runner.temp }}/cascade3-pkg
+      - name: The Glimmer engine package
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: wolf-glimmer-linux-x86_64
+          path: ${{ runner.temp }}/glimmer-pkg
       # A public download: no token is sent to upstream's repository.
       - name: Upstream's signed feed for the base release
         env:
@@ -398,7 +431,7 @@ jobs:
           print("signing key", key_id)
           PY
       # Control and the train's shape engines, channel wolf, no expiry. No --engine, no --drafters, no --models.
-      - name: Sign and pack Cascade-3 engine, then sign the feed
+      - name: Sign and pack the Cascade-3 and Glimmer engines, then sign the feed
         env:
           KEY: ${{ runner.temp }}/wolf-key/feed-key.json
           N: ${{ needs.plan.outputs.n }}
@@ -409,6 +442,13 @@ jobs:
           python tools/packaging/feed_tool.py pack-engine "$c3_dir" --out "$RUNNER_TEMP/carry/shapes" \
             --format tar.gz --url-prefix="" --prefix strata-cascade3
           cp "$RUNNER_TEMP"/carry/shapes/strata-cascade3-*.tar.gz "$RUNNER_TEMP/release/"
+          # the fork's own Glimmer build: its archive is the only strata-glimmer file in the carry folder (upstream's are entry files only)
+          glimmer_dir=$(find "$RUNNER_TEMP/glimmer-pkg" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+          chmod +x "$glimmer_dir/strata-glimmer"
+          python tools/packaging/feed_tool.py sign-package "$glimmer_dir" --key "$KEY"
+          python tools/packaging/feed_tool.py pack-engine "$glimmer_dir" --out "$RUNNER_TEMP/carry/shapes" \
+            --format tar.gz --url-prefix="" --prefix strata-glimmer
+          cp "$RUNNER_TEMP"/carry/shapes/strata-glimmer-*.tar.gz "$RUNNER_TEMP/release/"
           sequence=$(python tools/fork/fork_release.py sequence --train wolf --upstream-feed "$RUNNER_TEMP/up/strata-feed.json" -n "$N")
           python tools/packaging/feed_tool.py build-feed --out "$RUNNER_TEMP/release" --key "$KEY" --channel wolf --sequence "$sequence" \
             --shapes "$RUNNER_TEMP/carry/shapes" --control "$RUNNER_TEMP/build/control" --no-dsv41-carry
@@ -546,12 +586,12 @@ jobs:
               exit 1 ;;
           esac
           if [ "$draft" = true ]; then
-            gh release upload "$TAG" --clobber strata-control-*.tar.gz strata-cascade3-*.tar.gz install-manifest.txt install.sh install.ps1 strata-feed.json strata-feed.json.sig
+            gh release upload "$TAG" --clobber strata-control-*.tar.gz strata-cascade3-*.tar.gz strata-glimmer-*.tar.gz install-manifest.txt install.sh install.ps1 strata-feed.json strata-feed.json.sig
             gh release edit "$TAG" --draft=false --latest=false --notes-file "$RUNNER_TEMP/notes.md"
           else
             echo "::warning::The release $TAG was published before this run. Its files are the record: they are taken from it, checked again and put on the rolling release. What this run built is not published."
-            rm -f strata-control-*.tar.gz strata-cascade3-*.tar.gz install-manifest.txt install.sh install.ps1 strata-feed.json strata-feed.json.sig
-            gh release download "$TAG" --dir . --pattern 'strata-control-*.tar.gz' --pattern 'strata-cascade3-*.tar.gz' --pattern install-manifest.txt --pattern install.sh --pattern install.ps1 --pattern strata-feed.json --pattern strata-feed.json.sig
+            rm -f strata-control-*.tar.gz strata-cascade3-*.tar.gz strata-glimmer-*.tar.gz install-manifest.txt install.sh install.ps1 strata-feed.json strata-feed.json.sig
+            gh release download "$TAG" --dir . --pattern 'strata-control-*.tar.gz' --pattern 'strata-cascade3-*.tar.gz' --pattern 'strata-glimmer-*.tar.gz' --pattern install-manifest.txt --pattern install.sh --pattern install.ps1 --pattern strata-feed.json --pattern strata-feed.json.sig
             gh release view "$TAG" --json body --jq .body > "$RUNNER_TEMP/notes.md"
           fi
       # The same two checks as before the notes, on the folder as it is now. After a first run these are the files that
@@ -572,7 +612,7 @@ jobs:
       # that does not match the manifest yet, or miss a file: an install in that time stops at the checksum or at the
       # signature, it never installs something unsigned. Each upload is tried three times. If the step still fails the
       # address stays in that state until this job is run again: run it again.
-      # Then the Control archives of an earlier release go, and the title and the notes become this release's.
+      # Then the Control and engine archives of an earlier release go, and the title and the notes become this release's.
       # The move of the tag `wolf` to this commit comes last and may be refused (a tag ruleset): the files are served by
       # the release, not by where the tag points, so a refusal is a warning and the release stands.
       - name: Bring the rolling release up to date
@@ -584,7 +624,7 @@ jobs:
         run: |
           commit=$(git rev-parse 'HEAD^{commit}')
           cd "$RUNNER_TEMP/release"
-          for file in strata-control-*.tar.gz strata-cascade3-*.tar.gz install-manifest.txt install.sh install.ps1 strata-feed.json strata-feed.json.sig; do
+          for file in strata-control-*.tar.gz strata-cascade3-*.tar.gz strata-glimmer-*.tar.gz install-manifest.txt install.sh install.ps1 strata-feed.json strata-feed.json.sig; do
             for try in 1 2 3; do
               if gh release upload "$ROLLING" "$file" --clobber; then
                 break
@@ -599,7 +639,7 @@ jobs:
           gh release view "$ROLLING" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/rolling-assets.txt"
           while IFS= read -r name; do
             case "$name" in
-              strata-control-*|strata-cascade3-*) [ -f "$name" ] || gh release delete-asset "$ROLLING" "$name" --yes ;;
+              strata-control-*|strata-cascade3-*|strata-glimmer-*) [ -f "$name" ] || gh release delete-asset "$ROLLING" "$name" --yes ;;
             esac
           done < "$RUNNER_TEMP/rolling-assets.txt"
           gh release edit "$ROLLING" --latest=false --title "Strata Wolf (rolling): $TAG" --notes-file "$RUNNER_TEMP/notes.md"

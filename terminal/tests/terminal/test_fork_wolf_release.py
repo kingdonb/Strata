@@ -190,6 +190,17 @@ def engine_entry(shape: str, platform: str, backend: str, variant: str, version:
     return entry
 
 
+# the fork's own engines, as (shape, program, platform, backend, variant, version): Cascade-3, which only the fork builds, and its build of Glimmer
+# for one card, one version part above the engine source (the tests that use it say the source is at 0.9.9, the scratch upstream's number)
+OWN_CASCADE3 = ("cascade3", "strata-cascade3", "linux-x86_64", "cuda", "cuda13", "0.9.9")
+OWN_GLIMMER = ("glimmer", "strata-glimmer", "linux-x86_64", "cuda", "cuda13", "0.9.9.1")
+
+
+def source_at(version: str):
+    """The engine source of this tree is at `version`, as far as the release tool can tell."""
+    return mock.patch.object(fr, "engine_source_version", lambda tree: version)
+
+
 def upstream_document(without_shape: str = "") -> dict:
     """A feed like upstream's: the main engine, two Qwen drafters, the frozen DeepSeek member, Control, and all six shapes on three systems.
     As in upstream's own feed, some addresses are relative (this release's files) and some absolute (an earlier release's)."""
@@ -253,6 +264,8 @@ class TrainFile(Scratch):
         self.assertEqual(t["rolling_url"], ROLLING)
         self.assertEqual(t["public_key"], "tools/packaging/fork/wolf-feed-key.pub.json")
         self.assertEqual(t["feed"]["shapes"], ["inkling2", "nemochonk", "cascade3", "glimmer"])
+        self.assertEqual(t["feed"]["fork_shapes"], ["cascade3"])                    # the fork's own engine, which upstream does not have
+        self.assertEqual(t["feed"]["fork_builds"], [{"shape": "glimmer", "platform": "linux-x86_64", "backend": "cuda", "variant": "cuda13"}])   # ... and its one build of an engine upstream has
         self.assertEqual((t["feed"]["main_engine"], t["feed"]["drafters"], t["feed"]["mac_engines"]), (False, False, True))
         self.assertEqual(t["max_n"], 499)
         self.assertEqual(fr.train_names(), ["wolf"])                                # wolf.policy.json is the train's second file, not a train
@@ -285,6 +298,17 @@ class TrainFile(Scratch):
             (folder / f"{name}.json").write_text(json.dumps({**good, "train": name, **feed}), encoding="utf-8")
             with self.subTest(case=name), self.assertRaises(SystemExit):
                 fr.load_train(name, folder)
+        row = good["feed"]["fork_builds"][0]
+        for name, feed, words in (("ownshape", {"fork_shapes": ["hy4"]}, "feed.fork_shapes"), ("ownlist", {"fork_builds": "glimmer"}, "feed.fork_builds"),
+                                  ("ownrow", {"fork_builds": [{"shape": "glimmer", "platform": "linux-x86_64"}]}, "feed.fork_builds"),
+                                  ("ownother", {"fork_builds": [{**row, "shape": "hy4"}]}, "feed.fork_builds"),
+                                  ("owntwice", {"fork_builds": [{**row, "shape": "cascade3"}]}, "feed.fork_builds")):   # a shape is the fork's alone, or upstream's with a build of the fork's
+            (folder / f"{name}.json").write_text(json.dumps({**good, "train": name, "feed": {**good["feed"], **feed}}), encoding="utf-8")
+            with self.subTest(case=name), self.assertRaises(SystemExit) as stop:
+                fr.load_train(name, folder)
+            self.assertIn(words, str(stop.exception))
+        (folder / "plain.json").write_text(json.dumps({**good, "train": "plain", "feed": {k: v for k, v in good["feed"].items() if not k.startswith("fork_")}}), encoding="utf-8")
+        self.assertEqual(fr.load_train("plain", folder)["feed"].get("fork_builds"), None)          # a train that builds no engine itself names neither
         with self.assertRaises(SystemExit) as stop:
             fr.load_train("nosuch", folder)
         self.assertIn("there is no release train", str(stop.exception))
@@ -1578,7 +1602,9 @@ class Release(Scratch):
 
     def build(self, name: str, *, sign_key: dict | None = None, channel: str = "wolf", n: int = 3, sequence: int | None = None, hy4: bool = False,
               engine: bool = False, drafter: bool = False, expires: int | None = None, keys: bytes | None = None, policy: bool | bytes = True,
-              unbaked: tuple = (), without: tuple = (), extra: dict | None = None, platforms: tuple = ("linux-x86_64", "macos-arm64")) -> Path:
+              unbaked: tuple = (), without: tuple = (), extra: dict | None = None, platforms: tuple = ("linux-x86_64", "macos-arm64"), own: tuple = ()) -> Path:
+        """`own` names engines the fork built itself (OWN_CASCADE3, OWN_GLIMMER): packed into the carry folder and copied into the release folder,
+        as the publish job does before it builds the feed."""
         work = Path(tempfile.mkdtemp(prefix=name + "-", dir=self.tmp))
         release, control, carried = work / "release", work / "build" / "control", work / "carry"
         control.mkdir(parents=True)
@@ -1592,7 +1618,12 @@ class Release(Scratch):
                 feed_tool.pack_control(folder, control, version="0.9.9", platform=platform, url_prefix="")
             shutil.rmtree(folder)                                                    # the archives hold it now
         fr.carry(self.up_feed, self.up_sig, "v9.9.9", carried, train=self.train, trusted=trusted_of(self.upstream_key))
-        more = {}
+        more, own_files = {}, {}
+        for shape, program, platform, backend, variant, version in own:
+            archive = f"{program}-{version}-{platform}-{backend}{'-' + variant if variant else ''}.tar.gz"
+            own_files[archive] = f"the fork's own build {archive}".encode()
+            entry = {**engine_entry(shape, platform, backend, variant, version, archive), "size": len(own_files[archive]), "sha256": hashlib.sha256(own_files[archive]).hexdigest()}
+            (carried / "shapes" / (archive + ".entry.json")).write_text(json.dumps(entry), encoding="utf-8")
         upstream = upstream_document()
         if hy4:
             one = next(e for e in upstream["shape_engines"]["packages"] if e["shape"] == "hy4")
@@ -1611,6 +1642,8 @@ class Release(Scratch):
             shutil.copyfile(archive, release / archive.name)
         for installer in ("install.sh", "install.ps1"):
             shutil.copyfile(self.tree / "tools" / "packaging" / installer, release / installer)
+        for archive, data in own_files.items():
+            (release / archive).write_bytes(data)
         return release
 
     def copy(self, name: str) -> Path:
@@ -1656,6 +1689,50 @@ class Audit(Release):
         self.assertEqual(code, 0)
         self.assertTrue(out.startswith("ok: "))
         self.assertEqual(self.problems(self.resigned("resigned", lambda document: None)), [])   # the helper below changes nothing by itself
+
+    def test_the_forks_own_engines_are_files_of_the_release(self):
+        """Cascade-3 is the fork's alone. Glimmer is upstream's, and for one card the fork's own build stands beside upstream's package: both are in
+        the feed, the fork's as a plain file name with a higher version, and both own archives are in the folder, whole."""
+        with source_at("0.9.9"):
+            good = self.build("own", own=(OWN_CASCADE3, OWN_GLIMMER))
+            self.assertEqual(self.problems(good), [])
+            doc = json.loads((good / "strata-feed.json").read_text(encoding="utf-8"))
+            card = [e for e in doc["shape_engines"]["packages"] if (e["shape"], e["platform"], e["backend"], e["variant"]) == OWN_GLIMMER[0:1] + OWN_GLIMMER[2:5]]
+            self.assertEqual(sorted((e["version"], e["url"]) for e in card), [("0.9.9", NEW_RELEASE + "strata-glimmer-0.9.9-linux-x86_64-cuda-cuda13.tar.gz"),
+                                                                              ("0.9.9.1", "strata-glimmer-0.9.9.1-linux-x86_64-cuda-cuda13.tar.gz")])
+            self.assertEqual(sum(e["shape"] == "glimmer" for e in doc["shape_engines"]["packages"]), len(SYSTEMS) + 1)   # upstream's for every system, and the one more
+            self.assertEqual(sorted(p.name for p in good.iterdir() if "glimmer" in p.name or "cascade3" in p.name),
+                             ["strata-cascade3-0.9.9-linux-x86_64-cuda-cuda13.tar.gz", "strata-glimmer-0.9.9.1-linux-x86_64-cuda-cuda13.tar.gz"])
+            loaded = feedmod.verify_and_parse((good / "strata-feed.json").read_bytes(), (good / "strata-feed.json.sig").read_bytes(), source="x",
+                                              trusted={self.key["key_id"]: base64.b64decode(self.key["public"])}, channel="wolf")
+            self.assertEqual(max((feedmod.version_key(p.version), p.url) for p in loaded.shape_engines if p.shape == "glimmer" and p.platform == "linux-x86_64" and p.variant == "cuda13")[1],
+                             "strata-glimmer-0.9.9.1-linux-x86_64-cuda-cuda13.tar.gz")       # the newest for that card is the fork's
+            for archive in ("strata-glimmer-0.9.9.1-linux-x86_64-cuda-cuda13.tar.gz", "strata-cascade3-0.9.9-linux-x86_64-cuda-cuda13.tar.gz"):
+                with self.subTest(archive=archive):
+                    for label, change, words in (("gone", lambda path: path.unlink(), "is named by the feed and is not in"),
+                                                 ("short", lambda path: path.write_bytes(b"cut"), "bytes and the feed says"),
+                                                 ("other", lambda path: path.write_bytes(bytes(reversed(path.read_bytes()))), "does not have the SHA-256")):
+                        broken = Path(tempfile.mkdtemp(prefix=label + "-", dir=self.tmp)) / "release"
+                        shutil.copytree(good, broken)
+                        change(broken / archive)
+                        found = self.problems(broken)
+                        self.assertEqual(len(found), 1, found)
+                        self.said(found, archive, words)
+
+    def test_a_build_of_the_forks_own_that_the_train_does_not_make_is_refused(self):
+        windows = ("glimmer", "strata-glimmer", "windows-x86_64", "cuda", "cuda13", "0.9.9.1")
+        with source_at("0.9.9"):
+            self.one_problem(self.build("othercard", own=(windows,)), "is not a build the wolf train makes itself")
+            self.one_problem(self.build("otherbuild", own=(OWN_GLIMMER[:5] + ("0.9.7.1",),)), "from another build")        # numbered after another source
+            self.one_problem(self.build("samenumber", own=(OWN_GLIMMER[:5] + ("0.9.10",),)), "from another build")        # no part of the fork's own
+            # an engine of a shape the fork builds nothing of is upstream's, and upstream's is named where upstream published it
+            self.one_problem(self.build("othershape", own=(("inkling2", "strata-inkling", "linux-x86_64", "cuda", "cuda13", "0.9.9.1"),)), "a carried engine is named where upstream published it")
+        with source_at("0.9.8"):                                                     # the source is behind upstream's package: the fork's number would be below it
+            self.one_problem(self.build("below", own=(OWN_GLIMMER[:5] + ("0.9.8.1",),)), "is not above upstream's package for the same card")
+        with source_at(None):
+            self.one_problem(self.build("nosource", own=(OWN_GLIMMER,)), "no version this tool can read")
+        self.assertEqual(fr.engine_source_version(REPO), re.search(r"^project\(strata VERSION (\S+) ", (REPO / fr.ENGINE_CMAKE).read_text(encoding="utf-8"), re.M).group(1))
+        self.assertIsNone(fr.engine_source_version(self.tmp))                        # a folder that is no checkout
 
     def test_the_audit_reads_the_archive_itself(self):
         # what the audit takes out of an archive: paths from the folder that has strata.py, the files it asked for, and every member's name
@@ -2096,6 +2173,40 @@ class Cascade3Script(unittest.TestCase):
         self.assertEqual(inside, {shared + ".hpp", "strata/core/cgroup_mount.hpp", "strata/platform/commit.hpp"})           # and that one takes nothing from outside Strata
 
 
+class GlimmerScript(unittest.TestCase):
+    """tools/fork/glimmer_release.sh, read as text. The build itself needs a CUDA container, so no test runs it."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = (REPO / "tools" / "fork" / "glimmer_release.sh").read_text(encoding="utf-8")
+
+    def test_it_numbers_the_engine_one_part_above_the_source_the_audit_reads(self):
+        self.assertIn("BASE=$(sed -n 's/^project(strata VERSION \\([0-9.]*\\) .*/\\1/p' " + fr.ENGINE_CMAKE + ")", self.text)
+        source = (REPO / fr.ENGINE_CMAKE).read_text(encoding="utf-8")
+        read = re.findall(r"^project\(strata VERSION ([0-9.]*) .*", source, re.M)    # the script's sed line, as Python writes it
+        self.assertEqual(read, [fr.engine_source_version(REPO)])                     # the line is in the source once, and the audit reads the same number
+        self.assertIn('VERSION="$BASE.${FORK_BUILD:-1}"', self.text)
+        self.assertIn('--version "$VERSION"', self.text)
+
+    def test_it_stops_before_the_build_when_the_source_is_not_the_forks(self):
+        build = self.text.index("python3 tools/packaging/glimmer/build.py")
+        for guard in ('[ -f LICENSE ] || {', '[ ! -e .git ] || {', 'grep -q "leaves_conversation" engine/src/glimmer/glimmer_engine.cu || {',
+                      'grep -q "restore_draft_kv" engine/src/glimmer/glimmer_engine.cu || {'):
+            self.assertLess(self.text.index(guard), build, guard)
+        engine = (REPO / "engine" / "src" / "glimmer" / "glimmer_engine.cu").read_text(encoding="utf-8")
+        for word in ("leaves_conversation", "restore_draft_kv"):
+            self.assertIn(word, engine)                                              # this tree has the fix the script asks for
+
+    def test_the_workflow_gives_it_the_same_sources_as_a_build_by_hand(self):
+        archive = "git archive --format=tar HEAD LICENSE engine tools/packaging terminal/strata_control tools/fork | "
+        self.assertIn(archive, self.text)
+        self.assertEqual(WORKFLOW.read_text(encoding="utf-8").count(archive), 2)     # the Cascade-3 job and the Glimmer job
+        self.assertIn("sh /w/src/tools/fork/glimmer_release.sh", WORKFLOW.read_text(encoding="utf-8"))
+        tools = self.text.index("apt-get install")
+        self.assertLess(self.text.index("if ! command -v cmake"), tools)             # the tools are fetched only when the image has none: a build by hand runs with no network
+        self.assertLess(tools, self.text.index("\ncd /w/src\n"))
+
+
 class ControlLicence(unittest.TestCase):
     def test_the_control_package_carries_the_repositorys_licence(self):
         """package_terminal.py's own main, with a stand-in for the interpreter it would download and for the probe it would start."""
@@ -2144,6 +2255,20 @@ class Notes(Release):
         self.assertNotIn(MBP_RTX_KEY, text)
         for claim in ("complian", "legal", "lawful", "certif", "guarantee", "secure"):
             self.assertNotIn(claim, text.lower())                                     # what it holds and leaves out, and no more than that
+
+    def test_the_notes_say_which_engines_the_fork_built(self):
+        with source_at("0.9.9"):
+            release = self.build("ownnotes", own=(OWN_CASCADE3, OWN_GLIMMER))
+        text = fr.notes(self.train, f"{self.BASE}-wolf.3", release, self.up_feed)
+        for words in ("| Family | Shape | System | Builds | Version | Built by |",
+                      "| Nemotron-Labs-Cascade-3-30B-A3B | `cascade3` | linux-x86_64 | cuda cuda13 | 0.9.9 | this fork |",
+                      "| Meta Muse-Glimmer 1.5 30B | `glimmer` | linux-x86_64 | cuda cuda13 | 0.9.9.1 | this fork |",
+                      "| Meta Muse-Glimmer 1.5 30B | `glimmer` | linux-x86_64 | cuda cuda13 | 0.9.9 | upstream |",
+                      "| Inkling-2-Mini | `inkling2` | linux-x86_64 | cuda cuda13 | 0.9.9 | upstream |",
+                      "A package built by this fork is a file of this release"):
+            self.assertIn(words, text)
+        plain = fr.notes(self.train, f"{self.BASE}-wolf.3", self.good, self.up_feed)
+        self.assertNotIn("| this fork |", plain)                                      # a release that packed none says of none that the fork built it
 
     def test_a_rehearsals_notes_say_so(self):
         rehearsal = self.build("rehearsal", n=0)
@@ -2202,7 +2327,7 @@ TAG_PUSH = "${{ github.event_name == 'push' && github.ref_type == 'tag' }}"
 NOT_TAG_PUSH = "${{ !(github.event_name == 'push' && github.ref_type == 'tag') }}"
 SHARED_STEPS = ("Upstream's signed feed for the base release", "Carry the train's engines from upstream's feed", "Lay out the release folder",
                 "Check the feed and the release folder", "The packed Terminal accepts the feed", "Write the release notes")
-PUBLISH_SIGN = "Sign and pack Cascade-3 engine, then sign the feed"            # a release packs the Cascade-3 engine first; a rehearsal builds none and keeps the old name
+PUBLISH_SIGN = "Sign and pack the Cascade-3 and Glimmer engines, then sign the feed"   # a release packs the fork's two engines first; a rehearsal packs none and keeps the old name
 #: every action of the workflow, pinned to a full commit id with its version in a comment (the lead looked them up with git ls-remote on 2026-12-19)
 ACTIONS = {"actions/checkout": ("11d5960a326750d5838078e36cf38b85af677262", "v4.4.0"),
            "actions/setup-python": ("a26af69be951a213d495a4c3e4e4022e16d87065", "v5.6.0"),
@@ -2215,7 +2340,8 @@ GUARD, ROLLING_EXISTS, PUBLISH_TAG = "The rolling release is not newer than this
 RECHECK, ROLLING_UPDATE = "The files for the rolling release pass the checks", "Bring the rolling release up to date"
 READ_BACK, NOT_LATEST = "The rolling address serves what was built", "The repository's latest release is not a Wolf release"
 ON_MAIN = "The tagged commit is on main"
-SEVEN_FILES = "strata-control-*.tar.gz strata-cascade3-*.tar.gz install-manifest.txt install.sh install.ps1 strata-feed.json strata-feed.json.sig"
+COMMIT_LINES = ("commit=$(git rev-parse 'HEAD^{commit}')", "commit=$(git rev-parse --short 'HEAD^{commit}')", "commit=$(git rev-parse --short=12 'HEAD^{commit}')")
+RELEASE_FILES = "strata-control-*.tar.gz strata-cascade3-*.tar.gz strata-glimmer-*.tar.gz install-manifest.txt install.sh install.ps1 strata-feed.json strata-feed.json.sig"
 
 
 def talks_to_github(step: dict) -> bool:
@@ -2262,7 +2388,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual((tag["default"], tag["required"]), ("", False))
         self.assertIn("It must end in -wolf.0", tag["description"])                    # the plan refuses another N for a rehearsal (fork_release.plan)
         self.assertIn("never publishes", tag["description"])
-        self.assertEqual(sorted(self.jobs), ["cascade3", "control", "plan", "publish", "rehearse", "tests"])
+        self.assertEqual(sorted(self.jobs), ["cascade3", "control", "glimmer", "plan", "publish", "rehearse", "tests"])
         other = (WORKFLOW.parent / "fork-release-build.yml").read_text(encoding="utf-8")
         self.assertNotIn("wolf", other.lower())                                       # the other train's workflow knows nothing of this one
         self.assertNotIn("tags:", other)
@@ -2300,13 +2426,14 @@ class Workflow(unittest.TestCase):
     def test_what_runs_when(self):
         self.assertEqual(self.jobs["publish"]["if"], TAG_PUSH)
         self.assertEqual(self.jobs["rehearse"]["if"], NOT_TAG_PUSH)
-        self.assertEqual(self.jobs["publish"]["needs"], ["plan", "tests", "control", "cascade3"])   # a release waits for the tests, the build and the Cascade-3 engine
+        self.assertEqual(self.jobs["publish"]["needs"], ["plan", "tests", "control", "cascade3", "glimmer"])   # a release waits for the tests, the build and the fork's two engines
         self.assertEqual(self.jobs["rehearse"]["needs"], ["plan", "control"])
         self.assertEqual(self.jobs["control"]["needs"], "plan")
         self.assertEqual(self.jobs["cascade3"]["needs"], "plan")
-        for job in ("plan", "control", "tests", "cascade3"):
+        self.assertEqual(self.jobs["glimmer"]["needs"], "plan")
+        for job in ("plan", "control", "tests", "cascade3", "glimmer"):
             self.assertNotIn("if", self.jobs[job])
-        for job in ("plan", "tests", "publish", "rehearse", "cascade3"):
+        for job in ("plan", "tests", "publish", "rehearse", "cascade3", "glimmer"):
             self.assertEqual(self.jobs[job]["runs-on"], "ubuntu-24.04")              # never the owner's own runner near a key
         for job in ("plan", "tests", "publish", "rehearse"):
             self.assertNotIn("self-hosted", json.dumps(self.jobs[job]))
@@ -2404,21 +2531,23 @@ class Workflow(unittest.TestCase):
 
     def test_the_commit_has_one_source(self):
         """The Terminal's COMMIT file, the notes and the rolling release all name the commit of the checkout. GITHUB_SHA is not read anywhere. The
-        Cascade-3 build names the same commit in short form, for the engine's BUILD file."""
+        Cascade-3 and Glimmer builds name the same commit in short form, for the engine's BUILD file (Glimmer's with twelve digits, as its build
+        id has on the other train)."""
         naming = []
         for job, step in self.runs():
             self.assertNotIn("GITHUB_SHA", step["run"], step.get("name"))
             lines = commands(step["run"])
             for line in lines:
                 if "git rev-parse" in line and "origin/main" not in line:
-                    self.assertIn(line, ("commit=$(git rev-parse 'HEAD^{commit}')", "commit=$(git rev-parse --short 'HEAD^{commit}')"))   # a line of its own: when git fails, the step stops there
-            read = next((line for line in ("commit=$(git rev-parse 'HEAD^{commit}')", "commit=$(git rev-parse --short 'HEAD^{commit}')") if line in lines), None)
+                    self.assertIn(line, COMMIT_LINES)                               # a line of its own: when git fails, the step stops there
+            read = next((line for line in COMMIT_LINES if line in lines), None)
             if any("$commit" in line for line in lines):
                 self.assertIsNotNone(read, step.get("name"))
                 self.assertLess(lines.index(read), min(i for i, line in enumerate(lines) if "$commit" in line))
                 self.assertFalse([line for line in lines[:lines.index(read)] if line.startswith("cd ")])   # read in the checkout
                 naming.append((job, step["name"]))
         self.assertEqual(naming, [("plan", ON_MAIN), ("control", "Build the Terminal"), ("cascade3", "Build and verify strata-cascade3 inside CUDA 13 container"),
+                                  ("glimmer", "Build and verify strata-glimmer inside CUDA 13 container"),
                                   ("publish", "Write the release notes"), ("publish", ROLLING_EXISTS), ("publish", ROLLING_UPDATE),
                                   ("rehearse", "Write the release notes")])
         self.assertNotIn("github.sha", self.text)
@@ -2476,7 +2605,7 @@ class Workflow(unittest.TestCase):
                     elif line.startswith("if "):
                         self.assertEqual(line, 'if gh release upload "$ROLLING" "$file" --clobber; then')   # the three tries of an upload
                     elif "||" in line:
-                        self.assertEqual(line, 'strata-control-*|strata-cascade3-*) [ -f "$name" ] || gh release delete-asset "$ROLLING" "$name" --yes ;;')
+                        self.assertEqual(line, 'strata-control-*|strata-cascade3-*|strata-glimmer-*) [ -f "$name" ] || gh release delete-asset "$ROLLING" "$name" --yes ;;')
                     else:
                         self.assertRegex(line, r"^gh release (view|download|create|upload|edit) ")
                         self.assertNotIn("||", line)
@@ -2597,6 +2726,13 @@ class Workflow(unittest.TestCase):
         self.assertIn('pack-engine "$c3_dir" --out "$RUNNER_TEMP/carry/shapes"', pack)
         self.assertIn("--prefix strata-cascade3", pack)
         self.assertIn('cp "$RUNNER_TEMP"/carry/shapes/strata-cascade3-*.tar.gz "$RUNNER_TEMP/release/"', pack)
+        # ... and the fork's own Glimmer build the same way, after upstream's Glimmer entries were carried: both are in the feed
+        self.assertIn('pack-engine "$glimmer_dir" --out "$RUNNER_TEMP/carry/shapes"', pack)
+        self.assertIn("--prefix strata-glimmer", pack)
+        self.assertIn('cp "$RUNNER_TEMP"/carry/shapes/strata-glimmer-*.tar.gz "$RUNNER_TEMP/release/"', pack)
+        self.assertEqual(pack.count("sign-package"), 2)
+        self.assertEqual(pack.count('--url-prefix=""'), 2)                           # a GitHub release has no folders: both are plain file names in the feed
+        self.assertLess(pack.rindex("pack-engine"), pack.index("build-feed"))
         self.assertNotIn("pack-engine", self.step("rehearse", "Sign the feed")["run"])
         self.assertEqual(self.step("publish", "Check the feed and the release folder")["env"]["PUB"], "${{ needs.plan.outputs.public_key }}")
         self.assertEqual(self.step("rehearse", "Check the feed and the release folder")["env"]["PUB"], "${{ runner.temp }}/rehearsal-key/feed-key.pub.json")
@@ -2627,7 +2763,7 @@ class Workflow(unittest.TestCase):
         kept = {s["with"]["name"]: (s["with"]["retention-days"], s.get("if")) for job in ("plan", "rehearse") for s in self.steps(job) if s.get("uses", "").startswith("actions/upload-artifact@")}
         self.assertEqual(kept, {"wolf-rehearsal-pub": (1, NOT_TAG_PUSH), "wolf-rehearsal-key": (1, NOT_TAG_PUSH), "wolf-rehearsal-release": (1, None)})
         downloads = [s["with"].get("name") or s["with"]["pattern"] for s in self.steps("publish") if s.get("uses", "").startswith("actions/download-artifact@")]
-        self.assertEqual(downloads, ["wolf-control-*", "wolf-cascade3-linux-x86_64"])  # a release takes nothing a rehearsal made: no throwaway key, no rehearsal package
+        self.assertEqual(downloads, ["wolf-control-*", "wolf-cascade3-linux-x86_64", "wolf-glimmer-linux-x86_64"])  # a release takes nothing a rehearsal made: no throwaway key, no rehearsal package
 
     def test_nothing_is_published_before_the_checks_and_the_feed_goes_up_last(self):
         steps = self.steps("publish")
@@ -2653,9 +2789,9 @@ class Workflow(unittest.TestCase):
 
         # the tag's own release: made as a draft, filled, published; one that is published already is the record and is taken, not changed
         tagged = self.step("publish", PUBLISH_TAG)["run"]
-        self.assertIn(f'gh release upload "$TAG" --clobber {SEVEN_FILES}\n', tagged)
-        self.assertIn(f"rm -f {SEVEN_FILES}\n", tagged)
-        self.assertIn('gh release download "$TAG" --dir . --pattern \'strata-control-*.tar.gz\' --pattern \'strata-cascade3-*.tar.gz\' --pattern install-manifest.txt --pattern install.sh --pattern install.ps1 '
+        self.assertIn(f'gh release upload "$TAG" --clobber {RELEASE_FILES}\n', tagged)
+        self.assertIn(f"rm -f {RELEASE_FILES}\n", tagged)
+        self.assertIn('gh release download "$TAG" --dir . --pattern \'strata-control-*.tar.gz\' --pattern \'strata-cascade3-*.tar.gz\' --pattern \'strata-glimmer-*.tar.gz\' --pattern install-manifest.txt --pattern install.sh --pattern install.ps1 '
                       "--pattern strata-feed.json --pattern strata-feed.json.sig\n", tagged)
         self.assertIn('gh release view "$TAG" --json body --jq .body > "$RUNNER_TEMP/notes.md"', tagged)
         self.assertLess(tagged.index("gh release upload"), tagged.index('gh release edit "$TAG" --draft=false --latest=false'))
@@ -2670,7 +2806,7 @@ class Workflow(unittest.TestCase):
 
         # the rolling release: every file tried three times, the feed and its signature last, then the title, then the tag, whose move may be refused
         rolling = self.step("publish", ROLLING_UPDATE)["run"]
-        self.assertIn(f"for file in {SEVEN_FILES}; do", rolling)
+        self.assertIn(f"for file in {RELEASE_FILES}; do", rolling)
         self.assertIn('for try in 1 2 3; do\n    if gh release upload "$ROLLING" "$file" --clobber; then\n      break\n    fi\n    if [ "$try" = 3 ]; then\n', rolling)
         self.assertIn("run this job again", rolling)
         self.assertIn("commit=$(git rev-parse 'HEAD^{commit}')\ncd ", rolling)        # (read before the step leaves the checkout)
@@ -3149,12 +3285,13 @@ class PublishSteps(unittest.TestCase):
 
     @staticmethod
     def built(sequence: int, run: str, version: str = "0.2.35") -> dict:
-        """The eight files of a release folder, as the steps before left them (the Control packages, the Cascade-3 engine the cascade3 job built,
-        the installers and the signed feed). `run` tells two builds of one release apart: a feed signed again has another time in it, and an
+        """The nine files of a release folder, as the steps before left them (the Control packages, the Cascade-3 and Glimmer engines the two
+        engine jobs built, the installers and the signed feed). `run` tells two builds of one release apart: a feed signed again has another time in it, and an
         archive packed again has other bytes."""
         return {f"strata-control-{version}-linux-x86_64.tar.gz": f"the Linux archive of {sequence}, built in run {run}".encode(),
                 f"strata-control-{version}-macos-arm64.tar.gz": f"the Mac archive of {sequence}, built in run {run}".encode(),
                 f"strata-cascade3-0.9.9-linux-x86_64-cuda-cuda13.tar.gz": f"the Cascade-3 engine of {sequence}, built in run {run}".encode(),
+                f"strata-glimmer-0.9.9.1-linux-x86_64-cuda-cuda13.tar.gz": f"the fork's Glimmer engine of {sequence}, built in run {run}".encode(),
                 "install-manifest.txt": f"the manifest of {sequence}, run {run}\n".encode(), "install.sh": b"#!/bin/sh\n", "install.ps1": b"# the installer\r\n",
                 "strata-feed.json": json.dumps({"sequence": sequence, "generated_at": run}).encode(), "strata-feed.json.sig": f"signed in run {run}".encode()}
 
