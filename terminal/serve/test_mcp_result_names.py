@@ -135,7 +135,7 @@ class ToolResultNames(unittest.TestCase):
         self.assertEqual([c["error"] for c in chunks if "error" in c], [])
         return chunks
 
-    def chat(self, family, rounds, max_rounds=8, then=None, says=None):
+    def chat(self, family, rounds, max_rounds=8, then=None, says=None, limit=False):
         """One question.  The model makes the calls of each round (and `says` something before them) and then answers.  Every result has to have its own tool's
         name, in the order of the calls, in every prompt after it.  `then` gets the chunks, the engine and a function that
         asks the next question."""
@@ -156,6 +156,10 @@ class ToolResultNames(unittest.TestCase):
             self.assertEqual(len(engine.prompts), len(rounds) + 1)
             for n in range(1, len(rounds) + 1):
                 wanted = [result.format(name, text) for calls in rounds[:n] for name, _, text in calls]
+                if limit and n == len(rounds):
+                    # upstream 0.2.45 writes its note at the round limit as one more result; it carries the last tool's name (the fork's addition:
+                    # Glimmer's template refuses a result without a name, and Inkling's writes an empty header)
+                    wanted.append(result.format(rounds[-1][-1][0], "\0").split("\0")[0] + "The tool-use limit of")
                 written = engine.prompts[n].split(opening)[1:]
                 self.assertEqual(len(written), len(wanted), f"prompt {n}")
                 self.assertEqual([part[:len(w)] for part, w in zip(written, wanted)], wanted, f"prompt {n}")
@@ -176,7 +180,7 @@ class ToolResultNames(unittest.TestCase):
     def test_the_last_reply_after_the_round_limit(self):
         for family in FAMILIES:
             with self.subTest(family=family):
-                chunks, prompt = self.chat(family, [[ONE], [SUM]], max_rounds=2)
+                chunks, prompt = self.chat(family, [[ONE], [SUM]], max_rounds=2, limit=True)
                 self.assertIn({"event": "limit", "max_rounds": 2}, [c["strata_mcp"] for c in chunks if "strata_mcp" in c])
                 self.assertIn("No tools are available for this final reply", prompt)
 

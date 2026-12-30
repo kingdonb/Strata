@@ -66,15 +66,17 @@ function harness(opts = {}) {
   let holdSkills = false;
   const docEl = {};
   const ctxt = {messages: [], settings: {...DEFAULTS, ...(opts.settings || {})}, busy: null, pending: null, panel: null,
-    health: {family: "qwen4", model: "test-model", images: false}, mcpInfo: {tools: 0}, StrataHistory: H,
+    health: {family: "qwen4", model: "test-model", images: false}, mcpInfo: {tools: 0}, StrataHistory: H, H,      // (upstream 0.2.45's app.js calls it H)
     chatsLoading: false, imageMode: false, attachments: [], readingFiles: () => false,
     park() {}, clearUndo() {}, renderAttachments() {}, autosize() {}, returnToComposer() {}, syncThinkingUI() {}, outputs() {},
     sharedOn: false,
+    submitting: null, journalEnabled: false, listOn: false, chatId: "", warnStorage() {}, thinkingRadioValue() {}, reasoningScope() {}, storageWarning() {},
+    saveChat: async () => true, saveDraft: async () => true,      // (upstream 0.2.45: a request starts once its chat is saved)
     esc, fileSize: (b) => b == null ? "" : b >= 1000 ? Math.round(b / 1000) + " KB" : b + " B",
     tr: (_k, s) => s, fmt: (n) => String(n), toast: (kind, title, text) => toasts.push([kind, title, text]),
     metadata, $, authBlocked: false, apiKey: "k", AbortController, TextEncoder, TextDecoder, performance,
     setTimeout: () => 1, clearTimeout() {}, requestAnimationFrame: () => 1, cancelAnimationFrame() {},
-    setBusy() {}, paintLive() {}, projectionLoaded: () => false, headers: () => ({}), scrollDown() {}, saveChat() {},
+    setBusy() {}, paintLive() {}, projectionLoaded: () => false, headers: () => ({}), scrollDown() {},
     settlePending() {}, updateAssistant() {}, refreshAfterReply() {}, renderChat() {}, thinkingForFamily: (v) => v,
     appendReply: () => ({lastElementChild: {}}), userText: (m) => m.text,
     window: {addEventListener() {}, removeEventListener() {}},

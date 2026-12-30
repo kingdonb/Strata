@@ -127,7 +127,7 @@ HOOK_NEEDS = {
     "model_scan": ("build_sets", "_generic_sets", "Registry", "Registry.__init__", "_pin", "scan", "_use"),
     "netpolicy": ("build_opener", "urllib"),
     "discovery": ("find_in_hf_cache",),
-    "hy4_gguf": ("canonical", "FAMILY"),
+    "hy4_gguf": ("canonical", "build_meta", "ALL_BUILDS", "FAMILY"),
     "glimmer_family": ("FAMILY", "BUILDS", "ALL_BUILDS", "EXTENDED_BUILDS", "BY", "resolve_build", "build_repo", "MODEL_FILES", "build_of_file", "local_model_in", "size_of"),
     "nemochonk_family": ("FAMILY", "BUILDS", "ALL_BUILDS", "resolve_build", "is_chips_build", "gguf_unsupported_words", "CHIPS_GGUF_UNSUPPORTED_WORDS", "GGUF_UNSUPPORTED_WORDS",
                        "ALL_MODEL_FILES", "build_of_file", "local_model_in", "size_of", "GSQRCO_REPO", "GSQRCO_MODEL_FILES"),
@@ -144,7 +144,7 @@ HOOK_NEEDS = {
     "server": ("main", "_main", "_autocorrect_shape_config", "child_env"),
     "mcp": ("Strata", "Tools", "FALLBACK_FAMILIES", "ToolError", "INSTRUCTIONS", "tool_defs", "config_tag", "Strata.setup_module", "Strata.tables", "Strata.own_families", "Strata.own_size_names",
             "Strata.recommend", "Strata._mac_recommend", "Strata.model_table", "Strata.engine_gpus", "Strata.sizes_of", "Strata.installed", "Strata.configs", "Strata.find_config",
-            "Strata.read_config", "Tools.install_plan", "Tools.strata_start"),
+            "Strata.read_config", "Tools.install_plan", "Tools.strata_start", "Tools.strata_models"),
     "quantscope": ("http", "resolve", "main"),
     "inspect": ("main",),
 }
@@ -1253,6 +1253,17 @@ def _hook_hy4_gguf(ns: dict) -> None:
         return canonical
     _wrap(ns, "canonical", canonical)
 
+    def build_meta(upstream):
+        def build_meta(name: object):
+            # since upstream 0.2.45 the module's own tables ask this about their own keys (setup.py builds its family table with ram_need_gb at
+            # import), and it goes through canonical().  A key of the table is not a name a person typed: it is answered from the table, also
+            # while canonical() knows no name.  Anything else still ends in upstream's KeyError.
+            if not allowed_family(ns["FAMILY"]) and isinstance(name, str) and name in ns["ALL_BUILDS"]:
+                return ns["ALL_BUILDS"][name]
+            return upstream(name)
+        return build_meta
+    _wrap(ns, "build_meta", build_meta)
+
 
 # ---- strata_control/glimmer_family.py, strata_control/nemochonk_family.py: the public size lists of two families
 #: The words a hooked module holds for a third party's packs, with the train's words beside them.  Each exact text found once; upstream rewording
@@ -1414,12 +1425,12 @@ def _hook_custom(ns: dict) -> None:
         return family_refused(entry.get("base_family")) or bool(config_refusal(entry.get("cfg"))) or bool(config_file_refusal(entry.get("path")))
 
     def find(upstream):
-        def find(catalog: Any, name: str):
+        def find(catalog: Any, name: str, **kw: Any):      # (upstream 0.2.45 added family=)
             # `strata launch --model <name>` looks here first and takes the family from the run config (use_installed).  A build whose base model the train
             # leaves out is not launched: the command stops with the train's sentence (cmd.py prints a ValueError as `strata: ...`, exit code 2).
             # entries() itself is left whole: run_tag() reads it so that two builds never share one run config, and the model list shows a build only
             # under a family it lists.
-            found = upstream(catalog, name)
+            found = upstream(catalog, name, **kw)
             if found is not None and refused(found):
                 raise ValueError(sentences()["NOT_OFFERED"])
             return found
@@ -2154,6 +2165,14 @@ def _hook_mcp(ns: dict) -> None:
             return plan, line
         return install_plan
 
+    def strata_models(upstream):
+        def strata_models(self, *args: Any, **kwargs: Any):
+            # upstream 0.2.45's note on long contexts names two models the train leaves out; its first half holds for every family
+            out = upstream(self, *args, **kwargs)
+            if isinstance(out, dict) and "context_note" in out:
+                out["context_note"] = "longer contexts need more VRAM"
+            return out
+        return strata_models
     _wrap_method(strata, "setup_module", setup_module)
     _wrap_method(strata, "tables", tables)
     _wrap_method(strata, "own_families", own_families)
@@ -2163,6 +2182,7 @@ def _hook_mcp(ns: dict) -> None:
     _wrap_method(strata, "installed", installed)
     _wrap_method(tools, "install_plan", install_plan)
     _wrap_method(tools, "strata_start", strata_start)
+    _wrap_method(tools, "strata_models", strata_models)
     _wrap(ns, "tool_defs", tool_defs)
     allowed_words = [fid.replace("-", "").replace("_", "").replace(".", "") for fid in families()]
     for method, raw in list(strata.__dict__.items()):

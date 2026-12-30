@@ -765,7 +765,8 @@ class BakeTrain(Scratch):
         named = re.compile(rb'[^\s"]*(?:kujirachan|abliterated)[^\s"]*')
         holds = lambda files: {rel: sorted({w.decode() for w in named.findall(data.lower())}) for rel, data in files.items()  # noqa: E731
                                if rel.startswith(fr.DATA_DIR + "/") and named.search(data.lower())}
-        self.assertEqual(sorted(holds(self.before)), ["terminal/data/glimmer-sources.json", "terminal/data/nemochonk-sources.json"])
+        # (qwen4-builds.json, upstream 0.2.45: a Qwen4 table that lists such a pack too; the bake removes the whole file)
+        self.assertEqual(sorted(holds(self.before)), ["terminal/data/glimmer-sources.json", "terminal/data/nemochonk-sources.json", "terminal/data/qwen4-builds.json"])
         self.assertEqual(holds(self.after), {"terminal/data/glimmer-sources.json": sorted(blank)})
 
     def test_the_baked_terminal_still_knows_a_third_partys_packs_and_offers_none(self):

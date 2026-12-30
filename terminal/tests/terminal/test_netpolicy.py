@@ -11,6 +11,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import http.client
 import urllib.request
 from unittest import mock
 
@@ -462,7 +463,9 @@ class TunnelReuse(Base):
             req.timeout = 10.0
             if proxy:
                 req.set_proxy(proxy, "http")          # what urllib's ProxyHandler does with a request
-            mixin.do_open(type("C", (Conn,), {"scheme": url.split(":")[0]}), req).close()
+            # (upstream 0.2.45 tells https from http by the connection's class, as urllib's two handlers give it)
+            bases = (Conn, http.client.HTTPSConnection) if url.startswith("https:") else (Conn,)
+            mixin.do_open(type("C", bases, {"scheme": url.split(":")[0]}), req).close()
         return sent, len(pool)
 
     def test_two_hosts_behind_one_proxy_do_not_share_a_connection(self):

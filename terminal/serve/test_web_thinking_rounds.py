@@ -65,7 +65,9 @@ const body = {{textContent: "", dataset: {{}}, scrollTop: 0, scrollHeight: 0, cl
 const det = {{hidden: true, open: {json.dumps(opened)}, dataset: {touched},
              querySelector: (s) => s === ".think-title" ? title : s === ".thinking" ? body : null}};
 const el = {{querySelector: (s) => s === "details.think" ? det : s === ".thinking" ? body : null}};
-updateAssistant(el, {json.dumps(m)}, {json.dumps(streaming)});
+const m = {json.dumps(m)};
+const busy = {json.dumps(streaming)} ? {{msg: m, thinking: true}} : null;      // (upstream 0.2.45: "Thinking…" only for the message that is being written)
+updateAssistant(el, m, {json.dumps(streaming)});
 console.log(JSON.stringify({{hidden: det.hidden, open: det.open, title: title.textContent, text: body.textContent, pending: body.dataset.pending || null}}));"""
         out = subprocess.run(["node", "-e", js], capture_output=True, text=True, encoding="utf-8", timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)

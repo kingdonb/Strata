@@ -94,7 +94,7 @@ class ToolRows(unittest.TestCase):
         return json.loads(out.stdout)
 
     def test_the_streamed_answer_goes_through_upstreams_paint(self):
-        self.assertIn("paintAnswer(bubble, answerHtml(m, streaming));", self.src)
+        self.assertIn("paintAnswer(bubble, answerHtml(m, streaming, +el.dataset.i));", self.src)
         self.assertIn("function paintAnswer", self.src)
         self.assertNotIn("bubble.innerHTML = answerHtml(m)", self.src)
 
@@ -248,7 +248,7 @@ class ToolRows(unittest.TestCase):
 
     def test_the_fork_replacement_is_dropped_and_the_round_thinking_fill_is_carried(self):
         # the owner's rule (2026-12-23): fork code goes where upstream now does the job
-        self.assertNotIn("function patchAnswer", self.src)
+        self.assertNotIn("function patchAnswer(", self.src)      # (upstream's own patchAnswerChildren is another function)
         self.assertNotIn("function setAnswer", self.src)
         self.assertNotIn("function inlineSprite", self.src)
         self.assertNotIn("spriteHref", self.src)
