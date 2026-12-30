@@ -19,6 +19,10 @@
  "feed": {
   "shapes": ["inkling2", "nemochonk", "cascade3", "glimmer"],
   "fork_shapes": ["cascade3"],
+  "fork_builds_note": "The builds the fork makes itself of an engine upstream publishes too, beside upstream's packages and never in their place. Today one: Muse Glimmer for NVIDIA cards on Linux with CUDA 13, upstream's engine with the fork's parking fix (docs/FORK.md, tools/fork/glimmer_release.sh). Its version is the engine source's with one more part, so a Terminal takes it over upstream's package for the same card. When upstream has the fix: take the row out, and the workflow's glimmer job with it.",
+  "fork_builds": [
+   {"shape": "glimmer", "platform": "linux-x86_64", "backend": "cuda", "variant": "cuda13"}
+  ],
   "main_engine": false,
   "drafters": false,
   "mac_engines": true,

@@ -59,7 +59,7 @@ third parties.
 | Inkling's DFlash 2 drafter | Inco AI, Inc., United States (its founders name UC San Diego and NVIDIA on the company's own page); trained for Inkling-2-Mini | **in** | Owner, 2026-12-19 |
 | `nemochonk` (Ultra, Compact, ISTA-DASLab's five GSQ-RCO GGUF builds, the picture reader, the DMTP5 drafter) | Mistral AI, France | **in** | Hugging Face only: the two ModelScope mirrors are dropped. The GSQ-RCO builds came with upstream v0.2.42. They are ISTA-DASLab's own work on Mistral's model, so the rule above lets them in |
 | `cascade-3` (Nemotron-Labs-Cascade-3-30B-A3B Q4G32 `.c3q` pack quantized from NVIDIA's BF16 weights at `kingdonb/Nemotron-Labs-Cascade-3-30B-A3B-Q4G32-Strata`) | NVIDIA, United States | **in** (Linux CUDA 13) | Owner, 2026-12-20/21. Fork-built sibling engine `strata-cascade3` (`feed.fork_shapes: ["cascade3"]`, [CASCADE3.md](CASCADE3.md)) |
-| `glimmer` (Meta Muse-Glimmer 1.5 30B: ISTA-DASLab's GSQ-RCO builds, Unsloth's and Meta's GGUF builds, the DFlash drafter file and the picture reader beside the model) | Meta Superintelligence Labs, United States | **in** (CUDA, HIP, SYCL, Metal) | Owner, 2026-12-22, with upstream v0.2.38 (`strata-glimmer` 0.1.90). Its companion file `dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf` shares a name with Qwen's blocked DFlash2 drafter but is Meta's own, gated by the policy's repo list |
+| `glimmer` (Meta Muse-Glimmer 1.5 30B: ISTA-DASLab's GSQ-RCO builds, Unsloth's and Meta's GGUF builds, the DFlash drafter file and the picture reader beside the model) | Meta Superintelligence Labs, United States | **in** (CUDA, HIP, SYCL, Metal) | Owner, 2026-12-22, with upstream v0.2.38 (`strata-glimmer` 0.1.90). Its companion file `dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf` shares a name with Qwen's blocked DFlash2 drafter but is Meta's own, gated by the policy's repo list. Since v0.2.46 the fork builds one Glimmer engine package itself, for NVIDIA cards on Linux with CUDA 13: upstream's engine with the fork's parking fix ([FORK.md](FORK.md)). It is in the feed beside upstream's package for the same cards, with a higher version, so a Terminal takes it; every other system has upstream's package only |
 | `qwen`, `swift`, `coder`, `unsloth`, `gyro`, `nvfp4` | all built on Qwen3.8-Flash-Next (Qwen team, Alibaba Cloud) | out | Chinese base, whoever made the build |
 | `qwen36`, `qwen4-35b-a3b` | Qwen | out | |
 | `ornith` | Ornith AI | out | Derived from Qwen (owner, 2026-12-19) |
@@ -195,7 +195,7 @@ Coming from upstream's own release needs none of this: its numbers are much lowe
   the mbp.rtx feed, and those Terminals refuse the Wolf feed, by key and by channel.
 - **It does not need the main `strata` engine.** Every family has its own engine program, so the feed lists only
   the `inkling2`, `nemochonk` and `glimmer` engines — upstream's own packages with upstream's signatures — and the
-  fork's own `cascade3` package. Muse-Glimmer's DFlash drafter file and its picture reader come beside the model
+  fork's own two: the `cascade3` package, and its build of `glimmer` for NVIDIA cards on Linux. Muse-Glimmer's DFlash drafter file and its picture reader come beside the model
   from the repos the policy names; `strata drafting` stays Inkling-only.
 
 `python -m strata_control.train_policy --show` (from the Terminal's folder) prints the policy in force.
@@ -293,7 +293,7 @@ The workflow "Fork Wolf release" (`.github/workflows/fork-wolf-release.yml`) the
 1. **Plan.** Reads the tag. Stops when the tagged commit is not on `main` or when the Wolf public key file is not
    in the tree.
 2. **Tests.** Runs the train's three test files in a checkout that is not baked. A release waits for them.
-3. **Control & Cascade-3 engine**, in parallel:
+3. **Control and the fork's two engines**, in parallel:
    - Control (Linux x86_64 and macOS arm64): bakes the checkout for the train, runs the policy's self-test, builds and
      smoke-tests the Terminal, packs it as a Control package, and runs the self-test again inside the packed archive.
      We build the Mac package on our own Mac: before pushing the tag, set repo variable `WOLF_MAC_RUNNER=self` and
@@ -302,11 +302,19 @@ The workflow "Fork Wolf release" (`.github/workflows/fork-wolf-release.yml`) the
    - `Engine / cascade3 (linux-x86_64 CUDA 13)`: builds `strata-cascade3` inside `nvidia/cuda:13.0.2-devel-ubuntu24.04`
      via `tools/fork/cascade3_release.sh` (multi-arch `sm_75;80;86;89;120`), verifies with `package_engine.py --verify`
      and `binary_deps.py`, and uploads the engine artifact.
+   - `Engine / glimmer (linux-x86_64 CUDA 13)`: builds `strata-glimmer` with upstream's own builder through
+     `tools/fork/glimmer_release.sh`, in the same container. The script stops when the source lacks the fork's parking
+     fix, numbers the engine one part above the engine source (0.1.98 gives 0.1.98.1), and upstream's builder checks
+     the finished package. It compiles for six card generations and is the longest job of a run. A rehearsal builds
+     it too, and packs neither engine.
 4. **Sign and publish.** It checks upstream's signed feed of the same version against upstream's key and copies the
-   carried engine shapes (`inkling2`, `nemochonk`), signs and packs the fork's `cascade3` engine with the Wolf key,
-   signs the feed, and removes the key file. A packed Terminal must accept the feed, and `fork_release.py audit`
-   checks channel, sequence, key, every address and name, carried entries, `feed.fork_shapes`, and the baked Control
-   archives.
+   carried engine shapes (`inkling2`, `nemochonk`, `glimmer`), signs and packs the fork's `cascade3` engine and its
+   `glimmer` build with the Wolf key, signs the feed, and removes the key file. A packed Terminal must accept the feed,
+   and `fork_release.py audit` checks channel, sequence, key, every address and name, carried entries, the fork's own
+   engines (`feed.fork_shapes`, `feed.fork_builds`) and the baked Control archives. Of an engine of the fork's own it
+   checks that the archive is in the folder with the size and SHA-256 the feed gives. Of the fork's build of an
+   engine upstream has too it also checks that it is a build the train names, that its number is the engine
+   source's with one more part, and that this is above upstream's package for the same card.
 5. Only then it publishes: the rolling release `wolf` is made if it is missing, the tag's own release is
    published, and the rolling release is brought up to date, the feed and its signature last.
 6. The last step fails if GitHub shows a Wolf release as the repository's latest.
@@ -337,7 +345,7 @@ More to know:
 | What | Where |
 | --- | --- |
 | The address installers and `strata update` read | `https://github.com/kingdonb/Strata/releases/download/wolf` (a rolling release at the fixed tag `wolf`) |
-| The record of one release | the GitHub release of its own tag, `v<version>-wolf.<N>`, with the same seven files |
+| The record of one release | the GitHub release of its own tag, `v<version>-wolf.<N>`, with the same nine files |
 | Feed channel | `wolf` |
 | Feed sequence | upstream's × 1000 + 500 + N (v0.2.35-wolf.1: 160 × 1000 + 500 + 1 = 160501) |
 | Feed members | `control` and `shape_engines`; no `engine`, `drafters`, `models`, `dsv41` or `app` |

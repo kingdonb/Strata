@@ -413,7 +413,9 @@ class WolfEndToEnd(unittest.TestCase):
                                trusted={cls.upstream_key["key_id"]: base64.b64decode(cls.upstream_key["public"])})
         # the Cascade-3 engine, the one shape the fork builds itself: the publish job packs it into the carry folder (pack-engine --prefix
         # strata-cascade3 --url-prefix=""), where it reaches the feed and the release folder. Upstream's feed has no cascade3 to carry.
-        entry = engine_entry("cascade3", "strata-cascade3", "linux-x86_64", "cuda", "cuda13", "0.9.9", absolute=False)
+        cls.cascade3 = b"the Cascade-3 engine archive, as the cascade3 job built it"
+        entry = {**engine_entry("cascade3", "strata-cascade3", "linux-x86_64", "cuda", "cuda13", "0.9.9", absolute=False),
+                 "size": len(cls.cascade3), "sha256": hashlib.sha256(cls.cascade3).hexdigest()}
         (cls.tmp / "carry" / "shapes" / "cascade3-0.9.9-linux-x86_64-cuda-cuda13.entry.json").write_text(json.dumps(entry, indent=1, sort_keys=True) + "\n", encoding="utf-8")
         cls.packed = stage(cls.wolf, cls.tmp / "unpacked" / "strata-terminal")      # the baked copy, laid out as a Terminal is before it is packed
         cls.steps = []
@@ -478,6 +480,7 @@ class WolfEndToEnd(unittest.TestCase):
             shutil.copyfile(archive, release / archive.name)
         for installer in ("install.sh", "install.ps1"):
             shutil.copyfile(cls.wolf / "tools" / "packaging" / installer, release / installer)
+        (release / "strata-cascade3-0.9.9-linux-x86_64-cuda-cuda13.tar.gz").write_bytes(cls.cascade3)      # the fork's own engine is a file of the release
         return release
 
     @classmethod
@@ -1062,8 +1065,8 @@ class WolfEndToEnd(unittest.TestCase):
                 self.assertEqual(e["url"], f"https://github.com/Niko1221/Strata/releases/download/{UPSTREAM_TAG}/{theirs['url']}")
         self.assertEqual(self.carried["left_out"], {"engine": len(SYSTEMS), "drafters": 2, "shapes": {"hy4": 4, "ling32": 4, "q4_lite": 4}, "members": ["control", "dsv41"]})
         self.assertEqual(sorted(p.name for p in self.release.iterdir()),
-                         ["install-manifest.txt", "install.ps1", "install.sh", "strata-control-0.9.9-linux-x86_64.tar.gz", "strata-control-0.9.9-macos-arm64.tar.gz",
-                          "strata-feed.json", "strata-feed.json.sig"])
+                         ["install-manifest.txt", "install.ps1", "install.sh", "strata-cascade3-0.9.9-linux-x86_64-cuda-cuda13.tar.gz",
+                          "strata-control-0.9.9-linux-x86_64.tar.gz", "strata-control-0.9.9-macos-arm64.tar.gz", "strata-feed.json", "strata-feed.json.sig"])
         self.assertEqual(json.loads((self.release / "strata-feed.json.sig").read_text(encoding="utf-8"))["key_id"], self.key["key_id"])
         text = (self.release / "strata-feed.json").read_text(encoding="utf-8").lower()
         for word in ("qwen", "hy4", "ling32", "deepseek", "dsv41", "dflash", "strata-engine", "modelscope"):

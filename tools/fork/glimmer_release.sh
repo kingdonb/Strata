@@ -6,12 +6,18 @@
 #   git archive --format=tar HEAD LICENSE engine tools/packaging terminal/strata_control tools/fork | ssh box 'rm -rf ~/glimmer-release/src && mkdir -p ~/glimmer-release/src && tar -x -C ~/glimmer-release/src'
 #   podman run --rm --network none -e COMMIT=<12 hex of the commit> -v ~/glimmer-release:/w:Z IMAGE sh /w/src/tools/fork/glimmer_release.sh
 #
-# IMAGE is docker.io/nvidia/cuda:13.0.2-devel-ubuntu24.04 with cmake, ninja-build and python3 added.
+# IMAGE is docker.io/nvidia/cuda:13.0.2-devel-ubuntu24.04. When cmake, ninja or python3 is missing in it, this script installs them, which needs
+# the network (the Wolf release workflow runs it that way); with an image that has them it runs with --network none, as above.
 # Upstream's own builder does the work (tools/packaging/glimmer/build.py), so the cards, the flags, the libraries and the licence files
 # are upstream's. Only the version is ours: upstream's with one more number (0.1.98 gives 0.1.98.1), above the engine it comes from and
 # below every later engine of theirs. The builder and its check of the finished package both read it from engine/CMakeLists.txt, so it is
 # written there, in the copy at /w/src only.
 set -eu
+if ! command -v cmake >/dev/null 2>&1 || ! command -v ninja >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  apt-get install -y -qq --no-install-recommends cmake ninja-build python3 >/dev/null
+fi
 cd /w/src
 [ -f LICENSE ] || { echo "no LICENSE in /w/src: name it in the git archive command (see the top of this file)"; exit 1; }
 [ ! -e .git ] || { echo "/w/src is a checkout: this script changes a file, so give it a copy from git archive"; exit 1; }
