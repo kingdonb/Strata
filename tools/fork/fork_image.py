@@ -72,6 +72,45 @@ _MBP_TAG = re.compile(r"v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:\.(?:
 #: the Terminal's own update switches (every STRATA_UPDATE_* name): never read here, and said so when one is set
 _UPDATE_SWITCH = re.compile(r"STRATA_UPDATE_[A-Za-z0-9_]*")
 
+#: the image's own files (the Dockerfile, the two wrappers, the closure they source, the check the image's Terminal runs)
+IMAGE_FILES = ROOT / "tools" / "fork" / "image"
+FORK_SCRIPTS = ("closed-updates.sh", "fork-entrypoint.sh", "fork-strata.sh", "selfcheck.py")
+#: upstream's files that go into the image as they are
+DOCKER_FILES = ROOT / "tools" / "docker"
+UPSTREAM_SCRIPTS = ("entrypoint.sh", "healthcheck.sh", "strata-wrapper.sh")
+#: how upstream's Dockerfile names the modules of its package check (`package_engine.py --verify`, `binary_deps.py`): the image takes the same ones
+_PACKAGING_MODULE = re.compile(r"terminal-src/tools/packaging/(\w+\.py)")
+PACKAGING_NEEDED = ("package_engine.py", "binary_deps.py")
+
+#: Every switch of the Terminal and of upstream's entrypoint.sh that touches updating, with what a fork image does about it. The image has no
+#: update path, and the Terminal in it is the release's own Control package with its update code intact, so the closing is done in the environment
+#: (tools/fork/image/closed-updates.sh, sourced by both wrappers):
+#:   forced  set to the value given, whatever the container was started with
+#:   unset   taken out of the environment
+#:   left    not touched; the reason is given
+#: terminal/tests/terminal/test_fork_image.py reads the names out of upstream's files and fails on one that has no ruling here, and on a forced
+#: or unset one that closed-updates.sh does not handle. After a sync that brings a new switch: read what it does, rule on it here, and bring
+#: closed-updates.sh and the Dockerfile's ENV line in step.
+KNOWN_SWITCHES = {
+    "ALLOW_ENGINE_UPDATE": ("unset", "upstream's entrypoint.sh would switch the automatic engine update on"),
+    "STRATA_NO_AUTO_UPDATE": ("forced", "1"),
+    "STRATA_UPDATE_FEED": ("forced", "/opt/strata/no-feed"),
+    "STRATA_UPDATE_CHECK": ("forced", "0"),
+    "STRATA_UPDATE_TRUSTED_KEYS": ("unset", "more keys to trust"),
+    "STRATA_UPDATE_MIRROR": ("unset", "another place to read a feed and its files from"),
+    "STRATA_UPDATE_SOURCE": ("unset", "which saved update source is used"),
+    "STRATA_UPDATE_ALLOW_HTTP": ("unset", "a feed over plain http"),
+    "STRATA_UPDATE_PULLED": ("unset", "a mark of setup's own source update; no STRATA_UPDATE_* name stays"),
+    "STRATA_APP_UPDATE_PUBKEY": ("unset", "another key for the desktop app's installer"),
+    "STRATA_NO_HANDOVER": ("forced", "1"),
+    "STRATA_HANDOVER_IN_CHECKOUT": ("unset", "a test switch that allows a hand-over to another Control"),
+    "STRATA_HANDOVER": ("left", "marks a process a newer Control was already started for; set, it only turns the hand-over off"),
+    "STRATA_AFTER_CONTROL_UPDATE": ("left", "marks the run after a Control update; set, it only turns the hand-over off"),
+    "STRATA_FEED_MODELS": ("forced", "0"),
+    "STRATA_REQUIRE_SIGNED_COMPONENTS": ("forced", "1"),
+    "STRATA_COMPONENTS_DIR": ("forced", "/opt/strata/components"),
+}
+
 
 def log(message: str) -> None:
     print(message, file=sys.stderr, flush=True)
@@ -338,6 +377,17 @@ def fetch_engines():
         spec.loader.exec_module(module)
         _FETCH_ENGINES = module
     return _FETCH_ENGINES
+
+
+def packaging_modules() -> list[str]:
+    """The modules of upstream's package check, read from upstream's Dockerfile: the ones it copies beside the Terminal for `package_engine.py
+    --verify` and `binary_deps.py`. Read, not listed here, so that a module a sync adds is taken too."""
+    names = list(dict.fromkeys(_PACKAGING_MODULE.findall((DOCKER_FILES / "Dockerfile").read_text(encoding="utf-8"))))
+    missing = [name for name in PACKAGING_NEEDED if name not in names]
+    if missing:
+        stop(f"tools/docker/Dockerfile no longer names {', '.join(missing)} among the modules of its package check: upstream moved it; "
+             "update tools/fork/fork_image.py")
+    return names
 
 
 # ---------------------------------------------------------------------------------------------- plan: what would be fetched and built
