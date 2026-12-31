@@ -1770,10 +1770,19 @@ struct GlimmerEngine::Impl {
         return k;
     }
 
-    void park_live_solo_slot(const ParkedSlotEntry* restoring = nullptr) {
-        if (!slot_cache.enabled() || paged_batch_active || kv_corrupted) return;
+    // A request that reuses only `reused` tokens of the live conversation overwrites the rest: park it first when that
+    // is more than a short re-read. Call before anything is restored or written. `restoring` is the parked entry this
+    // request goes on from, if any: it stays in the cache. True when the conversation is parked now.
+    bool park_live_if_left(int reused, const ParkedSlotEntry* restoring = nullptr) {
+        if (!slot_cache.enabled() || paged_batch_active || kv_corrupted) return false;
+        const int live_len = std::min(kv_valid_end, static_cast<int>(cached_prompt.size()));
+        return HostSlotCache::leaves_conversation(live_len, reused) && park_live_solo_slot(restoring);
+    }
+
+    bool park_live_solo_slot(const ParkedSlotEntry* restoring = nullptr) {
+        if (!slot_cache.enabled() || paged_batch_active || kv_corrupted) return false;
         const int kv_len = std::min(kv_valid_end, static_cast<int>(cached_prompt.size()));
-        if (kv_len <= 0) return;
+        if (kv_len <= 0) return false;
 
         const auto& cfg = model.cfg;
         const int n_kv_l = local_n_kv();
@@ -1879,7 +1888,9 @@ struct GlimmerEngine::Impl {
                          static_cast<double>(slot_cache.used_bytes()) / (1024.0 * 1024.0),
                          static_cast<double>(slot_cache.budget_bytes()) / (1024.0 * 1024.0),
                          slot_cache.entry_count());
+            return true;
         }
+        return false;
     }
 
     bool restore_parked_solo_slot(const ParkedSlotEntry& e, int matched) {
@@ -9347,14 +9358,18 @@ int GlimmerEngine::prepare_cached_prefix(const std::vector<int32_t>& expanded_id
         impl_->cached_prompt, expanded_ids,
         !impl_->kv_corrupted, clamp_fn,
         impl_->target_sw_win, impl_->active_target_swa_ring_cap(), impl_->target_swa_oldest);
+    bool from_checkpoint = false;
     if (matched == 0 && !impl_->kv_corrupted && !impl_->paged_batch_active) {
         const int raw = match_target_prefix_raw(impl_->cached_prompt, expanded_ids, true, clamp_fn);
-        if (raw > 0 && impl_->restore_swa_checkpoint_for(raw)) {
+        if (raw > 0 && impl_->can_restore_swa_checkpoint(raw)) {
             matched = raw;
+            from_checkpoint = true;
         }
     }
     // #12314: Multimodal prompts must also check & restore from HostSlotCache (and park the live
     // conversation on a cold miss before prefill_tokens(0) overwrites GPU KV!).
+    // As in generate_with_prefix_cache: also park when only the opening is shared, and restore a checkpoint last.
+    bool live_parked = false;
     if (impl_->slot_cache.enabled() && !impl_->paged_batch_active) {
         int parked_matched = 0;
         const auto* parked = impl_->slot_cache.find_best_match(
@@ -9365,10 +9380,15 @@ int GlimmerEngine::prepare_cached_prefix(const std::vector<int32_t>& expanded_id
             }
             if (impl_->restore_parked_solo_slot(*parked, parked_matched)) {
                 matched = parked_matched;
+                from_checkpoint = false;
             }
-        } else if (matched == 0 && !impl_->kv_corrupted && !impl_->cached_prompt.empty() && impl_->kv_valid_end > 0) {
-            impl_->park_live_solo_slot();
+        } else {
+            live_parked = impl_->park_live_if_left(matched);
         }
+    }
+    if (from_checkpoint && !impl_->restore_swa_checkpoint_for(matched)) {
+        matched = 0;
+        from_checkpoint = false;
     }
     if (matched > 0 && impl_->paged_batch_active) {
         const int64_t need_pages = (static_cast<int64_t>(matched) + 63) / 64;
@@ -9381,6 +9401,12 @@ int GlimmerEngine::prepare_cached_prefix(const std::vector<int32_t>& expanded_id
                      raw, impl_->cached_prompt.size(), impl_->kv_valid_end,
                      static_cast<long long>(impl_->target_swa_oldest), impl_->target_sw_win,
                      impl_->slot_cache.entry_count());
+    }
+    if (live_parked || from_checkpoint) {
+        // Only the reused tokens are live from here on: prefill_tokens must not park the rest again, and after a
+        // checkpoint the SWA ring no longer holds it.
+        impl_->cached_prompt.resize(static_cast<size_t>(matched));
+        impl_->kv_valid_end = matched;
     }
     return matched;
 }
@@ -9465,6 +9491,7 @@ void GlimmerEngine::prefill_tokens(const int32_t* token_ids, int T, int pos0,
     if (impl_->paged_batch_active && impl_->batch_active_count_impl() > 0) {
         throw std::runtime_error("Cannot run solo prefill_tokens while batch slots are active");
     }
+    impl_->park_live_if_left(pos0);   // a prompt with pictures reads through here
     Impl::CacheInvalidateGuard inv_guard(impl_.get());
     impl_->cached_prompt.clear();
     if (pos0 == 0) {
@@ -9516,6 +9543,7 @@ void GlimmerEngine::ingest_embeddings(const float* emb_f32, int T, int pos0,
     if (impl_->paged_batch_active && impl_->batch_active_count_impl() > 0) {
         throw std::runtime_error("Cannot run solo ingest_embeddings while batch slots are active");
     }
+    impl_->park_live_if_left(pos0);   // a prompt with pictures reads through here
     Impl::CacheInvalidateGuard inv_guard(impl_.get());
     impl_->cached_prompt.clear();
     if (pos0 == 0) {
@@ -9747,30 +9775,35 @@ std::vector<int32_t> GlimmerEngine::generate_with_prefix_cache(
         cached = match_target_prefix_ids(
             impl_->cached_prompt, prompt_ids, !impl_->kv_corrupted, nullptr,
             impl_->target_sw_win, impl_->active_target_swa_ring_cap(), impl_->target_swa_oldest);
+        bool from_checkpoint = false;
         if (cached == 0 && !impl_->kv_corrupted && !impl_->paged_batch_active) {
             const int raw = match_target_prefix_raw(impl_->cached_prompt, prompt_ids, true, nullptr);
-            if (raw > 0 && impl_->restore_swa_checkpoint_for(raw)) {
+            if (raw > 0 && impl_->can_restore_swa_checkpoint(raw)) {
                 cached = raw;
+                from_checkpoint = true;
             }
         }
         // #11341/#11286: Host-RAM conversation slot cache (`--slot-cache-mib`).
         // If a parked conversation has a strictly longer match than live GPU KV, park the live
         // conversation first and restore the parked conversation's exact KV state into GPU VRAM!
+        // The live one is also parked when this request only shares its opening (a system prompt) and overwrites the rest.
         if (impl_->slot_cache.enabled() && !impl_->paged_batch_active) {
             int parked_matched = 0;
             const auto* parked = impl_->slot_cache.find_best_match(
                 prompt_ids, impl_->make_slot_cache_key(), impl_->target_sw_win, &parked_matched);
-            if (parked != nullptr && parked_matched > cached) {
-                if (!impl_->kv_corrupted && !impl_->cached_prompt.empty() && impl_->kv_valid_end > 0) {
-                    impl_->park_live_solo_slot(parked);
-                }
-                if (impl_->restore_parked_solo_slot(*parked, parked_matched)) {
-                    cached = parked_matched;
-                }
-            } else if (cached == 0 && !impl_->kv_corrupted && !impl_->cached_prompt.empty() && impl_->kv_valid_end > 0) {
-                impl_->park_live_solo_slot();
+            const bool use_parked = parked != nullptr && parked_matched > cached;
+            if (use_parked) {
+                impl_->park_live_solo_slot(parked);
+            } else {
+                impl_->park_live_if_left(cached);
+            }
+            if (use_parked && impl_->restore_parked_solo_slot(*parked, parked_matched)) {
+                cached = parked_matched;
+                from_checkpoint = false;
             }
         }
+        // Last: the checkpoint overwrites the live SWA ring, which the live conversation is parked from.
+        if (from_checkpoint && !impl_->restore_swa_checkpoint_for(cached)) cached = 0;
         if (cached == 0 && !impl_->kv_corrupted && !impl_->cached_prompt.empty()) {
             const int raw = match_target_prefix_raw(impl_->cached_prompt, prompt_ids, true, nullptr);
             std::fprintf(stderr,
