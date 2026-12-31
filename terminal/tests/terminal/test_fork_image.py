@@ -1497,5 +1497,140 @@ class ControlIdentity(BuildCase):
         self.assertFalse((work / "ctx" / "Dockerfile").exists())
 
 
+# ---------------------------------------------------------------------------------------------- the workflow, read as data
+
+IMAGE_WORKFLOW = REPO / ".github" / "workflows" / "fork-image.yml"
+
+
+class Workflow(unittest.TestCase):
+    """.github/workflows/fork-image.yml: it starts by hand, pushes only when asked and only the one name, and never replaces a published image."""
+
+    @classmethod
+    def setUpClass(cls):
+        import yaml
+        cls.text = IMAGE_WORKFLOW.read_text(encoding="utf-8")
+        cls.data = yaml.safe_load(cls.text)
+        cls.on = cls.data.get("on", cls.data.get(True))                               # YAML reads the bare word `on` as true
+        cls.job = cls.data["jobs"]["image"]
+        cls.steps = cls.job["steps"]
+
+    def step(self, name: str) -> dict:
+        return next(s for s in self.steps if s.get("name", "").startswith(name))
+
+    def test_it_starts_by_hand_and_asks_for_a_tag_and_whether_to_push(self):
+        self.assertEqual(list(self.on), ["workflow_dispatch"])
+        inputs = self.on["workflow_dispatch"]["inputs"]
+        self.assertEqual(sorted(inputs), ["push", "release_tag"])
+        self.assertIs(inputs["release_tag"]["required"], True)
+        self.assertEqual(inputs["push"]["type"], "boolean")
+        self.assertIs(inputs["push"]["default"], False)
+        self.assertEqual(list(self.data["jobs"]), ["image"])
+
+    def test_what_the_run_may_do(self):
+        self.assertEqual(self.data["permissions"], {"contents": "read"})
+        self.assertEqual(self.job["permissions"], {"contents": "read", "packages": "write"})
+        self.assertEqual(self.job["if"], "${{ github.repository_owner == 'kingdonb' }}")
+        self.assertEqual(self.job["runs-on"], "ubuntu-24.04")
+        self.assertEqual(self.job["timeout-minutes"], 120)
+        self.assertEqual(self.data["concurrency"], {"group": "fork-image-${{ inputs.release_tag }}", "cancel-in-progress": False})
+        self.assertEqual(re.findall(r"secrets\.\w+", self.text), ["secrets.GITHUB_TOKEN"])
+        self.assertNotIn("pull_request", self.text)
+
+    def test_the_one_action_is_pinned_to_a_commit(self):
+        from tests.terminal import test_fork_wolf_release as wolf_release
+        uses = [s["uses"] for s in self.steps if "uses" in s]
+        commit, version = wolf_release.ACTIONS["actions/checkout"]
+        self.assertEqual(uses, [f"actions/checkout@{commit}"])
+        self.assertIn(f"uses: actions/checkout@{commit}  # {version}", self.text)
+        self.assertEqual(self.steps[0]["with"], {"persist-credentials": False})
+
+    def test_no_github_value_is_written_into_a_script(self):
+        for step in self.steps:
+            self.assertNotIn("${{", step.get("run", ""), step.get("name"))
+        self.assertEqual(self.job["env"], {"TAG": "${{ inputs.release_tag }}"})
+        for step in self.steps:                                          # the tag is always one quoted word
+            for line in step.get("run", "").splitlines():
+                for found in re.finditer(r"\$TAG\b|\$\{TAG\}", line):
+                    self.assertEqual(line[:found.start()].count('"') % 2, 1, f"{step.get('name')}: {line.strip()}")
+
+    def test_a_push_happens_only_when_asked_and_only_from_main_or_the_releases_tag(self):
+        guarded = [s.get("name") for s in self.steps if s.get("if") == "${{ inputs.push }}"]
+        self.assertEqual(guarded, ["Where this run may push", "Push"])
+        for step in self.steps:
+            run = step.get("run", "")
+            if re.search(r"docker (?:push|login)\b", run):
+                self.assertEqual(step.get("name"), "Push")
+        where = self.step("Where this run may push")["run"]
+        self.assertIn('refs/heads/main|"refs/tags/$TAG")', where)
+        self.assertIn("exit 1", where)
+        names = [s.get("name", s.get("uses", "")) for s in self.steps]
+        self.assertLess(names.index("Where this run may push"), names.index("Build"))
+        self.assertEqual(names[-2:], ["Push", "Summary"])                 # nothing is pushed before the image was started and checked
+        self.assertLess(names.index("Start the image without a graphics card"), names.index("Push"))
+        self.assertNotIn("continue-on-error", self.text)
+        for step in self.steps[:-1]:
+            if step.get("name") not in guarded:
+                self.assertNotIn("if", step, step.get("name"))
+
+    def test_a_published_name_is_never_replaced(self):
+        push = self.step("Push")
+        run = push["run"]
+        self.assertLess(run.index("docker login ghcr.io"), run.index('docker manifest inspect "$NAME"'))
+        self.assertLess(run.index('docker manifest inspect "$NAME"'), run.index('docker push "$NAME"'))
+        self.assertEqual(run.count("docker push"), 1)
+        self.assertIn("a published tag is never replaced", run)
+        self.assertRegex(run, r'if docker manifest inspect "\$NAME"[^\n]*; then\n\s+echo "::error::[^\n]*\n\s+exit 1\n\s*fi\n')
+        self.assertIn("--password-stdin", run)
+        self.assertEqual(push["env"], {"GITHUB_TOKEN": "${{ secrets.GITHUB_TOKEN }}", "ACTOR": "${{ github.actor }}"})
+        self.assertTrue(run.lstrip().startswith("set -eu"))
+        self.assertNotIn("docker tag", self.text)
+        self.assertNotIn("--force", self.text)
+
+    def test_the_name_comes_from_the_tool_and_is_never_latest(self):
+        low = self.text.lower()
+        for word in ("niko1221", ":latest", "latest-"):
+            self.assertNotIn(word, low)
+        self.assertEqual(re.findall(r"ghcr\.io/[a-z0-9_.-]+/[a-z0-9_.-]+", low), ["ghcr.io/kingdonb/strata"] * low.count("ghcr.io/"))
+        for step in self.steps:
+            run = step.get("run", "")
+            if "$NAME" in run:
+                self.assertIn('NAME=$(python3 tools/fork/fork_image.py name --release-tag "$TAG"', run, step.get("name"))
+        self.assertIn('fork_image.py build --release-tag "$TAG" --work "$RUNNER_TEMP/fork-image" --engine docker', self.step("Build")["run"])
+        self.assertIn('fork_image.py plan --release-tag "$TAG"', self.step("Plan")["run"])
+        self.assertNotIn("setup-python", self.text)
+
+    def test_the_image_is_started_without_a_card_before_anything_is_pushed(self):
+        run = self.step("Start the image without a graphics card")["run"]
+        for words in ('docker run --rm "$NAME" strata --version', 'docker run --rm -e ALLOW_ENGINE_UPDATE=1 "$NAME" strata update', '[ "$code" -eq 2 ]',
+                      '"/opt/strata/no-feed|unset|unset|1|/opt/strata/components"',
+                      'docker run --rm --network none "$NAME" /opt/strata/terminal/python/bin/python3 -I -B /opt/strata/fork-image/selfcheck.py',
+                      'docker run --rm --network none "$NAME" /opt/strata/terminal/bin/strata update --check --no-control',
+                      "never updates them: ALLOW_ENGINE_UPDATE has no effect", '[ "$count" -eq 1 ]', 'exit "$fail"'):
+            self.assertIn(words, run)
+        for name in ("ALLOW_ENGINE_UPDATE", "STRATA_UPDATE_FEED", "STRATA_UPDATE_TRUSTED_KEYS", "STRATA_REQUIRE_SIGNED_COMPONENTS", "STRATA_COMPONENTS_DIR"):
+            self.assertIn(f"-e {name}=", run)
+        self.assertNotIn("--gpus", self.text)
+        # the line the workflow counts is the one the entrypoint prints, and the forced values are the closure's
+        self.assertIn("never updates them: ALLOW_ENGINE_UPDATE has no effect", (IMAGE_FILES / "fork-entrypoint.sh").read_text(encoding="utf-8"))
+        self.assertEqual((fi.KNOWN_SWITCHES["STRATA_UPDATE_FEED"], fi.KNOWN_SWITCHES["STRATA_REQUIRE_SIGNED_COMPONENTS"], fi.KNOWN_SWITCHES["STRATA_COMPONENTS_DIR"]),
+                         (("forced", "/opt/strata/no-feed"), ("forced", "1"), ("forced", "/opt/strata/components")))
+
+    @unittest.skipUnless(SH is not None and os.name == "posix", "the steps are POSIX sh")
+    def test_every_script_parses_and_the_ref_guard_does_what_it_says(self):
+        for step in self.steps:
+            if "run" in step:
+                r = subprocess.run([SH, "-n"], input=step["run"], capture_output=True, text=True, timeout=60)
+                self.assertEqual(r.returncode, 0, f"{step.get('name')}: {r.stderr}")
+        where = self.step("Where this run may push")["run"]
+        for ref, code in (("refs/heads/main", 0), (f"refs/tags/{WOLF_TAG}", 0), ("refs/heads/fork-image/both-trains", 1), ("refs/tags/v0.2.47-wolf.2", 1),
+                          ("refs/heads/main2", 1), ("refs/pull/1/merge", 1), ("", 1)):
+            r = subprocess.run([SH, "-c", where], capture_output=True, text=True, timeout=60, env={"PATH": os.environ.get("PATH", ""), "GITHUB_REF": ref, "TAG": WOLF_TAG})
+            self.assertEqual(r.returncode, code, f"{ref}: {r.stdout}{r.stderr}")
+
+    def test_the_fork_check_runs_this_file(self):
+        check = (IMAGE_WORKFLOW.parent / "fork-check.yml").read_text(encoding="utf-8")
+        self.assertIn("terminal/tests/terminal/test_fork_image.py", check)
+
+
 if __name__ == "__main__":
     unittest.main()
