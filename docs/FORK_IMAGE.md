@@ -56,27 +56,70 @@ hash), and copies them in. Then the image's own Terminal checks them once more i
 Model weights are still downloaded on the first start, as in upstream's image, unless you mount files you already
 have. A Wolf image downloads only what the Wolf policy allows.
 
+`STRATA_DELTA_UPDATE=1` (Strata 0.2.48 and newer) is left as you set it. Its name has "update" in it, but it is about
+model files. With it, a model file that is already there and has changed upstream is brought up to date by fetching
+only the changed parts from the model's own address. It reads no update feed and fetches no engine and no Terminal.
+
 ## Making an image
 
-The tool is `tools/fork/fork_image.py`. It needs Python 3.10 or newer and this repository, nothing else. Run it from
-a clean checkout that holds the tool and is **of the release's own upstream version**: for `v0.2.47-wolf.1` that is
-a commit where Strata is 0.2.47. The tool stops with one line when the version differs, or when the checkout was
-changed for a release build.
+The tool is `tools/fork/fork_image.py`. It needs Python 3.10 or newer and this repository, nothing else.
 
-Which commit that is:
+**The tool builds the release whose version its checkout has.** Run it from a clean checkout that holds the tool and
+is of the release's own upstream version: for `v0.2.48-mbp.rtx.1` that is a commit where Strata is 0.2.48. The tool
+stops with one line when the version differs, or when the checkout was changed for a release build. The fork's
+Dockerfile, its list of update switches and the package checks are written against one version of upstream's files,
+so a checkout of another version cannot stand in.
 
-- For a release that was tagged after this tooling was merged: the release's own tag.
-- `v0.2.47-wolf.1` and `v0.2.47-mbp.rtx.1` were tagged before it, so their tag does not hold the tool. Use the main
-  branch while it is still Strata 0.2.47. After the next sync with upstream the main branch is a newer version, and
-  the tool stops there for these two releases. A build by hand then needs the last commit of main before that sync.
+### Which commit builds a release
 
-So make the images of a release before the next sync, above all the ones that are to be pushed (see below).
+For a release of upstream version X, take the first of these that holds:
+
+1. **The release's own tag, when it holds the tool.** That is so for every release tagged from a main branch that
+   already had this tooling.
+
+   ```sh
+   git cat-file -e v0.2.48-mbp.rtx.1:tools/fork/fork_image.py && echo "the tag holds the tool"
+   ```
+
+   An error from git in place of that line means the tag does not hold it.
+
+2. **The main branch, while it is still version X and holds the tool.** After the next sync with upstream the main
+   branch is a newer version. Then it is the newest commit of main that was still X. This prints it:
+
+   ```sh
+   V=0.2.48
+   git rev-list --first-parent origin/main | while read -r c; do
+     if git show "$c:terminal/strata_cli/__init__.py" 2>/dev/null | grep -q "PRODUCT_VERSION = \"$V\""; then
+       echo "$c"; break
+     fi
+   done
+   ```
+
+   Ask the commit it prints the same question as in 1 (`git cat-file -e <commit>:tools/fork/fork_image.py`). When it
+   holds the tool, check it out (`git switch --detach <commit>`) and run the tool there.
+
+3. **Neither: the release is older than the tool.** The main branch never held the tool at version X.
+   `v0.2.47-wolf.1` and `v0.2.47-mbp.rtx.1` are such releases. Their image is built by hand, from a branch that puts
+   the tool's files on the release's tag:
+
+   ```sh
+   git switch -c image-of-v0.2.47-wolf.1 v0.2.47-wolf.1
+   git checkout <a commit that holds the tool> -- tools/fork/fork_image.py tools/fork/image \
+     terminal/tests/terminal/test_fork_image.py .github/workflows/fork-image.yml .github/workflows/fork-check.yml
+   python -m pytest -q terminal/tests/terminal/test_fork_image.py
+   git commit -m "The image tool on the tree of v0.2.47-wolf.1"
+   ```
+
+   The tests must pass there before the image is believed. They compare the fork's Dockerfile with that version's
+   upstream Dockerfile and read that version's update switches. A test that fails names what upstream had
+   differently; read it before going on.
+
+### Plan, then build
 
 First look at what would be built. This reads the release's feed and its signature and downloads no package:
 
 ```sh
-python3 tools/fork/fork_image.py plan --release-tag v0.2.47-wolf.1
-python3 tools/fork/fork_image.py plan --release-tag v0.2.47-mbp.rtx.1
+python3 tools/fork/fork_image.py plan --release-tag v0.2.48-mbp.rtx.1
 ```
 
 It prints the image's name, every package with its size, how much disk the build needs, and the build command. It
@@ -85,8 +128,7 @@ needs no container engine, so it runs anywhere.
 Then build, on a Linux computer with Podman or Docker. Give each release a folder of its own:
 
 ```sh
-python3 tools/fork/fork_image.py build --release-tag v0.2.47-wolf.1    --work ~/strata-image/wolf
-python3 tools/fork/fork_image.py build --release-tag v0.2.47-mbp.rtx.1 --work ~/strata-image/mbp-rtx
+python3 tools/fork/fork_image.py build --release-tag v0.2.48-mbp.rtx.1 --work ~/strata-image/mbp-rtx
 ```
 
 - The tool uses Podman when it is installed and Docker otherwise. `--engine docker` or `--engine podman` chooses.
@@ -99,7 +141,12 @@ python3 tools/fork/fork_image.py build --release-tag v0.2.47-mbp.rtx.1 --work ~/
 - A second run in the same folder downloads only what is missing. A package folder that is not exactly what its
   manifest lists is fetched again.
 - `--ctx-only` stops when the build context is ready. It prints the container commands and runs none of them.
+- `--source DIR` reads the release from a folder in place of the release's own page. The folder's feed must be that
+  release's. A feed whose Control package carries another upstream version's number stops `plan` and `build` with
+  one line, before anything is downloaded.
 - Nothing here pushes an image. The tool has no option for another name.
+
+### The workflow, and what it can push
 
 The same build runs on GitHub: the workflow **Fork image** (`.github/workflows/fork-image.yml`). It starts by hand
 only, asks for the release tag, and pushes only when "push" is ticked. A run without it builds the image, starts it
@@ -107,9 +154,17 @@ a few times without a graphics card, and throws it away. It pushes only from the
 own tag, and only a name the registry does not have yet. The registry is asked first. When it cannot be asked, or
 answers anything but "manifest unknown" (that name is not here), nothing is pushed.
 
-A run reads the workflow from the branch or tag it is started from. The tags of `v0.2.47-wolf.1` and
-`v0.2.47-mbp.rtx.1` do not hold it, so these two can be pushed only from the main branch, and only while main is
-still Strata 0.2.47. After the next sync no run can push them. Push them before it.
+A run reads the workflow file from the branch or tag it is started from, and the tool stops when that checkout is
+of another version than the release. So what the workflow can push follows from the three cases above:
+
+1. The tag holds the tool, and with it the workflow: from the tag, at any time.
+2. The main branch builds it: from the main branch, and only while main is still of that release's version. After
+   the next sync no run can push it. The commit that builds it is then neither main nor the release's tag.
+3. The release is older than the tool: never. Its image is built by hand only, and nothing in this repository pushes
+   an image that was built by hand.
+
+Every release tagged before this tooling was merged is of the second or the third kind, and the commands above say
+which. `v0.2.47-wolf.1` and `v0.2.47-mbp.rtx.1` are of the third.
 
 ## Running it
 
@@ -147,6 +202,35 @@ docker run -d --name strata --gpus all -p 127.0.0.1:8080:8080 \
   killed.
 
 Every other setting is upstream's: [DOCKER.md](DOCKER.md#settings).
+
+### The tuned DFlash2 drafter (mbp.rtx images)
+
+A drafter is a small second model that guesses the next words, so that the large model answers faster. For some
+sizes of Qwen3.8-Flash-Next on some cards the Terminal uses a tuned drafter, a file of 340 MB:
+`qwen3.8-flash-next-dflash2.strata1.q4_0-selq4.pack`. The table is `SET_DEFAULTS` in
+`terminal/strata_control/drafting.py`. For an NVIDIA card it names the sizes IQ3_S and UD-IQ4_XS-v31.
+
+**An image cannot download that file.** The Terminal learns the file's address from the update feed (the feed's
+`drafters` list), and the feed address in an image is an empty folder. The lookup finds nothing and reports nothing,
+and the start goes on without the file, as on a PC that cannot reach the feed. Nothing fails. Where a drafter is
+downloaded, it is the standard one, which comes from the model's own host like the weights. Upstream's notes in
+that file measure the tuned drafter 2 to 5 percent faster than the standard one on those sizes.
+
+To run with the tuned drafter, put the file where the Terminal looks before it asks the feed:
+
+```
+/data/Strata-data/dflash2/qwen3.8-flash-next-dflash2.strata1.q4_0-selq4.pack
+```
+
+That is inside the `/data` volume. Copy the file there once, or mount it at that path. The Terminal checks its size
+and SHA-256 against the values it has built in, so a file that is not the right one is passed over. Where to get
+it: it is a file of upstream's release, and an installed Terminal that has fetched it keeps it in the `dflash2`
+folder of its data folder.
+
+The Terminal's code also reads a direct address of the same file from `STRATA_DFLASH2_TUNED_URL`, which upstream
+made for tests and mirrors. The image leaves that switch alone, and the built-in size and SHA-256 still decide.
+
+A Wolf image is not affected: the Wolf train has no Qwen model.
 
 ## What a Kubernetes Deployment needs
 
@@ -235,8 +319,14 @@ One card holds one model at a time, so the host and the container take turns:
 ## Measured
 
 No image had been built with this tooling when this page was written (2026-12-31), so nothing here is measured on
-an image. What was run, on a Mac, on 2026-12-31, against the two published releases `v0.2.47-wolf.1` and
-`v0.2.47-mbp.rtx.1`:
+an image.
+
+<!-- BUILD RESULT: pending. A first build of the two v0.2.47 images with rootless Podman was running when this page
+     was last changed (2026-12-31) and its result was not known. When it is: replace this comment and the sentence
+     above with what was built and seen, and move each item it settles from "Not measured" to this list. -->
+
+What was run, on a Mac, on 2026-12-31, against the two published releases `v0.2.47-wolf.1` and `v0.2.47-mbp.rtx.1`,
+from a checkout of Strata 0.2.47:
 
 - `plan` read both signed feeds and accepted them. Wolf: the Control package and four engine packages (Cascade-3
   0.1.96.2, Muse Glimmer 0.1.99.1, Inkling-2-Mini 0.1.99, NemoChonk 0.1.99), 2.2 GB to download, 3.2 GB unpacked.
@@ -253,6 +343,14 @@ an image. What was run, on a Mac, on 2026-12-31, against the two published relea
   PC does not trust"). Upstream's package check and its library list passed for both, started from where the
   image keeps them. Both package folders held exactly the files their manifests list.
 
+- After the sync to Strata 0.2.48, from a checkout of that version: `plan` read the signed feed of
+  `v0.2.48-mbp.rtx.1` and accepted it. The Control package 0.1.100, the main engine 0.1.97 and eight shape engines,
+  5.1 GB to download, 8.2 GB unpacked. The same checkout stops with one line for a v0.2.47 tag.
+- The tool's files of 2026-12-31 (written on Strata 0.2.48), copied onto the commit of the two v0.2.47 tags as in
+  case 3 of "Which commit builds a release": the image tests there gave 113 passed and 1 skipped (the case about a
+  switch that 0.2.47 does not have).
+- The lookup of the tuned DFlash2 drafter, with the Terminal's own code on a Mac and an empty folder as the feed
+  address: it returned nothing and raised no error.
 - What Docker 29.10.2 says when `docker manifest inspect` fails, which is what the workflow reads before a push.
   Against a stand-in registry on the same Mac: "manifest unknown" for a 404 that says the tag is not there, "no such
   manifest" for a 404 that says the package is not there, "denied" for a 403, "toomanyrequests" for a 429, and
@@ -284,6 +382,11 @@ unchanged `entrypoint.sh`.
   a name it does not have. If that answer is not "manifest unknown", the run stops before the push and prints it.
   Nothing is lost then: the image can be built by hand, and the check in the workflow is changed only after the
   answer has been read. Also not tested: that a run cannot be started from a tag that does not hold the workflow.
+- The tuned DFlash2 drafter in an image. That the start goes on without it, and that a file put at the path above
+  is taken, are read from the Terminal's code (`ensure_tuned` in `terminal/strata_control/drafting_fetch.py`).
+  Neither was run in an image. `STRATA_DFLASH2_TUNED_URL` was not tried at all.
+- `STRATA_DELTA_UPDATE=1` in an image. What it does is read from `terminal/setup.py` and pinned by a test; it was
+  not run.
 - The two ways around the closure under "What is not closed". They are read from the Terminal's code
   (`--feed` before `STRATA_UPDATE_FEED`, and the extra keys file), not run in an image. What a Wolf Terminal takes
   from a feed signed with an added key was not tried either.

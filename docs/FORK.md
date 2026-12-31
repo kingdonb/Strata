@@ -408,10 +408,12 @@ The steps of a release `vX-mbp.rtx.N`:
    launch fetches a newer engine for a model like NemoChonk or Cascade-3 by itself as soon as the release is the latest
    one, and a 0.1.90 Terminal then runs it with its old server. Nobody has tested that mix.
 6. When the release is published, its container image can be made: [FORK_IMAGE.md](FORK_IMAGE.md). The image is built
-   from the published files, so this step comes last and changes nothing in the release. Make it, and push it if it
-   is to be pushed, before the next sync with upstream: the tooling stops for a release of another upstream version
-   than the checkout's, and a run pushes only from the main branch or from a release tag that holds the workflow
-   ([FORK_IMAGE.md](FORK_IMAGE.md#making-an-image)).
+   from the published files, so this step comes last and changes nothing in the release. The tool builds a release
+   only from a checkout of that release's upstream version, and the workflow pushes only from the main branch or
+   from the release's own tag. A tag made from a main branch that holds the tooling carries both, so its image can
+   be built and pushed from the tag at any time. For a release tagged before the tooling was merged,
+   [FORK_IMAGE.md](FORK_IMAGE.md#making-an-image) says which commit builds it and whether the workflow can still
+   push it.
 
 ### Release runbook and lessons learned (2026-12-20/21)
 
