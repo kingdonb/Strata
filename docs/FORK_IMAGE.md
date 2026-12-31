@@ -210,17 +210,29 @@ One card holds one model at a time, so the host and the container take turns:
 
 ## Measured
 
-Nothing has been measured on a built image yet: no image had been built with this tooling when this page was
-written (2026-12-31). What was run:
+No image had been built with this tooling when this page was written (2026-12-31), so nothing here is measured on
+an image. What was run, on a Mac, on 2026-12-31, against the two published releases `v0.2.47-wolf.1` and
+`v0.2.47-mbp.rtx.1`:
 
-- `plan` against the two published releases, from a Mac, on 2026-12-31. It read both signed feeds and accepted them.
-  `v0.2.47-wolf.1`: the Control package and four engine packages (Cascade-3 0.1.96.2, Muse Glimmer 0.1.99.1,
-  Inkling-2-Mini 0.1.99, NemoChonk 0.1.99), 2.2 GB to download, 3.2 GB unpacked. `v0.2.47-mbp.rtx.1`: the Control
-  package, the main engine 0.1.97 and eight shape engines, 5.2 GB to download, 8.4 GB unpacked.
-- The tests in `terminal/tests/terminal/test_fork_image.py`, with throwaway keys and no container engine: whose feed
-  the build accepts, which package it takes, what it refuses, that a Terminal baked for a train starts the engines
-  its train and upstream signed and refuses one signed with the other train's key, and that the wrappers close the
-  update switches under upstream's unchanged `entrypoint.sh`.
+- `plan` read both signed feeds and accepted them. Wolf: the Control package and four engine packages (Cascade-3
+  0.1.96.2, Muse Glimmer 0.1.99.1, Inkling-2-Mini 0.1.99, NemoChonk 0.1.99), 2.2 GB to download, 3.2 GB unpacked.
+  mbp.rtx: the Control package, the main engine 0.1.97 and eight shape engines, 5.2 GB to download, 8.4 GB unpacked.
+- Both published Control packages for Linux x86_64 were downloaded by hand and matched the feed's size and SHA-256.
+  The tool's reading of each archive (whose Terminal is it?) passed for its own train and named four differences
+  when it was offered as the other train's.
+- The image's own check (`selfcheck.py`) ran against the files of each published Terminal, with the Mac's Python
+  in place of the one the package brings. Keys, feed address, channel, version and policy were the release's, and
+  the Wolf policy's self-test passed.
+- Two published engine packages were unpacked and checked the same way: Cascade-3 0.1.96.2 of the Wolf release
+  (signed with the Wolf key) and Ling-3.2-Air 0.1.99 (signed with upstream's key). The Wolf Terminal accepted both.
+  The mbp.rtx Terminal accepted upstream's and refused the Wolf-signed one ("the signature was made by a key this
+  PC does not trust"). Upstream's package check and its library list passed for both, started from where the
+  image keeps them. Both package folders held exactly the files their manifests list.
+
+The tests in `terminal/tests/terminal/test_fork_image.py` cover the rest with throwaway keys and no container
+engine: whose feed the build accepts, which package it takes, what it refuses, the work folder, the build context,
+the commands given to the container engine, and that the wrappers close the update switches under upstream's
+unchanged `entrypoint.sh`.
 
 ## Not measured
 
@@ -228,7 +240,9 @@ written (2026-12-31). What was run:
   with Docker.
 - The published Control package inside an image: that it unpacks to a Terminal that starts, and that the image's
   own check passes with the Python it brings.
-- Upstream's package check and library check on the real engine packages inside the image.
+- The download of the packages by the tool itself (the checks above used files fetched by hand), and the other
+  engine packages of the two releases.
+- Upstream's check that the dynamic linker finds every library of a package inside the image.
 - A start with a graphics card: that a model loads and answers, under Podman, Docker or Kubernetes. The commands
   and the Deployment's list above are put together from upstream's page and from reading the scripts.
 - The two commands under "Without a registry".
