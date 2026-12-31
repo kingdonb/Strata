@@ -678,6 +678,21 @@ class NoUpdate(Case):
         self.assertEqual(out.splitlines()[1], "STUB ")
         self.assertNotIn("mbp.rtx", line)
 
+    def test_a_word_of_strata_set_cannot_hide_its_name_behind_white_space(self):
+        """`strata launch --set` strips white space from a setting's name, and the shell splits STRATA_SET on space, tab and newline only."""
+        from strata_cli.launch.settings import split_setting
+        hidden = ("\fSTRATA_COMPONENTS_DIR=/data/c", "STRATA_UPDATE_TRUSTED_KEYS\v=/data/keys.json", "\u00a0STRATA_NO_AUTO_UPDATE=0",
+                  "\x1fSTRATA_REQUIRE_SIGNED_COMPONENTS=0", "\fALLOW_ENGINE_UPDATE\f=1")
+        closed = {name for name, (ruling, _) in fi.KNOWN_SWITCHES.items() if ruling != "left"}
+        for word in hidden:                                              # the Terminal would read each one as a switch this image closes
+            self.assertIn(split_setting(word)[0], closed, repr(word))
+        code, seen, out, err = self.entry(STRATA_SET=" ".join(("prefill=65536", *hidden, "STRATA_PIN_BY_NEED=1", "pin-by-need=1")))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(seen["STRATA_SET"], "prefill=65536 STRATA_PIN_BY_NEED=1 pin-by-need=1")
+        self.assert_closed(seen)
+        ignored = set(out.splitlines()[0].split("Ignored here: ", 1)[1].rstrip(".").split(", "))
+        self.assertEqual(ignored, {"STRATA_SET:" + split_setting(word)[0] for word in hidden})
+
     def test_a_plain_start_lists_nothing(self):
         expected = (f"This image holds the engines and the Terminal of release {WOLF_TAG} (wolf train) and never updates them: ALLOW_ENGINE_UPDATE has no effect. "
                     "To upgrade, start a newer image.")
@@ -731,7 +746,9 @@ class NoUpdate(Case):
         for args in (["update"], ["update", "--check"], ["components", "update"], ["components", "rollback"], ["components", "install-file", "x"],
                      ["components", "add-build", "x"], ["components", "use", "newest"], ["launch", "--feed", "X"], ["launch", "--feed=X"], ["launch", "--fee", "X"],
                      ["launch", "--mir", "X"], ["launch", "--no-tui", "--model", "IQ3_XXS", "--mirror=X"], ["install", "--feed", "X"], ["launch", "--channel", "stable"],
-                     ["components", "engine", "--components-dir", "X"], ["components", "engine", "--comp", "X"], ["models", "list", "--f=X"]):
+                     ["components", "engine", "--components-dir", "X"], ["components", "engine", "--comp", "X"], ["models", "list", "--f=X"],
+                     ["components", "engine", "--components", "X"], ["doctor", "--components-dir", "X"], ["doctor", "--components=X"], ["doctor", "--component"],
+                     ["doctor", "--components", "--feed", "X"], ["launch", "--components"]):
             code, _, out, err = self.strata(*args)
             self.assertEqual(code, 2, args)
             self.assertEqual(out, "", args)
@@ -740,7 +757,8 @@ class NoUpdate(Case):
 
     def test_everything_else_reaches_the_terminal_with_the_closure(self):
         for args in (["--version"], ["launch", "--family", "glimmer"], ["components", "engine", "--output", "json"], ["models", "update"], ["components", "engines"],
-                     ["launch", "--model", "IQ3_XXS", "--context", "256k", "--force"], ["monitor", "--once"], ["components", "remove", "0.1.99"], []):
+                     ["launch", "--model", "IQ3_XXS", "--context", "256k", "--force"], ["monitor", "--once"], ["components", "remove", "0.1.99"], [],
+                     ["doctor", "--components"], ["doctor", "--profile", "x", "--components", "--output", "json"]):
             code, seen, out, err = self.strata(*args, **HOSTILE)
             self.assertEqual(code, 0, f"{args}: {err}")
             self.assertEqual(out.splitlines()[0], ("STUB " + " ".join(args)))

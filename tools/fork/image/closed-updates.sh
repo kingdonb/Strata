@@ -61,15 +61,17 @@ export STRATA_UPDATE_FEED STRATA_NO_AUTO_UPDATE STRATA_NO_HANDOVER STRATA_UPDATE
        STRATA_REQUIRE_SIGNED_COMPONENTS STRATA_COMPONENTS_DIR
 
 # STRATA_SET (upstream's entrypoint.sh turns each word into `strata launch --set`): a word that names one of the switches
-# above would reach the run config's environment, so it is taken out
+# above would reach the run config's environment, so it is taken out. The name is judged by its letters, digits and
+# underscores alone: `--set` strips white space the shell does not split on (a form feed, a no-break space) from a name.
 if [ -n "${STRATA_SET:-}" ]; then
   fork_kept=""
   fork_glob=""
   case "$-" in *f*) ;; *) set -f; fork_glob=1 ;; esac
   for fork_word in $STRATA_SET; do
-    case "${fork_word%%=*}" in
+    fork_key=$(printf '%s' "${fork_word%%=*}" | LC_ALL=C tr -cd 'A-Za-z0-9_')
+    case "$fork_key" in
       ALLOW_ENGINE_UPDATE|STRATA_APP_UPDATE_PUBKEY|STRATA_HANDOVER_IN_CHECKOUT|STRATA_UPDATE_*|STRATA_NO_AUTO_UPDATE|STRATA_NO_HANDOVER|STRATA_FEED_MODELS|STRATA_REQUIRE_SIGNED_COMPONENTS|STRATA_COMPONENTS_DIR)
-        fork_note "STRATA_SET:${fork_word%%=*}" ;;
+        fork_note "STRATA_SET:$fork_key" ;;
       *) fork_kept="${fork_kept:+$fork_kept }$fork_word" ;;
     esac
   done
@@ -77,4 +79,4 @@ if [ -n "${STRATA_SET:-}" ]; then
   STRATA_SET=$fork_kept
   export STRATA_SET
 fi
-unset fork_set fork_have fork_name fork_word fork_kept fork_glob
+unset fork_set fork_have fork_name fork_word fork_key fork_kept fork_glob
