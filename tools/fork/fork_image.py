@@ -32,11 +32,13 @@ What is checked before anything is believed, in this order:
                  the release's upstream version;
   the feed       signed with the release's own train key (upstream's key signs packages, never a fork release), on that train's channel,
                  with that release's sequence; a train's feed also names nothing the train leaves out (the release audit's rules).
+  the Terminal   (build) the release's own Control package for Linux x86_64, by size and SHA-256; it is of the release's upstream
+                 version, trusts upstream's key and the train's and no other, reads the train's address and channel, and carries a
+                 policy file exactly when the train has one. It is fetched first: it is small, and the feed's sequence does not say
+                 which upstream version a feed is of;
   a package      (build) as `strata update` checks one: size and SHA-256 against the feed, the manifest the feed names, what it says
-                 against the feed, its signature against upstream's key and the train's, every file's hash;
-  the Terminal   (build) the release's own Control package for Linux x86_64, by size and SHA-256; it trusts upstream's key and the
-                 train's and no other, reads the train's address and channel, and carries a policy file exactly when the train has one.
-                 Then the image build runs tools/fork/image/selfcheck.py with that Terminal's own Python and code.
+                 against the feed, its signature against upstream's key and the train's, every file's hash.
+                 Then the image build runs tools/fork/image/selfcheck.py with the Terminal's own Python and code.
 
 STRATA_UPDATE_TRUSTED_KEYS and the other STRATA_UPDATE_* switches of a Terminal are not read here: the keys are upstream's, pinned
 below, and the one of the train the tag names. Nothing here pushes an image, and nothing reads a private key. Standard library plus this
@@ -322,6 +324,15 @@ class Plan:
         return ((self.engine,) if self.engine is not None else ()) + self.shapes
 
 
+def address_of(feed: feedmod.Feed, ref: str) -> str:
+    """Where the feed says one of its files is. A feed read from a folder may name only files inside that folder (transfer.resolve_ref), and
+    the fork's published feeds name upstream's packages by their address: such a feed is read from the release's own page, not from a copy."""
+    try:
+        return feed.url(ref)
+    except transfer.TransferError as exc:
+        stop(f"{exc}. A folder given as --source must hold every file its feed names; leave --source out to read the release's own page")
+
+
 def _newest(packages, withdrawn, component: str, shape: str, kind: str) -> tuple[feedmod.EnginePackage | None, list[Row]]:
     """The newest package of one component for this platform that the feed has not withdrawn, and a line for each one passed over. A Terminal
     takes the same one: the highest version wins before anything else (feed.select_engine), and a fork build of an engine upstream publishes
@@ -464,15 +475,15 @@ def plan_lines(release: Release, feed: feedmod.Feed, plan: Plan, *, revision: st
         return "\t".join("-" if c in ("", None) else str(c) for c in cols)
 
     control = plan.control
-    out.append(row("fetch", "control", "", control.version, "", control.size, control.installed_bytes, control.sha256, feed.url(control.url)))
+    out.append(row("fetch", "control", "", control.version, "", control.size, control.installed_bytes, control.sha256, address_of(feed, control.url)))
     for item in plan.rows:
         if item.kind == "engine":
             out.append(row(item.row, item.kind, item.shape, item.version, item.variant, "", "", "", item.reason))
     if plan.engine is not None:
         pkg = plan.engine
-        out.append(row("fetch", "engine", "", pkg.version, pkg.variant, pkg.size, pkg.installed_bytes, pkg.sha256, feed.url(pkg.url)))
+        out.append(row("fetch", "engine", "", pkg.version, pkg.variant, pkg.size, pkg.installed_bytes, pkg.sha256, address_of(feed, pkg.url)))
     for pkg in plan.shapes:
-        out.append(row("fetch", "shape", pkg.shape, pkg.version, pkg.variant, pkg.size, pkg.installed_bytes, pkg.sha256, feed.url(pkg.url)))
+        out.append(row("fetch", "shape", pkg.shape, pkg.version, pkg.variant, pkg.size, pkg.installed_bytes, pkg.sha256, address_of(feed, pkg.url)))
     for item in plan.rows:
         if item.kind != "engine":
             out.append(row(item.row, item.kind, item.shape, item.version, item.variant, "", "", "", item.reason))
@@ -644,7 +655,7 @@ def fetch_packages(feed: feedmod.Feed, plan: Plan, components: Path, trusted: di
                     folder = fe.fetch_one(feed, pkg, components, trusted, subdir=subdir)
                     component = ec.read_manifest(folder, _component_id(pkg))
                     break
-                except (SystemExit, ValueError) as exc:
+                except (SystemExit, ValueError, OSError) as exc:     # OSError: upstream's fetch hashes the manifest before it asks whether there is one
                     _remove(components / place)
                     if not kept:
                         stop(f"{what}: {str(exc).removeprefix('fetch-engines: ')}")
@@ -859,6 +870,8 @@ def cmd_build(a) -> int:
     plan = pick(feed)
     feed_sha = hashlib.sha256(feed.raw).hexdigest()
     control = plan.control
+    for item in (control, *plan.packages):                 # every address is one this source may name, before anything is fetched
+        address_of(feed, item.url)
     needs = work_bytes(plan)
     free = shutil.disk_usage(work).free
     if free < needs:
@@ -866,8 +879,10 @@ def cmd_build(a) -> int:
     ctx = work / "ctx"
     log(f"release {release.tag} ({release.train} train), feed {feed_sha[:12]} signed with {feed.key_id}: {len(plan.packages)} engine packages and the Control package")
     clean_components(ctx / "components", plan)
-    records = fetch_packages(feed, plan, ctx / "components", trusted)
+    # The Control package first: it is small, and its version and keys say whose release this feed is. The feed's sequence alone does not
+    # (only its last three digits are the train's), so a feed of another upstream version stops here, before the large packages are fetched.
     archive, commit = fetch_control(feed, release, control, work / "control")
+    records = fetch_packages(feed, plan, ctx / "components", trusted)
     write_context(ctx, release, feed, plan, archive, records)
 
     def labels(base: str) -> dict[str, str]:
@@ -912,7 +927,8 @@ def main(argv=None) -> int:
     for p in (name, plan, build):
         p.add_argument("--release-tag", required=True, metavar="TAG", help="a published release of a train, for example v0.2.47-wolf.1 or v0.2.47-mbp.rtx.1")
     for p in (plan, build):
-        p.add_argument("--source", metavar="DIR|URL", help="a folder or address holding the release's strata-feed.json(.sig) and files (default: the release's own page of files)")
+        p.add_argument("--source", metavar="DIR|URL", help="a folder or address holding the release's strata-feed.json(.sig) and files (default: the release's own page of files). "
+                                                              "A folder must hold every file its feed names: a feed that names a package by address cannot be read from one")
         p.add_argument("--engine", choices=("podman", "docker"), help="the container engine to build with (default: podman if present, else docker)")
         p.add_argument("--base", default=DEFAULT_BASE, metavar="IMAGE", help="the base image (default %(default)s)")
     build.add_argument("--work", required=True, metavar="DIR", help="the folder to work in: it does not exist yet, is empty, or is one an earlier run of this tool made")

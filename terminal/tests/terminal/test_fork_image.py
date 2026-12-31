@@ -1198,6 +1198,50 @@ class FetchChecks(BuildCase):
             self.assertFalse((work / "ctx" / "components" / "shapes" / "cascade3" / "engine" / "0.1.96.2-linux-x86_64-cuda-cuda13").exists(), name)
 
 
+    def test_a_package_archive_without_its_manifest_is_refused_with_one_line(self):
+        """Upstream's fetch hashes the manifest before it asks whether there is one: that is an OSError, and it is one line here too."""
+        import tarfile
+
+        def no_manifest(document: dict) -> None:
+            entry = next(e for e in document["shape_engines"]["packages"] if e["shape"] == "cascade3")
+            archive, kept = self.tmp / "release" / entry["url"], self.tmp / "repacked.tar.gz"
+            with tarfile.open(archive) as old, tarfile.open(kept, "w:gz") as new:
+                for member in old:
+                    if Path(member.name).name != ec.MANIFEST:
+                        new.addfile(member, old.extractfile(member) if member.isfile() else None)
+            shutil.move(str(kept), str(archive))
+            entry["size"], entry["sha256"] = archive.stat().st_size, fi.transfer.sha256_file(archive)
+
+        rel, source = self.release_folder(change=no_manifest)
+        work = self.tmp / "work"
+        text = self.stopped(rel, source, work)
+        self.assertIn("the cascade3 engine 0.1.96.2", text)
+        self.assertIn(ec.MANIFEST, text)
+        self.assertFalse((work / "ctx" / "components" / "shapes" / "cascade3" / "engine" / "0.1.96.2-linux-x86_64-cuda-cuda13").exists())
+        self.assertFalse((work / "ctx" / "components" / ".partial").exists())
+        self.assertFalse((work / "ctx" / "Dockerfile").exists())
+
+    def test_a_folders_feed_that_names_a_package_by_address_stops_plan_and_build_with_one_line(self):
+        """The fork's published feeds name upstream's packages by address, and a feed read from a folder may name only files in the folder."""
+        def by_address(document: dict) -> None:
+            entry = next(e for e in document["shape_engines"]["packages"] if e["shape"] == "cascade3")
+            entry["url"] = "https://example.invalid/releases/" + entry["url"].rsplit("/", 1)[-1]
+
+        rel, source = self.release_folder(change=by_address)
+        with mock.patch.object(fi, "release_of", lambda tag: rel), contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaises(SystemExit) as stop:
+            fi.main(["plan", "--release-tag", rel.tag, "--source", str(source)])
+        work = self.tmp / "work"
+        for text in (str(stop.exception), self.stopped(rel, source, work)):
+            self.assertTrue(text.startswith("fork-image: "), text)
+            self.assertNotIn("\n", text.strip())
+            self.assertIn("the local feed refers to a remote address (https://example.invalid/releases/", text)
+            self.assertIn("leave --source out", text)
+        self.assertEqual(out.getvalue(), "", "a plan that cannot be whole prints no part of itself")
+        self.assertEqual(self.tree(work / "ctx"), [], "the build stops before anything is fetched")
+        self.assertEqual(self.tree(work / "control"), [])
+
+
 class WorkFolder(BuildCase):
     """`build` writes into the folder it is given and nowhere else, and never into a folder that is somebody else's."""
 
@@ -1496,6 +1540,16 @@ class ControlIdentity(BuildCase):
         self.assertIn(key("B")["key_id"], text)
         self.assertFalse((work / "ctx" / "control").exists())
         self.assertFalse((work / "ctx" / "Dockerfile").exists())
+
+    def test_a_feed_of_another_upstream_version_stops_at_the_control_before_an_engine_is_fetched(self):
+        """The feed's sequence says the train and N, not the upstream version: the Control package does, and it is read first."""
+        rel = release()
+        _, source = self.release_folder(control=control_tree(self.tmp / "tree", rel, product="0.2.46"))
+        work = self.tmp / "work"
+        text = self.stopped(rel, source, work)
+        self.assertIn(f"is not the Terminal of {WOLF_TAG}", text)
+        self.assertIn(f"is not a Terminal of Strata {rel.upstream_version}", text)
+        self.assertEqual(self.tree(work / "ctx"), [], "no engine package was fetched")
 
 
 # ---------------------------------------------------------------------------------------------- the workflow, read as data
