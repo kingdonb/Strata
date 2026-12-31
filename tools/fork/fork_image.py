@@ -32,6 +32,8 @@ What is checked before anything is believed, in this order:
                  the release's upstream version;
   the feed       signed with the release's own train key (upstream's key signs packages, never a fork release), on that train's channel,
                  with that release's sequence; a train's feed also names nothing the train leaves out (the release audit's rules).
+                 Its Control package carries the number a release of this checkout's version carries: the sequence does not say
+                 which upstream version a feed is of, and a folder given as --source can hold another version's feed;
   the Terminal   (build) the release's own Control package for Linux x86_64, by size and SHA-256; it is of the release's upstream
                  version, trusts upstream's key and the train's and no other, reads the train's address and channel, and carries a
                  policy file exactly when the train has one. It is fetched first: it is small, and the feed's sequence does not say
@@ -386,6 +388,21 @@ def pick(feed: feedmod.Feed) -> Plan:
     return Plan(control=controls[0], engine=engine, shapes=tuple(shapes), rows=tuple(rows))
 
 
+def check_feed_version(release: Release, feed: feedmod.Feed, plan: Plan) -> None:
+    """Stop when the feed is of another upstream version than the release's. The feed's header names no product version, and its sequence does
+    not say it either: only its last three digits are the train's. The Control package's number does. A release packs the Terminal of its own
+    tree under the version of that tree's engine source (engine/CMakeLists.txt; the release workflows take it from package_terminal.py), and
+    this checkout is of the release's upstream version (check_tooling), so the release's Control package carries this checkout's number.
+    The release's own page cannot hold another release's feed; a folder or an address given as --source can, and `plan` would print it under
+    this release's tag. `build` reads the Control archive as well (control_problems): that check stays, this one comes before any download."""
+    want = fr.engine_source_version(ROOT)
+    if want is None:
+        return                                             # no number to compare with: `build` still reads the Control archive itself
+    if plan.control.version != want:
+        stop(f"the feed at {feed.source} names the Control package {plan.control.version}; a release of Strata {release.upstream_version} carries "
+             f"Control {want}, this checkout's: this is the feed of another upstream version, not the feed of {release.tag}")
+
+
 def engine_label(plan: Plan) -> str:
     """What the image says it holds, in one word without spaces (upstream's Dockerfile writes it into an ENV line unquoted):
     engine=0.1.97,cascade3=0.1.96.2,glimmer=0.1.99.1; no engine= part when there is no main engine."""
@@ -522,7 +539,9 @@ def cmd_plan(a) -> int:
     revision = check_tooling(release)
     scratch_state()
     feed = open_feed(release, source_of(release, a.source), trusted_for(release))
-    print("\n".join(plan_lines(release, feed, pick(feed), revision=revision, engine=a.engine, base=a.base)))
+    plan = pick(feed)
+    check_feed_version(release, feed, plan)
+    print("\n".join(plan_lines(release, feed, plan, revision=revision, engine=a.engine, base=a.base)))
     return 0
 
 # ---------------------------------------------------------------------------------------------- build: the folder it works in
@@ -873,6 +892,7 @@ def cmd_build(a) -> int:
     (work / "feed" / feedmod.FEED_NAME).write_bytes(feed.raw)
     (work / "feed" / (feedmod.FEED_NAME + feedmod.SIGNATURE_SUFFIX)).write_bytes(feed.signature)
     plan = pick(feed)
+    check_feed_version(release, feed, plan)
     feed_sha = hashlib.sha256(feed.raw).hexdigest()
     control = plan.control
     for item in (control, *plan.packages):                 # every address is one this source may name, before anything is fetched
@@ -885,7 +905,8 @@ def cmd_build(a) -> int:
     log(f"release {release.tag} ({release.train} train), feed {feed_sha[:12]} signed with {feed.key_id}: {len(plan.packages)} engine packages and the Control package")
     clean_components(ctx / "components", plan)
     # The Control package first: it is small, and its version and keys say whose release this feed is. The feed's sequence alone does not
-    # (only its last three digits are the train's), so a feed of another upstream version stops here, before the large packages are fetched.
+    # (only its last three digits are the train's). A feed whose Control number is another upstream version's has stopped above
+    # (check_feed_version); one that only carries the right number stops here, before the large packages are fetched.
     archive, commit = fetch_control(feed, release, control, work / "control")
     records = fetch_packages(feed, plan, ctx / "components", trusted)
     write_context(ctx, release, feed, plan, archive, records)

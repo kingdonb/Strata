@@ -50,6 +50,8 @@ from tests.terminal import update_fixture as fx  # noqa: E402
 #: written out here would stop every case that runs the real command line after the next sync with upstream.
 VERSION = strata_cli.PRODUCT_VERSION
 WOLF_TAG, MBP_TAG = f"v{VERSION}-wolf.1", f"v{VERSION}-mbp.rtx.1"
+#: the number a release's Control package carries: the version of the tree's engine source, as the release workflows take it
+CONTROL = fr.engine_source_version(REPO)
 WOLF_NAME, MBP_NAME = f"ghcr.io/kingdonb/strata:{VERSION}-wolf.1-cuda13", f"ghcr.io/kingdonb/strata:{VERSION}-mbp.rtx.1-cuda13"
 SH = shutil.which("sh")
 BASH = shutil.which("bash")
@@ -111,7 +113,7 @@ class ReleaseFolder:
             feed_tool.pack_engine(folder, self.root / where, url_prefix=where + "/")
         return folder
 
-    def control(self, folder: Path | None = None, *, version: str = "0.1.99") -> None:
+    def control(self, folder: Path | None = None, *, version: str = CONTROL) -> None:
         if folder is None:
             folder = self.root / "made" / "control"
             folder.mkdir(parents=True, exist_ok=True)
@@ -166,7 +168,7 @@ def staged_terminal(kind: str) -> Path:
         shutil.copyfile(ROOT / "bin" / "strata", out / "bin" / "strata")
         (out / "python" / "bin").mkdir(parents=True)
         (out / "python" / "bin" / "python3").write_text("a stand-in for the bundled interpreter\n", encoding="utf-8")
-        (out / "VERSION").write_text("0.1.99\n", encoding="utf-8")
+        (out / "VERSION").write_text(CONTROL + "\n", encoding="utf-8")
         (out / "COMMIT").write_text("0123456789abcdef0123456789abcdef01234567\n", encoding="utf-8")
         write_keys(out, "U", "T")
         _STAGED[kind] = out
@@ -466,7 +468,7 @@ class Picker(Case):
                          {"cascade3": "0.1.96.2", "glimmer": "0.1.99.1", "inkling2": "0.1.83", "q4_lite": "0.1.97"})
         self.assertEqual([p.shape for p in plan.shapes], sorted(p.shape for p in plan.shapes))
         self.assertEqual((plan.engine.version, plan.engine.variant, plan.engine.shape), ("0.1.97", "cuda13", ""))
-        self.assertEqual((plan.control.platform, plan.control.version), ("linux-x86_64", "0.1.99"))
+        self.assertEqual((plan.control.platform, plan.control.version), ("linux-x86_64", CONTROL))
 
     def test_a_shape_with_no_cuda13_package_is_left_out(self):
         plan = fi.pick(self.feed())
@@ -534,7 +536,7 @@ class ImageTerminalTrust(Case):
             shutil.copytree(built, components / where)
             listed.append({"kind": "shape" if shape else "engine", "shape": shape, "folder": where, "version": version, "signer": key(signer)["key_id"] if signer else None})
         document = {"release": rel.tag, "train": rel.train, "channel": rel.channel, "default_feed": rel.default_feed, "product_version": strata_cli.PRODUCT_VERSION,
-                    "control_version": "0.1.99", "policy": rel.policy, "trusted": sorted([key("U")["key_id"], key("T")["key_id"]]),
+                    "control_version": CONTROL, "policy": rel.policy, "trusted": sorted([key("U")["key_id"], key("T")["key_id"]]),
                     "not_trusted": [key("B")["key_id"]], "packages": listed, "feed_sha256": "0" * 64, "control_sha256": "0" * 64}
         document.update(change)
         path = self.tmp / "image.json"
@@ -1088,13 +1090,13 @@ def packed_control(kind: str) -> Path:
     if kind not in _PACKED:
         out = Path(tempfile.mkdtemp(prefix="strata-fork-image-packed-")).resolve()
         atexit.register(shutil.rmtree, out, ignore_errors=True)
-        feed_tool.pack_control(staged_terminal(kind), out, version="0.1.99", platform="linux-x86_64")
+        feed_tool.pack_control(staged_terminal(kind), out, version=CONTROL, platform="linux-x86_64")
         _PACKED[kind] = out
     return _PACKED[kind]
 
 
 def control_tree(root: Path, rel: fi.Release, *, keys=("U", "T"), feed: str | None = None, product: str | None = None, channel: str | None = None,
-                 policy: bool | None = None, version: str = "0.1.99", leave_out: tuple = ()) -> Path:
+                 policy: bool | None = None, version: str = CONTROL, leave_out: tuple = ()) -> Path:
     """The few files of a Control package that say whose Terminal it is, written by hand: what `fork_image.control_problems` reads."""
     files = {"strata.py": "print('a stand-in')\n", "bin/strata": "#!/bin/sh\n", "python/bin/python3": "a stand-in\n", "VERSION": version + "\n",
              "COMMIT": "0123456789abcdef0123456789abcdef01234567\n",
@@ -1116,7 +1118,7 @@ class BuildCase(Case):
 
     def release_folder(self, name: str = "release", *, rel: fi.Release | None = None, kind: str | None = None, engine: bool = False,
                        shapes=(("glimmer", "0.1.99", "U"), ("glimmer", "0.1.99.1", "T"), ("cascade3", "0.1.96.2", "T")), change=None,
-                       control: Path | None = None) -> tuple[fi.Release, Path]:
+                       control: Path | None = None, control_version: str = CONTROL) -> tuple[fi.Release, Path]:
         rel = rel or release()
         kind = kind or ("wolf" if rel.policy else "mbp")
         folder = self.folder(name)
@@ -1127,7 +1129,7 @@ class BuildCase(Case):
         if control is None:
             shutil.copytree(packed_control(kind), folder.root / "control")
         else:
-            feed_tool.pack_control(control, folder.root / "control", version="0.1.99", platform="linux-x86_64")
+            feed_tool.pack_control(control, folder.root / "control", version=control_version, platform="linux-x86_64")
         return rel, folder.sign("T", channel=rel.channel, sequence=sequence_of(rel), change=change)
 
     def build(self, rel: fi.Release, source: Path, work: Path, *more: str) -> tuple[int, str, str]:
@@ -1618,7 +1620,7 @@ class ContainerCommands(BuildCase):
 class ControlIdentity(BuildCase):
     """The Terminal that goes into an image is the release's own Control package: read from the archive, before the context is made."""
 
-    def problems(self, rel: fi.Release, tree: Path, *, version: str = "0.1.99") -> list[str]:
+    def problems(self, rel: fi.Release, tree: Path, *, version: str = CONTROL) -> list[str]:
         out = self.tmp / f"packed-{len(list(self.tmp.iterdir()))}"
         entry = feed_tool.pack_control(tree, out, version=version, platform="linux-x86_64")
         pkg = feedmod.ControlPackage(version=entry["version"], platform="linux-x86_64", url=entry["url"], format=entry["format"], size=entry["size"],
@@ -1662,11 +1664,11 @@ class ControlIdentity(BuildCase):
                  ("the other train's feed address", mbp, dict(feed=wolf.default_feed), "does not read its updates from"),
                  ("another product version", wolf, dict(product="0.2.46"), "is not a Terminal of Strata"),
                  ("another channel", wolf, dict(channel="stable"), "does not follow the wolf feed channel"),
-                 ("another Control version than the feed names", wolf, dict(version="0.1.98"), "the signed feed names 0.1.99"),
+                 ("another Control version than the feed names", wolf, dict(version="0.0.1"), f"the signed feed names {CONTROL}"),
                  ("no interpreter", wolf, dict(leave_out=("python/bin/python3",)), "has no python/bin/python3"),
                  ("no launcher", wolf, dict(leave_out=("bin/strata",)), "has no bin/strata"))
         for number, (name, rel, change, words) in enumerate(cases):
-            version = change.pop("version", "0.1.99")
+            version = change.pop("version", CONTROL)
             problems = self.problems(rel, control_tree(self.tmp / f"tree-{number}", rel, version=version, **change))
             self.assertEqual(len(problems), 1, f"{name}: {problems}")
             self.assertIn(words, problems[0], name)
@@ -1697,6 +1699,31 @@ class ControlIdentity(BuildCase):
         self.assertIn(f"is not the Terminal of {WOLF_TAG}", text)
         self.assertIn(f"is not a Terminal of Strata {rel.upstream_version}", text)
         self.assertEqual(self.tree(work / "ctx"), [], "no engine package was fetched")
+
+    def test_a_feed_whose_control_is_another_versions_stops_plan_and_stops_build_before_a_download(self):
+        """A folder given as --source can hold the feed of the same train and N on another upstream version: the sequence ends the same. Its
+        Control package carries that version's number, not this checkout's, so `plan` does not print it under this release's tag."""
+        rel = release()
+        self.assertEqual(CONTROL, fr.engine_source_version(REPO))
+        self.assertRegex(CONTROL, r"^\d+(\.\d+)+$")
+        _, source = self.release_folder(control=control_tree(self.tmp / "tree", rel, version="0.0.1", product="0.0.9"), control_version="0.0.1")
+        out = io.StringIO()
+        with mock.patch.object(fi, "release_of", lambda tag: rel), contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaises(SystemExit) as stop:
+            fi.main(["plan", "--release-tag", rel.tag, "--source", str(source)])
+        text = str(stop.exception)
+        self.assertTrue(text.startswith("fork-image: "), text)
+        self.assertNotIn("\n", text.strip())
+        for words in ("names the Control package 0.0.1", f"carries Control {CONTROL}", "the feed of another upstream version", rel.tag):
+            self.assertIn(words, text)
+        self.assertEqual(out.getvalue(), "", "nothing was printed under the release's tag")
+        work = self.tmp / "work"
+        self.assertEqual(self.stopped(rel, source, work), text)
+        self.assertEqual(self.tree(work / "control") + self.tree(work / "ctx"), [], "nothing was downloaded")
+        # a checkout whose engine source names no version cannot compare: the plan is printed, and build's reading of the archive still decides
+        with mock.patch.object(fr, "engine_source_version", lambda tree: None):
+            self.assertIn(f"release      {rel.tag}", self.plan(rel, source))
+            self.assertIn(f"is not the Terminal of {rel.tag}", self.stopped(rel, source, self.tmp / "work-2"))
 
 
 # ---------------------------------------------------------------------------------------------- the workflow, read as data
