@@ -1143,11 +1143,11 @@ class HookLines(PolicyCase):
             self.assertTrue(path.is_file(), site["file"])
             if site.get("path"):                        # the prefix appends the folder that many levels above the file: it has to be the one that holds strata_control
                 self.assertEqual(path.resolve().parents[int(site["path"])], ROOT)
-        self.assertEqual({s["hook"] for s in sites if s.get("path")}, {"mcp", "quantscope", "inspect"})        # the three that are also started from tools/
+        self.assertEqual({s["hook"] for s in sites if s.get("path")}, {"mcp", "quantscope", "inspect", "local_delta"})        # the four that are also started from tools/
         self.assertEqual({s["hook"] for s in sites if s.get("path")}, {s["hook"] for s in sites if "/tools/" in s["file"]})
         for site in sites:                              # the shape tools/fork/fork_release.py reads
             self.assertLessEqual(set(site), {"file", "where", "hook", "path"}, site)
-        self.assertEqual(len(sites), 20)
+        self.assertEqual(len(sites), 21)
 
     def test_every_hook_says_what_it_needs_and_the_tree_has_it(self):
         """HOOK_NEEDS is what each hook changes in its module. The bake helpers look for those names in the file's TEXT, so a function upstream
@@ -1628,6 +1628,38 @@ class Hooks(PolicyCase):
         self.assertIs(real.entries, entries)
         self.assertEqual(sorted(k for k, v in vars(real).items() if getattr(v, "__train_policy__", None)), ["find", "use_installed"])
 
+    def test_the_tool_that_plans_a_delta_update_asks_the_trains_rule_before_every_address(self):
+        """tools/local_delta.py (upstream v0.2.48) reads byte ranges of a model file's address with urllib itself when a person starts it by hand.
+        The hook puts the train's rule in front of both of its readers. Setup's own delta path hands the planner setup's reader, which goes
+        through netpolicy, so plan() is left as it is."""
+        tp = self.tp
+        d = private_copy("tools/local_delta.py", "local_delta_under_test")
+        tp.hook("local_delta", vars(d))
+        asked = []
+
+        def no_web(request, *args, **kwargs):
+            asked.append(getattr(request, "full_url", request))
+            raise OSError("no network in a test")
+        with mock.patch.object(urllib.request, "urlopen", no_web), contextlib.redirect_stderr(io.StringIO()):
+            for url in (hf("Qwen/Qwen4-35B-A3B", "x.gguf"), "https://www.modelscope.cn/models/Qwen/Qwen4-35B-A3B/resolve/master/x.gguf",
+                        "http://mirror.example/hf/tencent/Hy4-flash/resolve/main/x.gguf"):
+                with self.assertRaises(tp._refusal_type(), msg=url):
+                    d.http_range(url, None)                                     # refused when the reader is made, before a range is asked for
+                with self.assertRaises(tp._refusal_type(), msg=url):
+                    d.live_size(url)
+            with mock.patch.object(sys, "argv", ["local_delta.py", "--local", "old.gguf", "--url", hf("Qwen/Qwen4-35B-A3B", "x.gguf")]), \
+                    self.assertRaises(SystemExit) as end:
+                d.main()
+            self.assertEqual(end.exception.code, 2)                             # the sentence was said once on stderr; no traceback
+            self.assertEqual(asked, [])
+            own = hf(inkling_family.STRATA_REPO, "Inkling-2-Mini-SQ-15.strata")  # an address of the train's is passed on to the tool's own code (no network here)
+            with self.assertRaises(OSError):
+                d.live_size(own)
+            with self.assertRaises(OSError):
+                d.http_range(own, None)(0, 10)
+            self.assertEqual(len(asked), 2)
+        self.assertEqual(sorted(k for k, v in vars(d).items() if getattr(v, "__train_policy__", None)), ["http_range", "live_size", "main"])
+
     def test_the_tool_that_reads_file_headers_asks_the_trains_rule_before_every_address(self):
         """tools/quantscope.py opens connections with urllib itself, so netpolicy's guard never sees them. The hook puts the same rule in front
         of every address it opens: a hub listing, a file's byte range, a URL given as it is."""
@@ -1950,9 +1982,9 @@ with quietly():
     strata = cat.strata
     setup = strata.setup_module()
     sys.path.append(str(root / "tools"))                 # the two tools are programs of tools/: loaded here as modules, by the names they import each other by
-    import quantscope, strata_inspect
+    import local_delta, quantscope, strata_inspect
 mcp = sys.modules[type(strata).__module__]
-HOOKED = (retired, models, model_scan, netpolicy, discovery, hy4_gguf, glimmer_family, nemochonk_family, C, adopt, handover, drafting_cmd, tier_update_cmd, route_move_cmd, custom, setup, server, mcp, quantscope, strata_inspect)
+HOOKED = (retired, models, model_scan, netpolicy, discovery, hy4_gguf, glimmer_family, nemochonk_family, C, adopt, handover, drafting_cmd, tier_update_cmd, route_move_cmd, custom, setup, server, mcp, quantscope, strata_inspect, local_delta)
 def function(v):
     v = getattr(v, "__func__", v)
     return ["function", v.__qualname__, v.__code__.co_firstlineno, hashlib.sha256(v.__code__.co_code).hexdigest()[:16], bool(getattr(v, "__train_policy__", None))]
@@ -3687,6 +3719,7 @@ class Fetches(PolicyCase):
         self.assertLessEqual(set(self.tp.direct_fetches(ROOT)), set(found))                     # the self-test's own look is part of this one
         # the two tools that fetch MODEL files by themselves are the ones with a hook; setup.py and the downloaders go through netpolicy
         self.assertIn("tools/quantscope.py", found)
+        self.assertIn("tools/local_delta.py", found)                                            # upstream v0.2.48: started by hand it reads byte ranges itself
         # a file that only makes a socket is read too: these four bind a local port, speak to the owner's own Unix socket, or read this computer's address
         for name in ("strata_control/owner_transport.py", "strata_control/tune_session.py", "strata_control/updater.py", "strata_cli/launch/access.py"):
             self.assertEqual(sorted(set(found[name])), ["socket"], name)

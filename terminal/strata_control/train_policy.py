@@ -60,6 +60,8 @@ What the hooks do (the names are the ``hook`` values of ``HOOK_SITES``):
   quantscope, inspect
               tools/quantscope.py fetches with urllib itself, not through netpolicy: every address it opens is checked by the same
               rule first.  tools/strata_inspect.py (setup.py --inspect), which judges files for the models of other families, is off.
+  local_delta tools/local_delta.py (upstream v0.2.48) plans a delta update from byte ranges of a model file's address.  Setup hands it setup's
+              own guarded reader; started by hand it reads with urllib itself, so every address it opens is checked by the same rule first.
 
 This is a rule about what a release offers and fetches by itself.  It is not a security boundary: the policy file is on the person's
 own disk.
@@ -116,6 +118,7 @@ HOOK_SITES = (
     {"file": "terminal/tools/strata_mcp.py", "where": "before_main", "hook": "mcp", "path": 1},
     {"file": "terminal/tools/quantscope.py", "where": "before_main", "hook": "quantscope", "path": 1},
     {"file": "terminal/tools/strata_inspect.py", "where": "before_main", "hook": "inspect", "path": 1},
+    {"file": "terminal/tools/local_delta.py", "where": "before_main", "hook": "local_delta", "path": 1},
 )
 #: What each hook changes in its module: the names that have to be there.  A hook stops with HookError when one is gone (_need), and the bake
 #: helpers and the self-test look for the same names in the file's text (needs_problem_in), so a function upstream renamed is found before a
@@ -147,6 +150,7 @@ HOOK_NEEDS = {
             "Strata.read_config", "Tools.install_plan", "Tools.strata_start", "Tools.strata_models"),
     "quantscope": ("http", "resolve", "main"),
     "inspect": ("main",),
+    "local_delta": ("http_range", "live_size", "main"),
 }
 MAIN_LINE = 'if __name__ == "__main__":'
 _HOOK_CALL = ('from strata_control import train_policy as _strata_train_policy; _strata_train_policy.hook("{name}", globals())'
@@ -2237,10 +2241,35 @@ def _hook_inspect(ns: dict) -> None:
     _wrap(ns, "main", main)
 
 
+def _hook_local_delta(ns: dict) -> None:
+    """tools/local_delta.py (upstream v0.2.48) plans a delta update of a model file from byte ranges of its address.  Setup's delta path hands it
+    setup's own reader, which goes through netpolicy.  Started by hand it reads with urllib itself (http_range, live_size), so the guard in
+    netpolicy's opener never sees those requests.  Every address it opens is checked here first, by the same rule."""
+    _need(ns, "local_delta")
+
+    def checked(upstream):
+        def opener(url: str, *args, **kwargs):
+            check_url(url)
+            return upstream(url, *args, **kwargs)
+        return opener
+
+    def main(upstream):
+        def main(*args, **kwargs):
+            try:
+                return upstream(*args, **kwargs)
+            except _refusal_type() as exc:                    # the sentence alone, not a traceback (check_url has said it on stderr already)
+                raise SystemExit(2 if getattr(exc, "url", None) in _said else f"strata: {exc}") from None
+        return main
+    _wrap(ns, "http_range", checked)
+    _wrap(ns, "live_size", checked)
+    _wrap(ns, "main", main)
+
+
 _HOOKS = {"retired": _hook_retired, "models": _hook_models, "model_scan": _hook_model_scan, "netpolicy": _hook_netpolicy, "discovery": _hook_discovery,
           "hy4_gguf": _hook_hy4_gguf, "glimmer_family": _hook_glimmer_family, "nemochonk_family": _hook_nemochonk_family, "catalog": _hook_catalog, "adopt": _hook_adopt,
           "handover": _hook_handover, "drafting": _hook_drafting, "tier_update": _hook_tier_update, "route_move": _hook_route_move, "custom": _hook_custom,
-          "setup": _hook_setup, "server": _hook_server, "mcp": _hook_mcp, "quantscope": _hook_quantscope, "inspect": _hook_inspect}
+          "setup": _hook_setup, "server": _hook_server, "mcp": _hook_mcp, "quantscope": _hook_quantscope, "inspect": _hook_inspect,
+          "local_delta": _hook_local_delta}
 
 
 # ------------------------------------------------------------------------------------------------- the bake step's helpers
@@ -2361,6 +2390,7 @@ DIRECT_FETCH_REVIEWED = {
     "serve/remote.py": "the resident Strata engine the operator configured (--engine-url)",
     "tools/strata_mcp.py": "its opener for this computer's own server (no proxy), and sockets to see whether a local port answers or is free",
     "tools/quantscope.py": "the hook 'quantscope' checks every address by the train's rule before this file opens it",
+    "tools/local_delta.py": "the hook 'local_delta' checks every address by the train's rule before this file opens it (setup's delta path gives it setup's own guarded reader)",
     "tools/strata_bench.py": "the chat API of the Strata server it measures (the one it started, or --url)",
     "tools/serve_load.py": "the chat API of the Strata server it loads",
     "tools/ab_engine.py": "the chat API of a server on 127.0.0.1",
@@ -2984,13 +3014,13 @@ def _selftest_checks(allow_log: bool) -> list:
                 pass
         return None
 
-    @check("the tools that fetch by themselves: tools/quantscope.py asks the train's rule first, tools/strata_inspect.py is off")
+    @check("the tools that fetch by themselves: tools/quantscope.py and tools/local_delta.py ask the train's rule first, tools/strata_inspect.py is off")
     def _direct_tools():
         import types
         import urllib.request
         hub = _hub_address()
-        scope, inspect_tool = load_tool("quantscope"), load_tool("strata_inspect")
-        problem = _marked(vars(scope), "http", "resolve", "main") or _marked(vars(inspect_tool), "main")
+        scope, inspect_tool, delta = load_tool("quantscope"), load_tool("strata_inspect"), load_tool("local_delta")
+        problem = _marked(vars(scope), "http", "resolve", "main") or _marked(vars(inspect_tool), "main") or _marked(vars(delta), "http_range", "live_size", "main")
         if problem:
             return problem
         got, said = _quietly(inspect_tool.main)
@@ -3024,6 +3054,22 @@ def _selftest_checks(allow_log: bool) -> list:
                 return f"quantscope opened {opened[0]} before the rule was asked"
         finally:
             scope.urllib = real
+        real = delta.urllib
+        delta.urllib = types.SimpleNamespace(request=types.SimpleNamespace(urlopen=opens, Request=urllib.request.Request))
+        try:
+            for call in (delta.http_range, delta.live_size):
+                arg = f"{hub}/{another_repo}/resolve/main/model.gguf"
+                try:
+                    _quietly(call, arg, None)
+                    return f"local_delta took {arg}"
+                except _refusal_type():
+                    pass
+                except Exception as exc:                  # noqa: BLE001
+                    return f"local_delta did not refuse {arg} ({type(exc).__name__}: {exc})"
+            if opened:
+                return f"local_delta opened {opened[0]} before the rule was asked"
+        finally:
+            delta.urllib = real
         return None
 
     @check("the catalog loads (tools/strata_mcp.py, setup.py)")
