@@ -1,0 +1,239 @@
+# Container images of a fork release
+
+This page is about the fork's own container images (kingdonb/Strata). Upstream's images, and everything a container
+of Strata can be told at its start, are in [DOCKER.md](DOCKER.md). The fork's releases are in
+[FORK.md](FORK.md#releasing-from-the-fork), and the Wolf train is in [WOLF.md](WOLF.md).
+
+Some words first:
+
+- A **release** is one tag of the fork, for example `v0.2.47-wolf.1` or `v0.2.47-mbp.rtx.1`.
+- A **train** is one line of releases. There are two: `mbp.rtx` and `wolf`. Each signs with a key of its own.
+- The **feed** is the signed file `strata-feed.json` of a release. It names every package of the release with its
+  size and its SHA-256.
+- The **Terminal** is the `strata` command with the Python it brings. Its package in a release is called Control.
+- An **engine package** is the program that runs one kind of model on the graphics card. The **main engine** runs
+  the Qwen families. Every other kind has a package of its own, called a shape engine.
+
+## What the image is
+
+One image is one published release of one train, for an NVIDIA card on Linux x86_64 with CUDA 13:
+
+```
+ghcr.io/kingdonb/strata:<release tag without the v>-cuda13
+ghcr.io/kingdonb/strata:0.2.47-wolf.1-cuda13
+ghcr.io/kingdonb/strata:0.2.47-mbp.rtx.1-cuda13
+```
+
+There is no other name. No image is called `latest`, on either train: the name always says which release it is.
+
+The image holds what the release's signed feed names for this platform, and nothing else of Strata:
+
+- the release's own Control package, as it was published. So the Terminal in the image trusts the keys a Terminal of
+  that train trusts (upstream's and the train's own, never the other train's), reads that train's channel, and a Wolf
+  image carries the Wolf policy;
+- one engine package for each kind of model the feed has a CUDA 13 build of. It is the one a Terminal of that train
+  would take: the fork's own Muse Glimmer build over upstream's older one, and the fork's Cascade-3 engine. A Wolf
+  feed has no main engine, so a Wolf image has none either;
+- upstream's three container scripts (`entrypoint.sh`, `healthcheck.sh`, `strata-wrapper.sh`), unchanged, and the
+  fork's two small wrappers in front of them.
+
+Nothing is compiled when an image is made. The build downloads the packages, checks each one the way `strata update`
+does (size, SHA-256, the manifest the feed names, the package's signature against that train's keys, every file's
+hash), and copies them in. Then the image's own Terminal checks them once more inside the image
+(`/opt/strata/fork-image/selfcheck.py`). A package signed with the other train's key stops the build.
+
+**The image never updates itself.** There is no update path in it:
+
+- `strata update` and the `strata components` commands that change an engine answer "is not available in this
+  image" and end with exit code 2.
+- `ALLOW_ENGINE_UPDATE=1`, which switches the engine update on in upstream's image, does nothing here. A start says
+  so in one line:
+  `This image holds the engines and the Terminal of release <tag> (<train> train) and never updates them:
+  ALLOW_ENGINE_UPDATE has no effect. To upgrade, start a newer image.`
+- The update switches of the Terminal are set again at every start, whatever the container was given. The feed
+  address it would read is an empty folder inside the image.
+
+Model weights are still downloaded on the first start, as in upstream's image, unless you mount files you already
+have. A Wolf image downloads only what the Wolf policy allows.
+
+## Making an image
+
+The tool is `tools/fork/fork_image.py`. It needs Python 3.10 or newer and this repository, nothing else. Run it from
+a clean checkout **of the release's own upstream version**: for `v0.2.47-wolf.1` that is a commit where Strata is
+0.2.47. The release's own tag is such a commit. The tool stops with one line when the version differs, or when the
+checkout was changed for a release build.
+
+First look at what would be built. This reads the release's feed and its signature and downloads no package:
+
+```sh
+python3 tools/fork/fork_image.py plan --release-tag v0.2.47-wolf.1
+python3 tools/fork/fork_image.py plan --release-tag v0.2.47-mbp.rtx.1
+```
+
+It prints the image's name, every package with its size, how much disk the build needs, and the build command. It
+needs no container engine, so it runs anywhere.
+
+Then build, on a Linux computer with Podman or Docker. Give each release a folder of its own:
+
+```sh
+python3 tools/fork/fork_image.py build --release-tag v0.2.47-wolf.1    --work ~/strata-image/wolf
+python3 tools/fork/fork_image.py build --release-tag v0.2.47-mbp.rtx.1 --work ~/strata-image/mbp-rtx
+```
+
+- The tool uses Podman when it is installed and Docker otherwise. `--engine docker` or `--engine podman` chooses.
+- Everything the tool writes is inside `--work`: the feed it read, the Control package, the build context (`ctx/`),
+  the container engine's temporary files (`tmp/`) and, at the end, `build.json` with what was built. The folder must
+  not exist yet, be empty, or be one an earlier run made. The tool refuses any other folder and deletes nothing in
+  it.
+- **The image itself is not in `--work`.** It goes where the container engine keeps its images (`podman image ls`
+  shows it). For rootless Podman that is under your home folder.
+- A second run in the same folder downloads only what is missing. A package folder that is not exactly what its
+  manifest lists is fetched again.
+- `--ctx-only` stops when the build context is ready. It prints the container commands and runs none of them.
+- Nothing here pushes an image. The tool has no option for another name.
+
+The same build runs on GitHub: the workflow **Fork image** (`.github/workflows/fork-image.yml`). It starts by hand
+only, asks for the release tag, and pushes only when "push" is ticked. A run without it builds the image, starts it
+a few times without a graphics card, and throws it away. It pushes only from the main branch or from the release's
+own tag, and only a name the registry does not have yet.
+
+## Running it
+
+The container needs the card, a folder it can write (`/data`), the model's files or leave to download them, and an
+API key. With rootless Podman and the NVIDIA Container Toolkit:
+
+```sh
+podman run -d --name strata --device nvidia.com/gpu=all -p 127.0.0.1:8080:8080 \
+  --ulimit memlock=-1:-1 --shm-size 2g --stop-timeout 120 \
+  -v strata-wolf-data:/data -v /srv/models/inkling2:/models:ro \
+  -v /srv/strata/api-key:/run/strata-key:ro \
+  -e FAMILY=inkling-2-mini -e MODEL=SQ-15 -e MODEL_PATH=/models -e API_KEY_FILE=/run/strata-key \
+  ghcr.io/kingdonb/strata:0.2.47-wolf.1-cuda13
+```
+
+With Docker the card is passed with `--gpus all`:
+
+```sh
+docker run -d --name strata --gpus all -p 127.0.0.1:8080:8080 \
+  --ulimit memlock=-1:-1 --shm-size 2g --stop-timeout 120 \
+  -v strata-wolf-data:/data -v /srv/models/inkling2:/models:ro \
+  -v /srv/strata/api-key:/run/strata-key:ro \
+  -e FAMILY=inkling-2-mini -e MODEL=SQ-15 -e MODEL_PATH=/models -e API_KEY_FILE=/run/strata-key \
+  ghcr.io/kingdonb/strata:0.2.47-wolf.1-cuda13
+```
+
+- `/data` holds everything that is yours: settings, the prepared pack, the key the container made, logs. Keep one
+  volume for each train. A Wolf container and an mbp.rtx container should not share one.
+- `/models` is the folder with the model's files, mounted read-only. `MODEL_PATH` names it inside the container.
+  Leave both out and the first start downloads the model into `/data`.
+- `API_KEY_FILE` names a file with the key (16 characters or more). `openssl rand -hex 24 > /srv/strata/api-key`
+  makes one.
+- The server listens on port 8080 inside the container.
+- `--stop-timeout 120` gives the model two minutes to unload. With the default of 10 seconds a large model can be
+  killed.
+
+Every other setting is upstream's: [DOCKER.md](DOCKER.md#settings).
+
+## What a Kubernetes Deployment needs
+
+The fork does not ship a manifest. A Deployment that runs this image needs these things:
+
+- **The card.** The NVIDIA runtime class (`runtimeClassName: nvidia`), and the node needs the NVIDIA Container
+  Toolkit. How a pod asks for the card depends on the cluster; with NVIDIA's device plugin it is a limit of one
+  `nvidia.com/gpu`.
+- **The image by its digest** (`ghcr.io/kingdonb/strata@sha256:...`), so that the cluster runs the bytes that were
+  checked. The digest is printed at the end of a pushing run.
+- **One replica and the `Recreate` strategy.** A card holds one model at a time. A rolling update would start the new
+  pod while the old one still holds the card.
+- **A root filesystem that can be written, and the container's own user (root).** At the start the Terminal takes a
+  lock and keeps notes under `/opt/strata/components`, inside the image. So do not set `readOnlyRootFilesystem`, and
+  do not run it as another user.
+- **A volume at `/data`** that can be written. One for each train.
+- **The model's folder**, mounted read-only, with `MODEL_PATH` naming it. Or neither, and the first start downloads
+  the model into `/data`.
+- **The key from a mounted file**: a Secret mounted as a file, and `API_KEY_FILE` with its path.
+- **`FAMILY` and `MODEL`**, as in the commands above.
+- **Port 8080.**
+- **A startup probe that waits for the model.** The port opens only after the model is downloaded, prepared and
+  loaded: minutes, or hours for a first download. Kubernetes does not read the image's own health check, so name one:
+  an `exec` probe that runs `/opt/strata/healthcheck.sh` asks the server with the key, as the image's own check
+  does. Give it a long `failureThreshold`.
+- **`terminationGracePeriodSeconds: 120`**, so that the model can unload.
+- **No memory limit**, or one well above the size of the model's files. The files pass through the page cache while
+  the model loads. Upstream saw a container killed for that under Podman, with exit code 137
+  ([DOCKER.md](DOCKER.md#podman-rootless-on-ubuntu)).
+
+### Without a registry
+
+An image can go from the computer that built it straight into a cluster's own image store on the same computer. For
+k3s:
+
+```sh
+podman save -o strata-wolf.tar ghcr.io/kingdonb/strata:0.2.47-wolf.1-cuda13
+sudo k3s ctr images import strata-wolf.tar
+```
+
+The second command needs root. A Deployment that uses an imported image names it by tag, with
+`imagePullPolicy: Never`.
+
+## Upgrading
+
+To upgrade, build or pull the image of the newer release and start that one. Nothing inside a running container
+changes its engines or its Terminal, and `ALLOW_ENGINE_UPDATE` does nothing.
+
+A published image is never replaced. The workflow refuses to push a name the registry already has. A mistake gets a
+new release and with it a new name.
+
+`/data` stays. A newer image reads the same volume.
+
+## The installed Terminal is unchanged
+
+The image is one more way to run a release. The installers, `strata launch` and `strata update` on the host work as
+before, and nothing in an installed Terminal knows about the image.
+
+One card holds one model at a time, so the host and the container take turns:
+
+- Stop the container (`podman stop strata`), or scale the Deployment to 0. Then `strata launch` on the host has the
+  card again.
+- `strata launch --stop` on the host frees the card for the container.
+
+## What is not closed
+
+- **The update path is closed by the environment the two wrappers set.** Somebody who starts
+  `/opt/strata/terminal/bin/strata` directly inside the container, with an environment of their own, runs the
+  release's Terminal with its update code. It can then read a feed. It still trusts only its train's keys, and a
+  Wolf Terminal still fetches only what the Wolf policy allows.
+- **Model weights are fetched on the first start**, within the train's policy, unless `MODEL_PATH` names files you
+  have. To forbid that, give the container no way out to the network.
+- **Cascade-3 fetches six tokenizer files** on its first start.
+- The image is as trustworthy as the release it was made from. It adds no check of what the engines do.
+
+## Measured
+
+Nothing has been measured on a built image yet: no image had been built with this tooling when this page was
+written (2026-12-31). What was run:
+
+- `plan` against the two published releases, from a Mac, on 2026-12-31. It read both signed feeds and accepted them.
+  `v0.2.47-wolf.1`: the Control package and four engine packages (Cascade-3 0.1.96.2, Muse Glimmer 0.1.99.1,
+  Inkling-2-Mini 0.1.99, NemoChonk 0.1.99), 2.2 GB to download, 3.2 GB unpacked. `v0.2.47-mbp.rtx.1`: the Control
+  package, the main engine 0.1.97 and eight shape engines, 5.2 GB to download, 8.4 GB unpacked.
+- The tests in `terminal/tests/terminal/test_fork_image.py`, with throwaway keys and no container engine: whose feed
+  the build accepts, which package it takes, what it refuses, that a Terminal baked for a train starts the engines
+  its train and upstream signed and refuses one signed with the other train's key, and that the wrappers close the
+  update switches under upstream's unchanged `entrypoint.sh`.
+
+## Not measured
+
+- A build. Not with Podman (`--format docker`, the temporary folder, the base image named by its digest) and not
+  with Docker.
+- The published Control package inside an image: that it unpacks to a Terminal that starts, and that the image's
+  own check passes with the Python it brings.
+- Upstream's package check and library check on the real engine packages inside the image.
+- A start with a graphics card: that a model loads and answers, under Podman, Docker or Kubernetes. The commands
+  and the Deployment's list above are put together from upstream's page and from reading the scripts.
+- The two commands under "Without a registry".
+- The workflow. It cannot be started before its file is on the default branch. Not known: whether a GitHub runner
+  has the disk for the mbp.rtx image (about 9 GB of packages and about 17 GB in Docker's store, by the plan's
+  estimate), whether the registry takes its largest layer, and what the registry answers for a name it does not
+  have.
+- The size of a finished image, and how long a build takes.
