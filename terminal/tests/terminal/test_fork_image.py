@@ -48,6 +48,7 @@ from tests.terminal import update_fixture as fx  # noqa: E402
 
 WOLF_TAG, MBP_TAG = "v0.2.47-wolf.1", "v0.2.47-mbp.rtx.1"
 SH = shutil.which("sh")
+BASH = shutil.which("bash")
 IMAGE_FILES = REPO / "tools" / "fork" / "image"
 UPSTREAM_DOCKER = REPO / "tools" / "docker"
 #: the three keys every case knows: upstream's stand-in, this train's and the other train's. Made once: a key pair is slow in pure Python
@@ -1585,6 +1586,108 @@ class Workflow(unittest.TestCase):
         self.assertTrue(run.lstrip().startswith("set -eu"))
         self.assertNotIn("docker tag", self.text)
         self.assertNotIn("--force", self.text)
+
+    # the steps themselves, run by the shell GitHub gives a step with no `shell:` (bash -e), with stand-ins for python3 and docker
+    PYTHON_STAND_IN = ('#!/bin/sh\n[ "${PLAN_CODE:-0}" = 0 ] || { echo "fork-image: this is not the feed of the release" >&2; exit "$PLAN_CODE"; }\n'
+                       'case "$2" in name) echo ghcr.io/kingdonb/strata:0.2.47-wolf.1-cuda13 ;; plan) echo "release      $4" ;; esac\n')
+    DOCKER_STAND_IN = ('#!/bin/sh\necho "docker $*" >> "$CALLS"\ncase "$1" in\n  login) cat > /dev/null ;;\n'
+                       '  manifest) if [ "${THERE:-no}" = yes ]; then echo "{}"; else printf "%s\\n" "$ANSWER" >&2; exit 1; fi ;;\n'
+                       '  push) exit "${PUSH_CODE:-0}" ;;\n'
+                       '  image) [ "${DIGEST_CODE:-0}" = 0 ] || exit "$DIGEST_CODE"; echo "ghcr.io/kingdonb/strata@sha256:0123" ;;\nesac\n')
+
+    def run_step(self, name: str, box: Path, **env: str) -> tuple[int, str, list[str]]:
+        """Run one step's script in `box`. Returns the exit code, what it printed, and the docker commands it gave."""
+        if not (box / "bin").is_dir():
+            (box / "bin").mkdir(parents=True)
+            (box / "temp").mkdir()
+            for stand_in, text in (("python3", self.PYTHON_STAND_IN), ("docker", self.DOCKER_STAND_IN)):
+                (box / "bin" / stand_in).write_text(text, encoding="utf-8")
+                (box / "bin" / stand_in).chmod(0o755)
+        calls = box / "calls.txt"
+        calls.write_text("", encoding="utf-8")
+        r = subprocess.run([BASH, "-e", "-c", self.step(name)["run"]], capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, cwd=str(box),
+                           env={"PATH": f"{box / 'bin'}:/usr/bin:/bin", "TAG": WOLF_TAG, "RUNNER_TEMP": str(box / "temp"), "CALLS": str(calls),
+                                "GITHUB_STEP_SUMMARY": str(box / "summary.md"), **env})
+        return r.returncode, r.stdout + r.stderr, calls.read_text(encoding="utf-8").splitlines()
+
+    def box(self) -> Path:
+        temp = tempfile.TemporaryDirectory(prefix="strata-fork-image-step-")
+        self.addCleanup(temp.cleanup)
+        return Path(temp.name).resolve()
+
+    def test_a_step_that_pipes_into_tee_asks_for_pipefail(self):
+        piped = [s.get("name") for s in self.steps if "| tee" in s.get("run", "")]
+        self.assertEqual(piped, ["Plan", "Push"])
+        for name in piped:
+            self.assertTrue(self.step(name)["run"].lstrip().startswith("set -euo pipefail\n"), name)
+        self.assertNotIn("shell", self.job.get("defaults", {}).get("run", {}))      # so every other step is `bash -e`, as the case below runs them
+
+    @unittest.skipUnless(BASH is not None and os.name == "posix", "the steps run in bash on a GitHub runner")
+    def test_a_plan_that_fails_stops_the_run(self):
+        box = self.box()
+        code, out, _ = self.run_step("Plan", box, PLAN_CODE="1")
+        self.assertNotEqual(code, 0, out)
+        self.assertFalse((box / "summary.md").exists(), "a failed plan writes no plan into the summary")
+        code, out, _ = self.run_step("Plan", box)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"### Plan for {WOLF_TAG}", (box / "summary.md").read_text(encoding="utf-8"))
+        self.assertIn(f"release      {WOLF_TAG}", (box / "summary.md").read_text(encoding="utf-8"))
+
+    @unittest.skipUnless(BASH is not None and os.name == "posix", "the steps run in bash on a GitHub runner")
+    def test_only_the_registrys_not_there_lets_a_push_go_on(self):
+        name = "ghcr.io/kingdonb/strata:0.2.47-wolf.1-cuda13"
+        secret = {"GITHUB_TOKEN": "a-token-nobody-prints", "ACTOR": "somebody"}
+        # the registry has the name: nothing is pushed
+        box = self.box()
+        code, out, calls = self.run_step("Push", box, THERE="yes", **secret)
+        self.assertEqual(code, 1, out)
+        self.assertIn("is already in the registry", out)
+        self.assertEqual([c.split()[1] for c in calls], ["login", "manifest"])
+        self.assertFalse((box / "temp" / "pushed.txt").exists())
+        # the registry says it is not there, in the words docker 29 gives for a 404 (measured against a stand-in registry and against ghcr.io)
+        for answer in ("manifest unknown", f"no such manifest: {name}"):
+            box = self.box()
+            code, out, calls = self.run_step("Push", box, ANSWER=answer, **secret)
+            self.assertEqual(code, 0, out)
+            self.assertEqual(calls, ["docker login ghcr.io -u somebody --password-stdin", f"docker manifest inspect {name}", f"docker push {name}",
+                                     "docker image inspect --format {{index .RepoDigests 0}} " + name])
+            self.assertEqual((box / "temp" / "pushed.txt").read_text(encoding="utf-8"), name + "\n")
+            self.assertEqual((box / "temp" / "digest.txt").read_text(encoding="utf-8"), "ghcr.io/kingdonb/strata@sha256:0123\n")
+            self.assertNotIn(secret["GITHUB_TOKEN"], out + "\n".join(calls))
+        # any other failure of the question says nothing about the name: nothing is pushed
+        for answer in ("received unexpected HTTP status: 500 Internal Server Error", "received unexpected HTTP status: 503 Service Unavailable",
+                       "toomanyrequests: retry later", "denied: denied", 'Get "https://ghcr.io/v2/": net/http: request canceled (Client.Timeout exceeded)', ""):
+            box = self.box()
+            code, out, calls = self.run_step("Push", box, ANSWER=answer, **secret)
+            self.assertEqual(code, 1, answer)
+            self.assertIn("::error::The registry did not say", out, answer)
+            self.assertEqual([c.split()[1] for c in calls], ["login", "manifest"], answer)
+            self.assertFalse((box / "temp" / "pushed.txt").exists(), answer)
+
+    @unittest.skipUnless(BASH is not None and os.name == "posix", "the steps run in bash on a GitHub runner")
+    def test_the_summary_says_what_was_pushed(self):
+        box = self.box()                                                  # the push fails: not pushed
+        code, out, _ = self.run_step("Push", box, ANSWER="manifest unknown", PUSH_CODE="1", GITHUB_TOKEN="t", ACTOR="a")
+        self.assertEqual(code, 1, out)
+        self.assertFalse((box / "temp" / "pushed.txt").exists())
+        self.assertEqual(self.run_step("Summary", box, PUSH="true")[0], 0)
+        self.assertIn("- pushed: no (this run was asked to push and did not get that far)", (box / "summary.md").read_text(encoding="utf-8"))
+        box = self.box()                                                  # the push goes through and its digest cannot be read: pushed, and the step is red
+        code, out, _ = self.run_step("Push", box, ANSWER="manifest unknown", DIGEST_CODE="1", GITHUB_TOKEN="t", ACTOR="a")
+        self.assertNotEqual(code, 0, out)
+        self.assertEqual(self.run_step("Summary", box, PUSH="true")[0], 0)
+        summary = (box / "summary.md").read_text(encoding="utf-8")
+        self.assertIn("- pushed: yes", summary)
+        self.assertIn("- digest: not read", summary)
+        box = self.box()                                                  # all of it
+        self.assertEqual(self.run_step("Push", box, ANSWER="manifest unknown", GITHUB_TOKEN="t", ACTOR="a")[0], 0)
+        self.assertEqual(self.run_step("Summary", box, PUSH="true")[0], 0)
+        summary = (box / "summary.md").read_text(encoding="utf-8")
+        self.assertIn("- pushed: yes", summary)
+        self.assertIn("- digest: `ghcr.io/kingdonb/strata@sha256:0123`", summary)
+        box = self.box()                                                  # not asked to
+        self.assertEqual(self.run_step("Summary", box, PUSH="false")[0], 0)
+        self.assertIn("- pushed: no (not asked to)", (box / "summary.md").read_text(encoding="utf-8"))
 
     def test_the_name_comes_from_the_tool_and_is_never_latest(self):
         low = self.text.lower()
