@@ -1872,8 +1872,9 @@ class Workflow(unittest.TestCase):
         self.assertIn("is already in the registry", out)
         self.assertEqual([c.split()[1] for c in calls], ["login", "manifest"])
         self.assertFalse((box / "temp" / "pushed.txt").exists())
-        # the registry says it is not there, in the words docker 29 gives for a 404 (measured against a stand-in registry and against ghcr.io)
-        for answer in ("manifest unknown", f"no such manifest: {name}"):
+        # the registry says the name is not there: its code MANIFEST_UNKNOWN, as docker 29 passes it on (measured against a stand-in registry
+        # and against ghcr.io)
+        for answer in ("manifest unknown", "manifest unknown: manifest unknown", "errors:\nMANIFEST_UNKNOWN: manifest unknown"):
             box = self.box()
             code, out, calls = self.run_step("Push", box, ANSWER=answer, **secret)
             self.assertEqual(code, 0, out)
@@ -1882,9 +1883,11 @@ class Workflow(unittest.TestCase):
             self.assertEqual((box / "temp" / "pushed.txt").read_text(encoding="utf-8"), name + "\n")
             self.assertEqual((box / "temp" / "digest.txt").read_text(encoding="utf-8"), "ghcr.io/kingdonb/strata@sha256:0123\n")
             self.assertNotIn(secret["GITHUB_TOKEN"], out + "\n".join(calls))
-        # any other failure of the question says nothing about the name: nothing is pushed
+        # any other failure of the question says nothing about the name: nothing is pushed. "no such manifest" is one of them: docker 29 says it
+        # for a 404 with NAME_UNKNOWN and also for a 401 that came with no challenge (both measured against a stand-in registry)
         for answer in ("received unexpected HTTP status: 500 Internal Server Error", "received unexpected HTTP status: 503 Service Unavailable",
-                       "toomanyrequests: retry later", "denied: denied", 'Get "https://ghcr.io/v2/": net/http: request canceled (Client.Timeout exceeded)', ""):
+                       "toomanyrequests: retry later", "denied: denied", 'Get "https://ghcr.io/v2/": net/http: request canceled (Client.Timeout exceeded)', "",
+                       f"no such manifest: {name}", "name unknown: repository name not known to registry", "unauthorized: authentication required"):
             box = self.box()
             code, out, calls = self.run_step("Push", box, ANSWER=answer, **secret)
             self.assertEqual(code, 1, answer)

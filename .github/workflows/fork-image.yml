@@ -152,16 +152,18 @@ jobs:
           NAME=$(python3 tools/fork/fork_image.py name --release-tag "$TAG")
           printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
           # A published name is never replaced. The registry is asked first, and only its answer that the name is not
-          # there lets the push go on. Docker words that answer "manifest unknown" or "no such manifest". Any other
-          # failure (a timeout, a refusal, a server error) says nothing about the name, and the run stops.
+          # there lets the push go on. Docker passes that answer on as "manifest unknown" (the registry's own code
+          # MANIFEST_UNKNOWN). Any other failure (a timeout, a refusal, a server error) says nothing about the name,
+          # and the run stops. "no such manifest" is not taken as that answer: Docker words a 404 for an unknown
+          # package that way, and also a 401 that came without a way to log in, which says nothing about the name.
           if docker manifest inspect "$NAME" > "$RUNNER_TEMP/there.txt" 2> "$RUNNER_TEMP/there.err"; then
             echo "::error::$NAME is already in the registry; a published tag is never replaced. Make a new release for a new image."
             exit 1
           fi
           echo "asked the registry for $NAME; it said:"
           cat "$RUNNER_TEMP/there.err"
-          if ! grep -Eqi 'manifest unknown|no such manifest|name unknown' "$RUNNER_TEMP/there.err"; then
-            echo "::error::The registry did not say that $NAME is not there (its answer is above), so nothing is pushed: a published tag is never replaced. Run this again."
+          if ! grep -qi 'manifest unknown' "$RUNNER_TEMP/there.err"; then
+            echo "::error::The registry did not say \"manifest unknown\" for $NAME (its answer is above), so nothing is pushed: a published tag is never replaced. If the answer is a passing failure, run this again. docs/FORK_IMAGE.md, Not measured, says what to do when it is the registry's lasting answer."
             exit 1
           fi
           docker push "$NAME"

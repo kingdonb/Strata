@@ -105,7 +105,7 @@ The same build runs on GitHub: the workflow **Fork image** (`.github/workflows/f
 only, asks for the release tag, and pushes only when "push" is ticked. A run without it builds the image, starts it
 a few times without a graphics card, and throws it away. It pushes only from the main branch or from the release's
 own tag, and only a name the registry does not have yet. The registry is asked first. When it cannot be asked, or
-answers anything but "that name is not here", nothing is pushed.
+answers anything but "manifest unknown" (that name is not here), nothing is pushed.
 
 A run reads the workflow from the branch or tag it is started from. The tags of `v0.2.47-wolf.1` and
 `v0.2.47-mbp.rtx.1` do not hold it, so these two can be pushed only from the main branch, and only while main is
@@ -254,11 +254,12 @@ an image. What was run, on a Mac, on 2026-12-31, against the two published relea
   image keeps them. Both package folders held exactly the files their manifests list.
 
 - What Docker 29.10.2 says when `docker manifest inspect` fails, which is what the workflow reads before a push.
-  Against a stand-in registry on the same Mac: "manifest unknown" or "no such manifest" for a 404, "denied" for a
-  403, "toomanyrequests" for a 429, and "received unexpected HTTP status" for a 500 and a 503. Against ghcr.io,
-  without a login, for a public package of another project: "manifest unknown" for a tag it does not have, and the
-  same for a package it does not have. The workflow goes on to push only after "manifest unknown" or "no such
-  manifest".
+  Against a stand-in registry on the same Mac: "manifest unknown" for a 404 that says the tag is not there, "no such
+  manifest" for a 404 that says the package is not there, "denied" for a 403, "toomanyrequests" for a 429, and
+  "received unexpected HTTP status" for a 500 and a 503. A 401 that offers no way to log in also reads "no such
+  manifest", and that answer says nothing about the name. Against ghcr.io, without a login, for a public package of
+  another project: "manifest unknown" for a tag it does not have, and the same for a package it does not have. So
+  the workflow goes on to push only after "manifest unknown". After "no such manifest", or anything else, it stops.
 
 The tests in `terminal/tests/terminal/test_fork_image.py` cover the rest with throwaway keys and no container
 engine: whose feed the build accepts, which package it takes, what it refuses, the work folder, the build context,
@@ -280,8 +281,9 @@ unchanged `entrypoint.sh`.
 - The workflow. It cannot be started before its file is on the default branch. Not known: whether a GitHub runner
   has the disk for the mbp.rtx image (about 9 GB of packages and about 17 GB in Docker's store, by the plan's
   estimate), whether the registry takes its largest layer, and what the registry answers to a run's own token for
-  a name it does not have. If that answer is not one of the two above, the run stops before the push and prints it.
-  Also not tested: that a run cannot be started from a tag that does not hold the workflow.
+  a name it does not have. If that answer is not "manifest unknown", the run stops before the push and prints it.
+  Nothing is lost then: the image can be built by hand, and the check in the workflow is changed only after the
+  answer has been read. Also not tested: that a run cannot be started from a tag that does not hold the workflow.
 - The two ways around the closure under "What is not closed". They are read from the Terminal's code
   (`--feed` before `STRATA_UPDATE_FEED`, and the extra keys file), not run in an image. What a Wolf Terminal takes
   from a feed signed with an added key was not tried either.
