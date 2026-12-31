@@ -210,13 +210,15 @@ Every other setting is upstream's: [DOCKER.md](DOCKER.md#settings).
 A drafter is a small second model that guesses the next words, so that the large model answers faster. For some
 sizes of Qwen3.8-Flash-Next on some cards the Terminal uses a tuned drafter, a file of 340 MB:
 `qwen3.8-flash-next-dflash2.strata1.q4_0-selq4.pack`. The table is `SET_DEFAULTS` in
-`terminal/strata_control/drafting.py`. For an NVIDIA card it names the sizes IQ3_S and UD-IQ4_XS-v31.
+`terminal/strata_control/drafting.py`. In Strata 0.2.48 it names, for an NVIDIA card, the sizes IQ3_S and
+UD-IQ4_XS-v31.
 
-**An image cannot download that file.** The Terminal learns the file's address from the update feed (the feed's
-`drafters` list), and the feed address in an image is an empty folder. The lookup finds nothing and reports nothing,
-and the start goes on without the file, as on a PC that cannot reach the feed. Nothing fails. Where a drafter is
-downloaded, it is the standard one, which comes from the model's own host like the weights. Upstream's notes in
-that file measure the tuned drafter 2 to 5 percent faster than the standard one on those sizes.
+**An image does not find that file by itself.** The Terminal learns the file's address from the update feed (the
+feed's `drafters` list), and the feed address in an image is an empty folder. The lookup finds nothing and reports
+nothing, and the start goes on without the file, as on a PC that cannot reach the feed. Nothing fails. Where a
+drafter is downloaded, it is the standard one, which comes from the model's own host like the weights. In Strata
+0.2.48, upstream's notes in that file measure the tuned drafter 2 to 5 percent faster than the standard one on those
+sizes.
 
 To run with the tuned drafter, put the file where the Terminal looks before it asks the feed:
 
