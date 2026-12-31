@@ -108,6 +108,7 @@ difference.
 | The Wolf release train: a release per tag `vX-wolf.N`, signed in the workflow, whose Terminal lists, downloads and starts only the families and sizes its policy names (today Inkling-2-Mini, NemoChonk, Cascade-3 and Muse Glimmer). Nothing changes in a source checkout or in an mbp.rtx build: the train's policy is written into the build's checkout by `bake --train wolf` | `tools/fork/trains/` (`wolf.json`, `wolf.policy.json`), `terminal/strata_control/train_policy.py`, `tools/fork/fork_release.py` (`--train`, `tag`, `plan`, `audit`, `notes`), `.github/workflows/fork-wolf-release.yml`, `terminal/tests/terminal/test_fork_train_policy.py`, `test_fork_wolf_release.py`, `test_fork_wolf_e2e.py`; documented in [WOLF.md](WOLF.md) |
 | `strata update` fetches an engine again when the installed one was signed by a key this Terminal does not trust. The two trains sign their own engines with different keys and give them the same version, so after a change of train the update called an engine current that no start would accept ([WOLF.md](WOLF.md), "Engines the other train installed"). **At a sync:** keep the call in `same_build_installed` | `terminal/strata_control/shape_engine.py` (`signed_by_a_trusted_key`), `terminal/tests/terminal/test_fork_update_other_train_key.py` |
 | Strata's own licence in the packages the fork publishes: `LICENSE` at the top of the Control package, `licenses/LICENSE-strata.txt` in the Cascade-3 package | `tools/packaging/package_terminal.py` (upstream's file: two lines, before `VERSION` is written), `tools/fork/cascade3_release.sh` |
+| Container images of a fork release, one per train, for NVIDIA cards with CUDA 13 (`ghcr.io/kingdonb/strata`). Made from the published release's signed feed and its own Control package; no update path inside. No upstream file is changed. The tooling leans on four things in upstream's files: `fetch_one` in `tools/docker/fetch-engines.py`, the three scripts in `tools/docker/`, the module list and the runtime lines of `tools/docker/Dockerfile`, and the A25 block of `entrypoint.sh`. **At a sync:** run `test_fork_image.py`; bring the fork's Dockerfile and the switch table in line when it fails | `tools/fork/fork_image.py`, `tools/fork/image/` (`Dockerfile`, `closed-updates.sh`, `fork-entrypoint.sh`, `fork-strata.sh`, `selfcheck.py`), `.github/workflows/fork-image.yml`, `terminal/tests/terminal/test_fork_image.py`; documented in [FORK_IMAGE.md](FORK_IMAGE.md) |
 | Seventeen fixes that upstream can take as they are: **[PATCHES.md](PATCHES.md)**, the patch catalog. All of them are in this fork's main too, a few in other words. **At a sync:** once upstream has one, take theirs and drop its row | `docs/PATCHES.md`, `tools/fork/offers.py`, `terminal/tests/terminal/test_fork_offers.py` |
 
 ## Syncing with upstream
@@ -152,6 +153,9 @@ After a merge:
    the policy's self-test in it, with no network. Rule on each new model family and on each new file in
    `terminal/data` (a family is not offered, and a data file stops the Wolf bake, until somebody does). Then push a
    `wolf-release/...` branch for a rehearsal before the next Wolf tag.
+6. Run `test_fork_image.py` ([FORK_IMAGE.md](FORK_IMAGE.md)). It compares the fork's Dockerfile with upstream's and reads
+   every update switch out of upstream's files. When it fails, bring `tools/fork/image/Dockerfile` and the switch table
+   in `tools/fork/fork_image.py` in line with what upstream changed.
 
 Push the upstream tags the fork merged (`v0.2.2`, `v0.2.3.1`, `v0.2.13.1`, `v0.2.14`, `v0.2.14.1`, `v0.2.15`, `v0.2.16`, `v0.2.17`, `v0.2.18`, `v0.2.19`, `v0.2.20`, `v0.2.22`, `v0.2.23`, `v0.2.24`, `v0.2.25`, `v0.2.26`, `v0.2.27`, `v0.2.28`, `v0.2.29`, `v0.2.34`, `v0.2.35`, `v0.2.36`, `v0.2.36.1`, `v0.2.37`, `v0.2.47` so far) to the fork, not every upstream tag.
 Merged and not pushed yet (2026-12-30): `v0.2.21`, `v0.2.30`, `v0.2.33`, `v0.2.38`, `v0.2.40`, `v0.2.41`, `v0.2.42`, `v0.2.43`, `v0.2.44`, `v0.2.45`, `v0.2.46`.
@@ -233,8 +237,8 @@ them, and a new copy of the file from upstream stays disabled:
 | Intake, Reopen | `intake.yml`, `reopen.yml` (upstream's issue triage) |
 | Scripts test | `scripts-test.yml` |
 
-Still on: Title area, Docs, Fork check, Fork release build, Fork Wolf release. Docker images and Intel runner only
-start by hand or from a branch the fork does not use.
+Still on: Title area, Docs, Fork check, Fork release build, Fork Wolf release. Docker images, Fork image and Intel
+runner only start by hand or from a branch the fork does not use.
 
 **What runs instead.** `.github/workflows/fork-check.yml`, "Fork check", on every pull request and by hand. One Linux
 job, in this order:
@@ -251,7 +255,8 @@ job, in this order:
    the step unseen.
 4. The fork's own test files: Cascade-3 control and serving, the remote front-end (`test_remote.py`), the skills of
    the web chat (`test_skills.py`), the MCP servers of every model (`test_mcp_shared.py`, and the four
-   `Http` classes of `test_mcp.py`, about servers at an address), the Wolf train, the fork's run configs, the Qwen3.6 setup on a Mac
+   `Http` classes of `test_mcp.py`, about servers at an address), the Wolf train, the container image tooling
+   (`test_fork_image.py`), the fork's run configs, the Qwen3.6 setup on a Mac
    (`test_setup_mac_q36.py`, no Mac needed), what a chat may do
    with the Strata tools (`test_strata_mcp_host.py`), what the launcher's delete keeps
    (`test_tui_delete_model_files.py`), the Cascade-3 reference and compare tools, and the web page's key messages
@@ -402,6 +407,8 @@ The steps of a release `vX-mbp.rtx.N`:
    On a PC with an older fork release run `strata update` before the next `strata launch`, and say so in the notes. A
    launch fetches a newer engine for a model like NemoChonk or Cascade-3 by itself as soon as the release is the latest
    one, and a 0.1.90 Terminal then runs it with its old server. Nobody has tested that mix.
+6. When the release is published, its container image can be made: [FORK_IMAGE.md](FORK_IMAGE.md). The image is built
+   from the published files, so this step comes last and changes nothing in the release.
 
 ### Release runbook and lessons learned (2026-12-20/21)
 

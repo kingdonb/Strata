@@ -370,6 +370,13 @@ More to know:
 - A second release on the same upstream version carries the same package numbers, as on the other train. A machine
   takes it by running the installer again.
 
+### The container image
+
+After a release is published, a container image of it can be built for NVIDIA cards on Linux:
+`ghcr.io/kingdonb/strata:<version>-wolf.<N>-cuda13` ([FORK_IMAGE.md](FORK_IMAGE.md)). It holds that release's
+Terminal, with the Wolf policy, and the engines its feed names. It never updates itself, and a Wolf image never has
+a `latest` tag.
+
 ### Where a release lives
 
 | What | Where |
