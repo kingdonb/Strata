@@ -8,7 +8,9 @@
 #
 # What a run may push, and where from:
 #   - only the one name above. No name is ever "latest", for either train;
-#   - only from the main branch or from the release's own tag, so the tooling that makes the image has been merged;
+#   - only from the main branch or from the release's own tag, so the tooling that makes the image has been merged.
+#     A release tagged before this file was merged has no tag that holds it: it is pushed from main, and only while
+#     main is still of that release's upstream version (docs/FORK_IMAGE.md, "Making an image");
 #   - only a name the registry does not have yet. A published image is never replaced: a mistake gets a new release;
 #   - with the run's own GITHUB_TOKEN and nothing else. There is no other secret in this file.
 #
