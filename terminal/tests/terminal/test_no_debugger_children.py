@@ -177,6 +177,7 @@ STRATA_PROGRAMS = {
     "strata_control/tuning.py": 2,     # engine --help and the bare-flag probe of an undocumented flag (#4652), both engine_env
     "strata_control/shape_engine.py": 3,  # engine --version / --geometry, and a shape's second program's --version (strata-q4-lite); all three run with the environment _test_start builds through quiet_crash_env
     "serve/hy4_kind.py": 1,            # `strata-hy4 --info <model>` before a Hy4-Flash start (what the engine can do: drafter, images); env through quiet_crash_env
+    "serve/cascade3_kind.py": 1,       # the fork's: `strata-cascade3 --version` before a Cascade-3 start (an older engine starts without the saved reserve); env through quiet_crash_env
     "serve/inkling_kind.py": 1,        # `strata-inkling --info <model>` before an Inkling-2-Mini start (drafter, images); env through quiet_crash_env
     "strata_control/nemochonk_fit.py": 1,   # strata-nemochonk --gpu-plan --json (the engine's own placement; only where the engine has that command, ENGINE_FLAGS["gpu_plan"]); env through quiet_crash_env
     "strata_control/ling32_fit.py": 1,   # `strata-ling32 --probe-cap` (how much one process can allocate for a Windows integrated GPU; setup asks it once); env through quiet_crash_env
