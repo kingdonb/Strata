@@ -430,21 +430,29 @@ class TrainFile(Scratch):
         self.assertEqual(stop.exception.code, 2)
         self.assertIn("'q5' is not a memory format.", said.getvalue())
         self.assertIn("Choose one of: int8, q4_0, k8v4, fp16, fp8, k8v8, bf16, q8_0, auto, q5_0, q4_1, nvfp4, q8.", said.getvalue())       # q8: Cascade-3's KV dtype; auto/q5_0/q4_1/nvfp4: Muse-Glimmer's words joined the option
-        self.assertIn("NemoChonk's Ultra and Compact builds are started without `--kv`", kv)
+        self.assertIn("NemoChonk takes `q8_0` (also written `int8` or `q8`), `q4_0` and `fp8`; `bf16` is what its engine uses with none said, and any other "
+                      "word is not passed on. On a Mac NemoChonk is started without `--kv`.", kv)
         self.assertEqual(nemochonk_family.OFFICIAL_BUILDS, ("Ultra", "Compact"))
-        # upstream 0.2.41 added two packs made by a third party; this train does not offer them (test_fork_train_policy.py, Names), and they too are
-        # started without --kv (the loop below runs over all four).  A fifth build fails here, so that the sentence above is read again.
+        # upstream 0.2.41 added two packs made by a third party; this train does not offer them (test_fork_train_policy.py, Names), and the
+        # loop below runs over all four.  A fifth build fails here, so that the sentence above is read again.
         self.assertEqual(nemochonk_family.BUILDS, ("Ultra", "Compact") + nemochonk_family.CHIPS_BUILDS)
         self.assertEqual(nemochonk_family.CHIPS_BUILDS, ("CHiPS-Ultra", "CHiPS-Compact"))
-        self.assertNotIn("--kv", nemochonk_fit.PACK_ENGINE_FLAGS.values())
+        self.assertEqual(nemochonk_fit.PACK_ENGINE_FLAGS["kv"], "--kv")                # upstream 0.2.47 passes it on; before, a pack was started without it
         self.assertNotIn("--kv", nemochonk_fit.METAL_ENGINE_FLAGS.values())
         for build in nemochonk_family.BUILDS:
             pack = "/models/" + nemochonk_family.MODEL_FILES[build]
             self.assertTrue(pack.endswith(".strata"), pack)
-            for backend in ("cuda", "hip", "metal"):                                 # a --kv left in a run config, and one asked for now: neither stays
-                cfg = runner.apply_nemochonk_choices({"backend": backend}, ["--model", pack, "--ctx", "4096", "--kv", "q8_0"],
-                                                     settings.LaunchSettings(family="nemochonk", kv="q4_0"))
-                self.assertNotIn("--kv", cfg["args"], (build, backend))
+            def words(backend, word, left=()):
+                args = runner.apply_nemochonk_choices({"backend": backend}, ["--model", pack, "--ctx", "4096", *left],
+                                                      settings.LaunchSettings(family="nemochonk", kv=word))["args"]
+                return [args[i + 1] for i, a in enumerate(args) if a == "--kv"]
+            for backend in ("cuda", "hip"):
+                for word in (None, *settings.KV_MODES):
+                    want = {"q8_0": ["q8_0"], "int8": ["q8_0"], "q8": ["q8_0"], "q4_0": ["q4_0"], "fp8": ["fp8"]}.get(word, [])
+                    self.assertEqual(words(backend, word), want, (build, backend, word))
+                self.assertEqual(words(backend, "bf16", ("--kv", "q8_0")), [], (build, backend))      # back to the engine's default
+            for word in (None, *settings.KV_MODES):                                  # a Mac: neither one left in a run config nor one asked for stays
+                self.assertEqual(words("metal", word, ("--kv", "q8_0")), [], (build, word))
         # --parallel
         self.assertIn("Inkling-2-Mini runs up to 64; NemoChonk answers one at a time, so a higher N is not used there.", parallel)
         self.assertEqual((settings.max_parallel("inkling-2-mini"), settings.max_parallel("nemochonk"), inkling_family.MAX_PARALLEL), (64, 1, 64))
