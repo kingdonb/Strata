@@ -854,6 +854,75 @@ class NoUpdate(Case):
                 self.assertTrue(name.startswith("STRATA_UPDATE_") or re.search(rf"[ (|]{name}[|)]", closure), name)
         self.assertIn("STRATA_UPDATE_*", closure)
 
+    # (f) the switches that are left alone
+    def test_a_switch_that_is_left_reaches_the_terminal_and_is_not_named(self):
+        left = {name: "1" for name, (ruling, _) in fi.KNOWN_SWITCHES.items() if ruling == "left"}
+        self.assertEqual(sorted(left), ["STRATA_AFTER_CONTROL_UPDATE", "STRATA_DELTA_UPDATE", "STRATA_HANDOVER"])
+        code, seen, out, err = self.entry(STRATA_SET="STRATA_DELTA_UPDATE=1 prefill=65536", **left)
+        self.assertEqual(code, 0, err)
+        self.assert_closed(seen)
+        self.assertEqual({name: seen.get(name) for name in left}, left)
+        self.assertEqual(seen["STRATA_SET"], "STRATA_DELTA_UPDATE=1 prefill=65536")
+        self.assertTrue(out.splitlines()[0].endswith("To upgrade, start a newer image."), out.splitlines()[0])      # nothing is listed as ignored
+        code, seen, out, err = self.strata("launch", "--family", "glimmer", **left)
+        self.assertEqual((code, err), (0, ""))
+        self.assert_closed(seen)
+        self.assertEqual({name: seen.get(name) for name in left}, left)
+
+    def test_the_delta_switch_is_about_pinned_model_files_and_reads_no_feed(self):
+        """STRATA_DELTA_UPDATE (upstream v0.2.48) is left as the container was given it. What that ruling stands on, read out of setup.py: the
+        switch is read in one place; that place gates one path, inside download(), for a file that is already there and has a pinned size and
+        SHA-256; the path asks the file's own address for byte ranges and reads no update feed; and an engine archive is downloaded without a
+        pin, so it never takes that path. A sync that moves any of this fails here: read what the switch does now and rule on it again."""
+        import ast
+        self.assertEqual(fi.KNOWN_SWITCHES["STRATA_DELTA_UPDATE"][0], "left")
+        source = (ROOT / "setup.py").read_text(encoding="utf-8")
+        top = {node.name: node for node in ast.parse(source).body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+
+        def calls(node, name: str) -> list:
+            return [c for c in ast.walk(node) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == name]
+
+        def callers(name: str) -> set:
+            return {where for where, node in top.items() if calls(node, name)}
+
+        def strings(node) -> set:
+            return {c.value for c in ast.walk(node) if isinstance(c, ast.Constant) and isinstance(c.value, str)}
+
+        # read in one place, and nowhere in the Terminal's update code or upstream's entrypoint
+        self.assertEqual({where for where, node in top.items() if "STRATA_DELTA_UPDATE" in strings(node)}, {"delta_allowed"})
+        others = [UPSTREAM_DOCKER / "entrypoint.sh", ROOT / "tools" / "download_source.py"]
+        for folder in (ROOT / "strata_control", ROOT / "strata_cli"):
+            others += [p for p in sorted(folder.rglob("*.py")) if not p.name.startswith("test_") and "tests" not in p.parts]
+        self.assertEqual([p.relative_to(REPO).as_posix() for p in others if "STRATA_DELTA_UPDATE" in p.read_text(encoding="utf-8", errors="replace")], [])
+        # it gates one path: download() asks delta_update(), for a file with a pin
+        self.assertEqual(callers("delta_allowed"), {"delta_local_allowed", "delta_update", "download"})
+        self.assertEqual(callers("delta_local_allowed"), {"_delta_local_plan"})
+        self.assertEqual(callers("delta_update"), {"download"})
+        self.assertEqual(callers("delta_tensor_patch"), {"delta_update"})
+        asked = calls(top["download"], "delta_update")
+        self.assertGreaterEqual(len(asked), 1)
+        for call in asked:
+            self.assertEqual(([ast.unparse(arg) for arg in call.args], call.keywords), (["cur_url", "dst", "fixed"], []))
+        pins = [node.value for node in ast.walk(top["download"]) if isinstance(node, ast.Assign) and [ast.unparse(t) for t in node.targets] == ["fixed"]]
+        self.assertEqual(len(pins), 1)
+        self.assertEqual({n.id for n in ast.walk(pins[0]) if isinstance(n, ast.Name)}, {"pin", "meta"})      # the pinned size and SHA-256, or the ones the model's host publishes
+        # the path itself: the three DELTA switches and no other, no feed, no engine, no components folder
+        delta = {name: node for name, node in top.items() if name.startswith(("delta_", "_delta_"))}
+        self.assertGreaterEqual(len(delta), 10)
+        switches = set()
+        for name, node in delta.items():
+            text = ast.get_source_segment(source, node).lower()
+            for word in ("feed", "engine", "component", "updater", "strata_update", "control"):
+                self.assertNotIn(word, text, f"{name} names {word!r}")
+            switches |= {s for s in strings(node) if re.fullmatch(r"[A-Z][A-Z0-9_]+", s)}
+        self.assertEqual(switches, {"STRATA_DELTA_UPDATE", "STRATA_DELTA_LOCAL", "STRATA_DELTA_DRY"})
+        # an engine archive has no pin: download() is given its address, a place and a label, and no size or SHA-256 to expect
+        engines = [c for node in top.values() for c in calls(node, "download")
+                   if len(c.args) >= 3 and isinstance(c.args[2], ast.Constant) and "engine" in str(c.args[2].value).lower()]
+        self.assertGreaterEqual(len(engines), 2)
+        for call in engines:
+            self.assertEqual((len(call.args), call.keywords), (3, []), ast.unparse(call))
+
 
 # ---------------------------------------------------------------------------------------------- upstream's entrypoint with no main engine
 

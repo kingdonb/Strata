@@ -125,6 +125,11 @@ KNOWN_SWITCHES = {
     "STRATA_FEED_MODELS": ("forced", "0"),
     "STRATA_REQUIRE_SIGNED_COMPONENTS": ("forced", "1"),
     "STRATA_COMPONENTS_DIR": ("forced", "/opt/strata/components"),
+    # upstream v0.2.48, terminal/setup.py: only the letters UPDATE make it look like an update switch. Set to 1, setup's download() brings a model
+    # file that is already there to its pinned size and SHA-256 by asking the file's own address for the byte ranges that changed, in place of
+    # the whole file. It reads no update feed, and an engine or Control package never passes through it: those have no pin in setup.py.
+    "STRATA_DELTA_UPDATE": ("left", "setup's opt-in for fetching only the changed parts of a pinned model file from the model's own address; "
+                                    "no feed is read and no engine or Terminal file is fetched"),
 }
 
 
