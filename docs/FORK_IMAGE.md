@@ -322,12 +322,35 @@ One card holds one model at a time, so the host and the container take turns:
 
 ## Measured
 
-No image had been built with this tooling when this page was written (2026-12-31), so nothing here is measured on
-an image.
+Three images were built with this tooling on 2026-12-31, on a Linux PC with an NVIDIA card (Ubuntu 26.04, rootless
+Podman 5.7.0, the system's Python 3.14.4 for the tool), and checked without the card. Nothing was pushed.
 
-<!-- BUILD RESULT: pending. A first build of the two v0.2.47 images with rootless Podman was running when this page
-     was last changed (2026-12-31) and its result was not known. When it is: replace this comment and the sentence
-     above with what was built and seen, and move each item it settles from "Not measured" to this list. -->
+| Release | Tool commit | Size | Packages the image's own check names |
+|---|---|---|---|
+| `v0.2.48-mbp.rtx.1` | `8ba4de910` (Strata 0.2.48) | 8.27 GB | the main engine 0.1.97 and eight shape engines |
+| `v0.2.47-wolf.1` | `d91ffb987` (Strata 0.2.47) | 3.32 GB | four shape engines, no main engine |
+| `v0.2.47-mbp.rtx.1` | `d91ffb987` (Strata 0.2.47) | 8.49 GB | the main engine 0.1.97 and eight shape engines |
+
+- Every build ended with exit code 0. The tool downloaded each package itself and checked it against the signed feed.
+  The base image was named by its digest. The Wolf build took under 3 minutes, an mbp.rtx build about 7. A second
+  build of the same release from the same work folder took 45 seconds: nothing was downloaded again and Podman took
+  every layer but the labels from its cache, so the checks inside the build did not run a second time. The 0.2.48
+  image in the table is a third build, made with `--no-cache` from the tool commit named there: it took 3 minutes
+  with the packages already in the work folder, and every check inside the build ran again.
+- Inside each build that did not come from the cache, the release's own Terminal started, upstream's package check passed for every
+  package, the dynamic linker found every library of every package except the graphics driver's own (`libcuda`,
+  `libnvidia-*`), which the check leaves out because they come from the host, and `selfcheck.py` ended with
+  "selfcheck: ok", run by the Python the Control package brings. It named the signer of each package: the train's
+  own key for Glimmer and Cascade-3, upstream's for the rest.
+- In each image, with the network off: `strata --version` printed the release's version and ended with 0. `strata
+  update`, started with `ALLOW_ENGINE_UPDATE=1`, was refused and ended with 2. A container given another feed address,
+  more trusted keys, `STRATA_REQUIRE_SIGNED_COMPONENTS=0` and another components folder printed
+  `/opt/strata/no-feed|unset|unset|1|/opt/strata/components`. The Terminal called past the wrapper, without
+  `--feed`, read the forced address and ended with 6.
+- A plain start without a card ended with 3, after upstream's own message that the container cannot use the card,
+  and printed the one line about never updating exactly once.
+- The labels name the release, the train, the feed's and the Control's SHA-256, the tool commit and the base image's
+  digest. The health check is upstream's `healthcheck.sh`.
 
 What was run, on a Mac, on 2026-12-31, against the two published releases `v0.2.47-wolf.1` and `v0.2.47-mbp.rtx.1`,
 from a checkout of Strata 0.2.47:
@@ -370,13 +393,7 @@ unchanged `entrypoint.sh`.
 
 ## Not measured
 
-- A build. Not with Podman (`--format docker`, the temporary folder, the base image named by its digest) and not
-  with Docker.
-- The published Control package inside an image: that it unpacks to a Terminal that starts, and that the image's
-  own check passes with the Python it brings.
-- The download of the packages by the tool itself (the checks above used files fetched by hand), and the other
-  engine packages of the two releases.
-- Upstream's check that the dynamic linker finds every library of a package inside the image.
+- A build with Docker. The three builds above were Podman's.
 - A start with a graphics card: that a model loads and answers, under Podman, Docker or Kubernetes. The commands
   and the Deployment's list above are put together from upstream's page and from reading the scripts.
 - The two commands under "Without a registry".
@@ -394,4 +411,5 @@ unchanged `entrypoint.sh`.
 - The two ways around the closure under "What is not closed". They are read from the Terminal's code
   (`--feed` before `STRATA_UPDATE_FEED`, and the extra keys file), not run in an image. What a Wolf Terminal takes
   from a feed signed with an added key was not tried either.
-- The size of a finished image, and how long a build takes.
+- The disk a build needs at its peak, in the work folder and in the container engine's store. The plan's estimate
+  was not compared with it.
