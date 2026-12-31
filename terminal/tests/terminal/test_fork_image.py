@@ -46,7 +46,11 @@ import strata_cli  # noqa: E402
 from strata_control import engine_component as ec, feed as feedmod, shape_engine, signing  # noqa: E402
 from tests.terminal import update_fixture as fx  # noqa: E402
 
-WOLF_TAG, MBP_TAG = "v0.2.47-wolf.1", "v0.2.47-mbp.rtx.1"
+#: The releases the cases make are of this tree's own version: the tool refuses a release of another version than its checkout's, so a tag
+#: written out here would stop every case that runs the real command line after the next sync with upstream.
+VERSION = strata_cli.PRODUCT_VERSION
+WOLF_TAG, MBP_TAG = f"v{VERSION}-wolf.1", f"v{VERSION}-mbp.rtx.1"
+WOLF_NAME, MBP_NAME = f"ghcr.io/kingdonb/strata:{VERSION}-wolf.1-cuda13", f"ghcr.io/kingdonb/strata:{VERSION}-mbp.rtx.1-cuda13"
 SH = shutil.which("sh")
 BASH = shutil.which("bash")
 IMAGE_FILES = REPO / "tools" / "fork" / "image"
@@ -211,9 +215,12 @@ class Case(unittest.TestCase):
 # ---------------------------------------------------------------------------------------------- names
 
 class Names(unittest.TestCase):
-    def test_the_two_published_releases_have_exactly_these_names(self):
-        self.assertEqual(fi.image_name(fi.release_of(WOLF_TAG)), "ghcr.io/kingdonb/strata:0.2.47-wolf.1-cuda13")
-        self.assertEqual(fi.image_name(fi.release_of(MBP_TAG)), "ghcr.io/kingdonb/strata:0.2.47-mbp.rtx.1-cuda13")
+    def test_a_release_has_exactly_one_name(self):
+        """The first two are written out: they are published releases, and a name is read from the tag alone, whatever version the tree is."""
+        self.assertEqual(fi.image_name(fi.release_of("v0.2.47-wolf.1")), "ghcr.io/kingdonb/strata:0.2.47-wolf.1-cuda13")
+        self.assertEqual(fi.image_name(fi.release_of("v0.2.47-mbp.rtx.1")), "ghcr.io/kingdonb/strata:0.2.47-mbp.rtx.1-cuda13")
+        self.assertEqual(fi.image_name(fi.release_of(WOLF_TAG)), WOLF_NAME)
+        self.assertEqual(fi.image_name(fi.release_of(MBP_TAG)), MBP_NAME)
 
     def test_a_release_knows_its_train(self):
         wolf, mbp = fi.release_of(WOLF_TAG), fi.release_of(MBP_TAG)
@@ -221,7 +228,8 @@ class Names(unittest.TestCase):
         self.assertEqual((mbp.train, mbp.channel, mbp.n, mbp.sequence_offset, mbp.policy), ("mbp.rtx", "stable", 1, 0, False))
         self.assertEqual(wolf.default_feed, "https://github.com/kingdonb/Strata/releases/download/wolf/strata-feed.json")
         self.assertEqual(mbp.default_feed, "https://github.com/kingdonb/Strata/releases/latest/download/strata-feed.json")
-        self.assertEqual((wolf.upstream_version, mbp.upstream_version), ("0.2.47", "0.2.47"))
+        self.assertEqual((wolf.upstream_version, mbp.upstream_version), (VERSION, VERSION))
+        self.assertEqual(fi.release_of("v0.2.47-wolf.1").upstream_version, "0.2.47")
         self.assertIsNone(mbp.train_file)
         self.assertEqual(wolf.train_file["train"], "wolf")
         self.assertEqual(wolf.key_id, fr.train_public_key(fr.load_train("wolf"))["key_id"])
@@ -263,7 +271,7 @@ class Names(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(fi.main(["name", "--release-tag", MBP_TAG]), 0)
-        self.assertEqual(out.getvalue(), "ghcr.io/kingdonb/strata:0.2.47-mbp.rtx.1-cuda13\n")
+        self.assertEqual(out.getvalue(), MBP_NAME + "\n")
 
     def test_the_script_calls_no_push_and_names_no_other_registry(self):
         text = Path(fi.__file__).read_text(encoding="utf-8")
@@ -371,8 +379,8 @@ class FeedTrust(Case):
         self.assertIn("not trusted", self.refused(release(), source))
 
     def test_the_address_of_a_release_is_its_own_tag_never_a_rolling_one(self):
-        self.assertEqual(fi.source_of(fi.release_of(WOLF_TAG), None), "https://github.com/kingdonb/Strata/releases/download/v0.2.47-wolf.1")
-        self.assertEqual(fi.source_of(fi.release_of(MBP_TAG), None), "https://github.com/kingdonb/Strata/releases/download/v0.2.47-mbp.rtx.1")
+        self.assertEqual(fi.source_of(fi.release_of(WOLF_TAG), None), f"https://github.com/kingdonb/Strata/releases/download/{WOLF_TAG}")
+        self.assertEqual(fi.source_of(fi.release_of(MBP_TAG), None), f"https://github.com/kingdonb/Strata/releases/download/{MBP_TAG}")
         self.assertEqual(fi.source_of(fi.release_of(MBP_TAG), "/a/folder"), "/a/folder")
 
 
@@ -1324,17 +1332,17 @@ class WorkFolder(BuildCase):
         work = self.tmp / "work"
         self.assertEqual(self.build(rel, source, work)[0], 0)
         (work / "build.json").write_text("{}\n", encoding="utf-8")
-        second = release(n=2, tag="v0.2.47-wolf.2")
+        second = release(n=2, tag=f"v{VERSION}-wolf.2")
         _, other = self.release_folder("second", rel=second, shapes=(("glimmer", "0.1.99.2", "T"), ("nemochonk", "0.1.99", "U")))
         code, out, err = self.build(second, other, work)
         self.assertEqual(code, 0, err)
         self.assertIn(f"holds the work of {WOLF_TAG}: removed", err)
-        self.assertEqual((work / ".fork-image-work").read_text(encoding="utf-8"), "v0.2.47-wolf.2\n")
+        self.assertEqual((work / ".fork-image-work").read_text(encoding="utf-8"), f"v{VERSION}-wolf.2\n")
         self.assertEqual(sorted(p.name for p in (work / "ctx" / "components" / "shapes").iterdir()), ["glimmer", "nemochonk"])
         self.assertEqual([p.name for p in (work / "ctx" / "components" / "shapes" / "glimmer" / "engine").iterdir()], ["0.1.99.2-linux-x86_64-cuda-cuda13"])
         self.assertFalse((work / "build.json").exists())
         self.assertEqual((work / "feed" / "strata-feed.json").read_bytes(), (other / "strata-feed.json").read_bytes())
-        self.assertEqual((work / "ctx" / "fork" / "release.txt").read_text(encoding="utf-8"), "v0.2.47-wolf.2\nwolf\n")
+        self.assertEqual((work / "ctx" / "fork" / "release.txt").read_text(encoding="utf-8"), f"v{VERSION}-wolf.2\nwolf\n")
 
     def test_a_second_run_keeps_a_clean_package_and_fetches_a_touched_one_again(self):
         rel, source = self.release_folder()
@@ -1464,11 +1472,11 @@ class ContainerCommands(BuildCase):
         self.assertEqual(commands[1], ["podman", "pull", "docker.io/library/ubuntu:24.04"])
         build = commands[3]
         self.assertEqual(build[:4], ["podman", "build", "--format", "docker"])
-        self.assertEqual(build[build.index("-t") + 1], "ghcr.io/kingdonb/strata:0.2.47-wolf.1-cuda13")
+        self.assertEqual(build[build.index("-t") + 1], WOLF_NAME)
         self.assertEqual(build.count("-t"), 1)
         self.assertEqual(build[-1], str(work / "ctx"))
         self.assertIn("BASE_IMAGE=docker.io/library/ubuntu@sha256:" + "ab" * 32, build)
-        self.assertIn("STRATA_VERSION=0.2.47-wolf.1", build)
+        self.assertIn(f"STRATA_VERSION={VERSION}-wolf.1", build)
         self.assertIn("ENGINE_LABEL=cascade3=0.1.96.2,glimmer=0.1.99.1", build)
         labels = dict(a.split("=", 1) for a in build[build.index("--label") + 1::2] if "=" in a and build[build.index(a) - 1] == "--label")
         self.assertEqual(labels["io.github.kingdonb.strata.train"], "wolf")
@@ -1481,7 +1489,7 @@ class ContainerCommands(BuildCase):
             self.assertEqual(env.get("HOME"), os.environ.get("HOME"))
             self.assertFalse({"push", "login", "tag", "save", "load", "manifest"} & set(command[1:3]), command)
         record = json.loads((work / "build.json").read_text(encoding="utf-8"))
-        self.assertEqual(record["image"], {"name": "ghcr.io/kingdonb/strata:0.2.47-wolf.1-cuda13", "id": "sha256:" + "cd" * 32})
+        self.assertEqual(record["image"], {"name": WOLF_NAME, "id": "sha256:" + "cd" * 32})
         self.assertEqual((record["release"], record["train"], record["base"]["pinned"], record["engine"]["name"]), (WOLF_TAG, "wolf", True, "podman"))
         self.assertEqual([p["signer"] for p in record["packages"]], [key("T")["key_id"]] * 2)
         self.assertIn("own store", out)
@@ -1517,7 +1525,7 @@ class ContainerCommands(BuildCase):
         rel, source = self.release_folder()
         text = self.plan(rel, source)
         self.assertIn("engine       podman if present, else docker\n", text)
-        self.assertIn("build        <engine> build [--format docker] -f <work>/ctx/Dockerfile -t ghcr.io/kingdonb/strata:0.2.47-wolf.1-cuda13 ", text)
+        self.assertIn(f"build        <engine> build [--format docker] -f <work>/ctx/Dockerfile -t {WOLF_NAME} ", text)
         self.assertTrue(text.endswith("nothing was downloaded, built or pushed\n"), text[-200:])
         self.assertIn("build        docker build -f <work>/ctx/Dockerfile ", self.plan(rel, source, "--engine", "docker"))
         self.assertIn("build        podman build --format docker -f <work>/ctx/Dockerfile ", self.plan(rel, source, "--engine", "podman"))
@@ -1713,7 +1721,7 @@ class Workflow(unittest.TestCase):
 
     # the steps themselves, run by the shell GitHub gives a step with no `shell:` (bash -e), with stand-ins for python3 and docker
     PYTHON_STAND_IN = ('#!/bin/sh\n[ "${PLAN_CODE:-0}" = 0 ] || { echo "fork-image: this is not the feed of the release" >&2; exit "$PLAN_CODE"; }\n'
-                       'case "$2" in name) echo ghcr.io/kingdonb/strata:0.2.47-wolf.1-cuda13 ;; plan) echo "release      $4" ;; esac\n')
+                       f'case "$2" in name) echo {WOLF_NAME} ;; plan) echo "release      $4" ;; esac\n')
     DOCKER_STAND_IN = ('#!/bin/sh\necho "docker $*" >> "$CALLS"\ncase "$1" in\n  login) cat > /dev/null ;;\n'
                        '  manifest) if [ "${THERE:-no}" = yes ]; then echo "{}"; else printf "%s\\n" "$ANSWER" >&2; exit 1; fi ;;\n'
                        '  push) exit "${PUSH_CODE:-0}" ;;\n'
@@ -1759,7 +1767,7 @@ class Workflow(unittest.TestCase):
 
     @unittest.skipUnless(BASH is not None and os.name == "posix", "the steps run in bash on a GitHub runner")
     def test_only_the_registrys_not_there_lets_a_push_go_on(self):
-        name = "ghcr.io/kingdonb/strata:0.2.47-wolf.1-cuda13"
+        name = WOLF_NAME
         secret = {"GITHUB_TOKEN": "a-token-nobody-prints", "ACTOR": "somebody"}
         # the registry has the name: nothing is pushed
         box = self.box()
@@ -1849,7 +1857,7 @@ class Workflow(unittest.TestCase):
                 r = subprocess.run([SH, "-n"], input=step["run"], capture_output=True, text=True, timeout=60)
                 self.assertEqual(r.returncode, 0, f"{step.get('name')}: {r.stderr}")
         where = self.step("Where this run may push")["run"]
-        for ref, code in (("refs/heads/main", 0), (f"refs/tags/{WOLF_TAG}", 0), ("refs/heads/fork-image/both-trains", 1), ("refs/tags/v0.2.47-wolf.2", 1),
+        for ref, code in (("refs/heads/main", 0), (f"refs/tags/{WOLF_TAG}", 0), ("refs/heads/fork-image/both-trains", 1), (f"refs/tags/v{VERSION}-wolf.2", 1),
                           ("refs/heads/main2", 1), ("refs/pull/1/merge", 1), ("", 1)):
             r = subprocess.run([SH, "-c", where], capture_output=True, text=True, timeout=60, env={"PATH": os.environ.get("PATH", ""), "GITHUB_REF": ref, "TAG": WOLF_TAG})
             self.assertEqual(r.returncode, code, f"{ref}: {r.stdout}{r.stderr}")
