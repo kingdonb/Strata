@@ -65,7 +65,8 @@ COPIED = ("terminal/strata.py", "terminal/setup.py", "terminal/tools/strata_mcp.
           # the four family modules and Inkling's fit module: the bake's size comparison reads their build tables in a child of its own
           "terminal/strata_control/inkling_family.py", "terminal/strata_control/inkling_fit.py", "terminal/strata_control/nemochonk_family.py",
           "terminal/strata_control/glimmer_family.py", "terminal/strata_control/cascade3_family.py",
-          "terminal/serve/web/index.html")
+          "terminal/serve/web/index.html",
+          "terminal/strata_cli/launch/runner.py")      # upstream v0.2.48: a fifth place that names the feed channel (missing_hip_shape_note)
 #: what a desktop leaves in a folder: never part of a checkout made for a build
 JUNK = (".DS_Store", "Thumbs.db", "__pycache__")
 
@@ -401,6 +402,8 @@ class TrainFile(Scratch):
         step = rows[next(old for old in rows if old.startswith('"fit to your card"'))]
         policy_row = rows[next(old for old in rows if old.startswith("`--set draft-conf=off`"))]
         imported = rows[next(old for old in rows if "Gyro-S" in old)]
+        shapes = rows["(`q4_lite`, `nemochonk`, `hy4`, `dsv41`, `glimmer`, `ling32`, `inkling2`)"]               # upstream 0.2.48: `strata update --want-shape SHAPE`
+        self.assertEqual(sorted(re.findall(r"`(\w+)`", shapes)), sorted(self.train["feed"]["shapes"]))             # the engines the train's feed carries, and no other
         # --kv
         self.assertIn("Inkling-2-Mini takes `fp16` or `fp8`, and on an NVIDIA card also `k8v8` and `k8v4`.", kv)
         self.assertEqual(settings.inkling_kv_modes("cuda"), ("fp16", "fp8", "k8v8", "k8v4"))
@@ -430,8 +433,9 @@ class TrainFile(Scratch):
         self.assertEqual(stop.exception.code, 2)
         self.assertIn("'q5' is not a memory format.", said.getvalue())
         self.assertIn("Choose one of: int8, q4_0, k8v4, fp16, fp8, k8v8, bf16, q8_0, auto, q5_0, q4_1, nvfp4, q8.", said.getvalue())       # q8: Cascade-3's KV dtype; auto/q5_0/q4_1/nvfp4: Muse-Glimmer's words joined the option
-        self.assertIn("NemoChonk takes `q8_0` (also written `int8` or `q8`), `q4_0` and `fp8`; `bf16` is what its engine uses with none said, and any other "
-                      "word is not passed on. On a Mac NemoChonk is started without `--kv`.", kv)
+        self.assertIn("NemoChonk on an NVIDIA or AMD card takes `bf16`, `q8_0` (also written `int8` or `q8`), `q4_0` and `fp8`, and keeps the one you name. "
+                      "With `auto` no `--kv` is passed and its engine picks the format, as it does with none said; any other word is not passed on. "
+                      "On an Intel card and on a Mac NemoChonk is started without `--kv`.", kv)
         self.assertEqual(nemochonk_family.OFFICIAL_BUILDS, ("Ultra", "Compact"))
         # upstream 0.2.41 added two packs made by a third party; this train does not offer them (test_fork_train_policy.py, Names), and the
         # loop below runs over all four.  A fifth build fails here, so that the sentence above is read again.
@@ -447,19 +451,29 @@ class TrainFile(Scratch):
                                                       settings.LaunchSettings(family="nemochonk", kv=word))["args"]
                 return [args[i + 1] for i, a in enumerate(args) if a == "--kv"]
             for backend in ("cuda", "hip"):
-                for word in (None, *settings.KV_MODES):
-                    want = {"q8_0": ["q8_0"], "int8": ["q8_0"], "q8": ["q8_0"], "q4_0": ["q4_0"], "fp8": ["fp8"]}.get(word, [])
+                for word in (None, *settings.KV_MODES):                              # upstream 0.2.48 passes bf16 on too: a format that is named is kept by the engine
+                    want = {"bf16": ["bf16"], "q8_0": ["q8_0"], "int8": ["q8_0"], "q8": ["q8_0"], "q4_0": ["q4_0"], "fp8": ["fp8"]}.get(word, [])
                     self.assertEqual(words(backend, word), want, (build, backend, word))
-                self.assertEqual(words(backend, "bf16", ("--kv", "q8_0")), [], (build, backend))      # back to the engine's default
-            for word in (None, *settings.KV_MODES):                                  # a Mac: neither one left in a run config nor one asked for stays
-                self.assertEqual(words("metal", word, ("--kv", "q8_0")), [], (build, word))
+                self.assertEqual(words(backend, "auto", ("--kv", "q8_0")), [], (build, backend))      # back to the engine's own choice
+            for backend in ("sycl", "metal"):                                        # an Intel card and a Mac: neither one left in a run config nor one asked for stays
+                for word in (None, *settings.KV_MODES):
+                    self.assertEqual(words(backend, word, ("--kv", "q8_0")), [], (build, backend, word))
         # --parallel
-        self.assertIn("Inkling-2-Mini runs up to 64; NemoChonk answers one at a time, so a higher N is not used there.", parallel)
-        self.assertEqual((settings.max_parallel("inkling-2-mini"), settings.max_parallel("nemochonk"), inkling_family.MAX_PARALLEL), (64, 1, 64))
-        said = settings.check_parallel(settings.LaunchSettings(family="nemochonk", parallel=4), vram_gb=24.0)
-        self.assertEqual([(n.level, n.text) for n in said],
-                         [("warn", "NemoChonk-Nano-95B-A7B answers one request at a time with this engine, so --parallel 4 is not used.")])
-        self.assertEqual(settings.check_parallel(settings.LaunchSettings(family="nemochonk", parallel=1), vram_gb=24.0), [])
+        self.assertIn("Inkling-2-Mini runs up to 64. NemoChonk answers up to 4 at the same time on one NVIDIA card, without drafting and without parking chats "
+                      "while it does; on any other card, on several cards and on a Mac it answers one at a time, and launch refuses a higher N.", parallel)
+        self.assertEqual((settings.max_parallel("inkling-2-mini"), settings.max_parallel("nemochonk", "nvidia"), inkling_family.MAX_PARALLEL), (64, 4, 64))    # upstream 0.2.48: NemoChonk takes --parallel 2..4
+        self.assertEqual(nemochonk_family.PARALLEL_CHOICES, (1, 2, 3, 4))
+        for vendor in (None, "amd", "intel", "apple"):
+            self.assertEqual(settings.max_parallel("nemochonk", vendor), 1, vendor)
+        notices = lambda **how: [(n.level, n.text) for n in settings.check_parallel(settings.LaunchSettings(family="nemochonk", **how.pop("asked")), **how)]  # noqa: E731
+        self.assertEqual(notices(asked={"parallel": 4}, vram_gb=24.0, vendor="nvidia"),
+                         [("warn", "Concurrent NemoChonk requests turn off drafting and conversation parking.")])
+        for how in ({"vendor": "amd"}, {"vendor": "intel"}, {"vendor": None}):         # any other card
+            self.assertEqual(notices(asked={"parallel": 2}, vram_gb=24.0, **how), [("error", "This NemoChonk setup supports up to 1 concurrent requests.")], how)
+        self.assertEqual(notices(asked={"parallel": 2, "gpus": [0, 1]}, vram_gb=24.0, vendor="nvidia"),                # several cards
+                         [("error", "This NemoChonk setup supports up to 1 concurrent requests.")])
+        self.assertEqual(notices(asked={"parallel": 5}, vram_gb=24.0, vendor="nvidia"), [("error", "This NemoChonk setup supports up to 4 concurrent requests.")])
+        self.assertEqual(notices(asked={"parallel": 1}, vram_gb=24.0, vendor="nvidia"), [])
         self.assertIn("Default for Inkling-2-Mini: fit to your card.", parallel)
         for card in (12.0, 24.0, 48.0):                                              # what launch takes when --parallel is not given: the card's table, or fewer
             table = settings.fit_parallel(card)
@@ -558,7 +572,7 @@ class TrainFile(Scratch):
         for old, new in ((o, n) for o, n in rows.items() if n in (preset, own_files)):
             self.assertEqual(len(old), len(new), old)                                # the comment after the command stays in its column
         # the Parallel step of the screens: the numbers it offers per family, and no drafter rule of the main engine
-        self.assertEqual(step, '"fit to your card" or a number (Inkling-2-Mini: 1, 4, 8, 32 or 64; NemoChonk: 1 to 4, though it answers one at a time), with a warning')
+        self.assertEqual(step, '"fit to your card" or a number (Inkling-2-Mini: 1, 4, 8, 32 or 64; NemoChonk: 1 to 4 on one NVIDIA card), with a warning')
         screens = (ROOT / "strata_cli" / "launch" / "screens.py").read_text(encoding="utf-8")
         screen = screens[screens.index("\nclass ParallelScreen(Base):"):]
         screen = screen[:screen.index("\nclass ", 1)]
@@ -567,7 +581,7 @@ class TrainFile(Scratch):
         self.assertLess(branch, screen.index("choices = (1, 4, 8, 32, 64)"))
         self.assertLess(screen.index("choices = (1, 4, 8, 32, 64)"), screen.index("\n        else:\n", branch))
         self.assertLess(screen.index("\n        else:\n", branch), screen.index("choices = (1, 2, 3, 4)"))
-        self.assertEqual(settings.max_parallel("nemochonk"), 1)
+        self.assertEqual((settings.max_parallel("nemochonk", "nvidia"), settings.max_parallel("nemochonk")), (4, 1))
         for family, name, args in (("inkling-2-mini", "inkling-2-mini-sq-15", ["--native", "/m/x.strata"]), ("nemochonk", "nemochonk-ultra", ["--model", "/m/x.strata"])):
             for mode in ("dflash2", "auto", None):                                   # "one when the DFlash2 drafter is used" was the main engine's rule: it holds for neither
                 for backend in ("cuda", "hip", "sycl", "metal"):
@@ -702,14 +716,15 @@ class BakeTrain(Scratch):
         before = json.loads(self.before[fr.KEYS_FILE].decode("utf-8-sig"))
         self.assertEqual({k: v for k, v in keys.items() if k != "keys"}, {k: v for k, v in before.items() if k != "keys"})   # the app's key and the rest stay
 
-    def test_the_feed_channel_is_the_trains_in_the_four_places(self):
+    def test_the_feed_channel_is_the_trains_in_the_five_places(self):
         self.assertIn('    channel: str = "wolf"\n', self.text("terminal/strata_control/updater.py").replace("\r\n", "\n"))
         self.assertEqual(self.text("terminal/strata_control/feed_models.py").count('channel="wolf"'), 1)
         self.assertEqual(self.text("terminal/strata_control/drafting_fetch.py").count('channel="wolf"'), 2)
+        self.assertEqual(self.text("terminal/strata_cli/launch/runner.py").count('channel="wolf"'), 1)
         for rel, _, count in fr.CHANNEL_SITES:
             self.assertNotIn('"stable"', self.text(rel))
             self.assertEqual(self.before[rel].count(b'"stable"'), count, rel)      # the tree itself still says stable exactly there
-        self.assertEqual(sum(count for _, _, count in fr.CHANNEL_SITES), 4)
+        self.assertEqual(sum(count for _, _, count in fr.CHANNEL_SITES), 5)
 
     def test_the_one_reader_without_a_channel_is_the_one_that_was_ruled_on(self):
         free = {}

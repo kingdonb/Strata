@@ -212,7 +212,8 @@ Coming from upstream's own release needs none of this: its numbers are much lowe
 - **It does not download from elsewhere.** Downloads go through one opener (`strata_control/netpolicy.py`). Under the
   policy that opener refuses the ModelScope hosts, a model-hub file from a repository the policy does not list, and
   a GitHub release file whose name the policy does not list. A refused download is said once on the error output.
-  One tool fetches by itself, `tools/quantscope.py`: it asks the same rule before every address. The file
+  Two tools fetch by themselves, `tools/quantscope.py` and `tools/local_delta.py` (it plans a delta update of a model
+  file; new in upstream v0.2.48): each asks the same rule before every address. The file
   inspection tool (`tools/strata_inspect.py`, `setup.py --inspect`) is off.
 - **One family's own commands are off.** `strata drafting` plans and fetches only Inkling's drafter. For another
   family it stops with exit code 2. `strata models update`, `strata models move-to-main` and setup's matching
@@ -456,7 +457,8 @@ Wolf-specific is one of these:
     `glimmer_family.py`, `nemochonk_family.py`, `discovery.py`;
   - in `strata_cli/`: `handover.py`, `drafting_cmd.py`, `tier_update_cmd.py`, `route_move_cmd.py`,
     `launch/custom.py`, `launch/catalog.py`, `launch/adopt.py`;
-  - `setup.py`, `serve/server.py`, `tools/strata_mcp.py`, `tools/quantscope.py`, `tools/strata_inspect.py`;
+  - `setup.py`, `serve/server.py`, `tools/strata_mcp.py`, `tools/quantscope.py`, `tools/strata_inspect.py`,
+    `tools/local_delta.py`;
 - the data switches: Qwen4 and Ling marked not released with no sources, Hy4 with no sources, NemoChonk on Hugging
   Face only. The third-party packs of NemoChonk are marked not released with no sources, and the third party's
   repository names are blanked in Muse-Glimmer's file. The Terminal still recognises those packs: the names it

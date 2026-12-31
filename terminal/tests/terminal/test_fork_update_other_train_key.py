@@ -58,7 +58,8 @@ class OtherTrainKey(unittest.TestCase):
 
     def feed_package(self):
         item = self.installed()[0]
-        return SimpleNamespace(version=item.version, backend=item.backend, variant=item.variant or "", archs=tuple(item.archs))
+        return SimpleNamespace(version=item.version, backend=item.backend, variant=item.variant or "", archs=tuple(item.archs),
+                               platform=item.platform)       # upstream v0.2.48 compares the platform too
 
     def wanted(self, *, check_files: bool) -> bool:
         pkg = self.feed_package()

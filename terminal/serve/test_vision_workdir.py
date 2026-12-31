@@ -137,8 +137,22 @@ class RunningReader(unittest.TestCase):
         self.assertEqual(self.started, [])                      # a check that reads nothing starts nothing
         self.assertIs(v.proc, first)
 
+    def test_cache_probe_leaves_a_missing_folder_for_encode(self):
+        v = self._start()
+        first = v.proc
+        with mock.patch.object(server, "popen", self.popen):
+            v.encode(self.PNG)
+            self.assertTrue(v.all_cached([self.PNG]))
+            shutil.rmtree(v.dir)
+            for strict in (False, True):
+                self.assertFalse(v.all_cached([self.PNG], strict=strict))
+                self.assertFalse(v.cache)
+                self.assertFalse(v.dir.exists())
+            self.assertIs(v.proc, first)
+            self.assertEqual(self.started, [])
+
     def test_a_request_reads_its_picture_after_the_folder_of_a_running_reader_was_removed(self):
-        """A request asks all_cached() before encode(), so by the time of encode() the folder is there again."""
+        """A request asks all_cached() before encode(). It leaves the missing folder for encode(), which starts the reader again (#12005)."""
         svc, v = self._service()
         with mock.patch.object(server, "popen", self.popen):
             v.restart()                                         # a resident reader, as after the server's start
@@ -149,7 +163,7 @@ class RunningReader(unittest.TestCase):
         self.assertEqual(self.started, [v.dir])                 # started again for the first picture, not for the second
 
     def test_a_request_starts_a_reader_that_was_not_running_only_once(self):
-        """An on-demand reader starts in the folder all_cached() has just made again, so encode() has no reason to restart it."""
+        """An on-demand reader that was not running starts once, in the folder encode() has just made again."""
         svc, v = self._service(elastic=True)
         shutil.rmtree(v.dir)
         with mock.patch.object(server, "popen", self.popen):

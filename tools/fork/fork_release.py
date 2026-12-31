@@ -80,6 +80,7 @@ CHANNEL_SITES = (
     ("terminal/strata_control/updater.py", 'channel: str = "stable"', 1),
     ("terminal/strata_control/feed_models.py", 'channel="stable"', 1),
     ("terminal/strata_control/drafting_fetch.py", 'channel="stable"', 2),
+    ("terminal/strata_cli/launch/runner.py", 'channel="stable"', 1),     # missing_hip_shape_note (upstream v0.2.48): it reads the feed to say that no HIP engine is there
 )
 #: where a Terminal names the releases page it sends a person to for another package (strata_control/engine_component.py wrong_make_notice,
 #: strata_control/updater.py make_guard): (file, the name the address is given to). A train writes the page of its rolling release there:
