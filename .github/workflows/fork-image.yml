@@ -66,9 +66,10 @@ jobs:
 
       # Reads the release's feed and its signature and nothing else. It stops here when the tag is not a release of a
       # train, when the feed is not signed with that train's key, and when this checkout is of another version.
+      # pipefail: a step's shell here is `bash -e`, which takes a pipe's result from its last command (tee) alone.
       - name: Plan
         run: |
-          set -eu
+          set -euo pipefail
           python3 tools/fork/fork_image.py plan --release-tag "$TAG" --engine docker | tee "$RUNNER_TEMP/plan.txt"
           {
             echo "### Plan for $TAG"
@@ -145,17 +146,24 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
         run: |
-          set -eu
+          set -euo pipefail
           NAME=$(python3 tools/fork/fork_image.py name --release-tag "$TAG")
           printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
-          # A published name is never replaced. The registry is asked first; "no such manifest" is the answer that lets the push go on.
+          # A published name is never replaced. The registry is asked first, and only its answer that the name is not
+          # there lets the push go on. Docker words that answer "manifest unknown" or "no such manifest". Any other
+          # failure (a timeout, a refusal, a server error) says nothing about the name, and the run stops.
           if docker manifest inspect "$NAME" > "$RUNNER_TEMP/there.txt" 2> "$RUNNER_TEMP/there.err"; then
             echo "::error::$NAME is already in the registry; a published tag is never replaced. Make a new release for a new image."
             exit 1
           fi
-          echo "the registry does not have $NAME yet; it said:"
+          echo "asked the registry for $NAME; it said:"
           cat "$RUNNER_TEMP/there.err"
+          if ! grep -Eqi 'manifest unknown|no such manifest|name unknown' "$RUNNER_TEMP/there.err"; then
+            echo "::error::The registry did not say that $NAME is not there (its answer is above), so nothing is pushed: a published tag is never replaced. Run this again."
+            exit 1
+          fi
           docker push "$NAME"
+          echo "$NAME" > "$RUNNER_TEMP/pushed.txt"
           docker image inspect --format '{{index .RepoDigests 0}}' "$NAME" | tee "$RUNNER_TEMP/digest.txt"
 
       - name: Summary
@@ -168,9 +176,13 @@ jobs:
             echo "### Fork image"
             echo "- release: \`$TAG\`"
             echo "- image: \`$NAME\`"
-            if [ -s "$RUNNER_TEMP/digest.txt" ]; then
+            if [ -s "$RUNNER_TEMP/pushed.txt" ]; then
               echo "- pushed: yes"
-              echo "- digest: \`$(cat "$RUNNER_TEMP/digest.txt")\`"
+              if [ -s "$RUNNER_TEMP/digest.txt" ]; then
+                echo "- digest: \`$(cat "$RUNNER_TEMP/digest.txt")\`"
+              else
+                echo "- digest: not read (the push went through; the registry's page of the package shows it)"
+              fi
             elif [ "$PUSH" = "true" ]; then
               echo "- pushed: no (this run was asked to push and did not get that far)"
             else
