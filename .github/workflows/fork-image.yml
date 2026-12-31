@@ -26,7 +26,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "A published release of a train, for example v0.2.47-wolf.1 or v0.2.47-mbp.rtx.1"
+        description: "A published release of a train, of the version this checkout has: vX-wolf.N or vX-mbp.rtx.N"
         required: true
         type: string
       push:

@@ -952,7 +952,7 @@ def main(argv=None) -> int:
     plan = sub.add_parser("plan", allow_abbrev=False, help="read the release's feed and print what would be fetched and built; downloads no archive")
     build = sub.add_parser("build", allow_abbrev=False, help="fetch and check the release's packages into --work and build the image from them")
     for p in (name, plan, build):
-        p.add_argument("--release-tag", required=True, metavar="TAG", help="a published release of a train, for example v0.2.47-wolf.1 or v0.2.47-mbp.rtx.1")
+        p.add_argument("--release-tag", required=True, metavar="TAG", help="a published release of a train, of the version this checkout has: vX-wolf.N or vX-mbp.rtx.N")
     for p in (plan, build):
         p.add_argument("--source", metavar="DIR|URL", help="a folder or address holding the release's strata-feed.json(.sig) and files (default: the release's own page of files). "
                                                               "A folder must hold every file its feed names: a feed that names a package by address cannot be read from one")
