@@ -17,16 +17,20 @@ No test needs a container engine, a GPU or the network: every feed here is a fol
 """
 from __future__ import annotations
 
+import atexit
 import contextlib
+import io
 import json
 import os
 import platform
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]              # terminal/
@@ -43,6 +47,9 @@ from strata_control import engine_component as ec, feed as feedmod, shape_engine
 from tests.terminal import update_fixture as fx  # noqa: E402
 
 WOLF_TAG, MBP_TAG = "v0.2.47-wolf.1", "v0.2.47-mbp.rtx.1"
+SH = shutil.which("sh")
+IMAGE_FILES = REPO / "tools" / "fork" / "image"
+UPSTREAM_DOCKER = REPO / "tools" / "docker"
 #: the three keys every case knows: upstream's stand-in, this train's and the other train's. Made once: a key pair is slow in pure Python
 KEYS: dict = {}
 #: a PC with one NVIDIA card that both CUDA builds have code for, as `updater.detect_hardware` would describe it
@@ -122,6 +129,43 @@ class ReleaseFolder:
             path.write_bytes(payload)
             (self.root / (feedmod.FEED_NAME + feedmod.SIGNATURE_SUFFIX)).write_text(json.dumps(signing.sign_bytes(key(signer), payload)) + "\n", encoding="utf-8")
         return self.root
+
+
+_STAGED: dict = {}
+
+
+def write_keys(terminal: Path, *names: str) -> None:
+    """Make a staged Terminal trust exactly these keys."""
+    path = terminal / "strata_control" / "update_keys.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["keys"] = [signing.public_part(key(name)) for name in names]
+    path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+
+
+def staged_terminal(kind: str) -> Path:
+    """A Terminal laid out as a release's Control package holds it, made once for the whole file: a plain copy of the files a Terminal is packed
+    from, baked by the real command line (`fork_release.py bake COPY --train wolf --pub FILE` for "wolf", `bake COPY` for "mbp"), then staged
+    by package_terminal.py's own tables. It trusts the stand-in for upstream's key and this train's key (T). Left out: the bundled
+    interpreter and the wheels; a stand-in file is where the interpreter would be."""
+    if kind not in _STAGED:
+        from tests.terminal import test_fork_wolf_e2e as e2e
+        base = Path(tempfile.mkdtemp(prefix="strata-fork-image-staged-")).resolve()
+        atexit.register(shutil.rmtree, base, ignore_errors=True)
+        copy = e2e.make_copy(base / "copy")
+        _, pub = e2e.write_key(base / "keys", key("T"))
+        done = e2e.run("tools/fork/fork_release.py", "bake", copy, *(("--train", "wolf", "--pub", pub) if kind == "wolf" else ()), cwd=copy)
+        if done.returncode != 0:
+            raise AssertionError(f"the {kind} bake failed: {done.stdout[-2000:]}{done.stderr[-2000:]}")
+        out = e2e.stage(copy, base / "terminal")
+        (out / "bin").mkdir(exist_ok=True)
+        shutil.copyfile(ROOT / "bin" / "strata", out / "bin" / "strata")
+        (out / "python" / "bin").mkdir(parents=True)
+        (out / "python" / "bin" / "python3").write_text("a stand-in for the bundled interpreter\n", encoding="utf-8")
+        (out / "VERSION").write_text("0.1.99\n", encoding="utf-8")
+        (out / "COMMIT").write_text("0123456789abcdef0123456789abcdef01234567\n", encoding="utf-8")
+        write_keys(out, "U", "T")
+        _STAGED[kind] = out
+    return _STAGED[kind]
 
 
 class Case(unittest.TestCase):
@@ -206,7 +250,6 @@ class Names(unittest.TestCase):
                 self.assertEqual(stop.exception.code, 2, f"{command} {option}")
 
     def test_name_prints_the_one_name_and_nothing_else(self):
-        import io
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(fi.main(["name", "--release-tag", MBP_TAG]), 0)
@@ -455,6 +498,459 @@ class Picker(Case):
         self.assertEqual([p.shape for p in plan.shapes], ["cascade3", "glimmer"])
         self.assertTrue(any(row.row == "note" and row.kind == "engine" for row in plan.rows))
         self.assertEqual(fi.engine_label(plan), "cascade3=0.1.96.2,glimmer=0.1.99.1")
+
+
+# ---------------------------------------------------------------------------------------------- the image's Terminal: what it starts (R3)
+
+class ImageTerminalTrust(Case):
+    """tools/fork/image/selfcheck.py, run as the image build runs it (a child, `-I -B`), on a Terminal baked and staged as a release's is."""
+
+    def image(self, kind: str, packages: list, **change) -> tuple[Path, Path, Path]:
+        """An image's component folder, image.json and empty feed folder. `packages`: (shape, version, signer)."""
+        rel = release(train=kind == "wolf")
+        components, listed = self.tmp / "components", []
+        made = self.folder("made")
+        for shape, version, signer in packages:
+            built = made.package(version, signer=signer, shape=shape)
+            where = f"shapes/{shape}/engine/{built.name}" if shape else f"engine/{built.name}"
+            shutil.copytree(built, components / where)
+            listed.append({"kind": "shape" if shape else "engine", "shape": shape, "folder": where, "version": version, "signer": key(signer)["key_id"] if signer else None})
+        document = {"release": rel.tag, "train": rel.train, "channel": rel.channel, "default_feed": rel.default_feed, "product_version": strata_cli.PRODUCT_VERSION,
+                    "control_version": "0.1.99", "policy": rel.policy, "trusted": sorted([key("U")["key_id"], key("T")["key_id"]]),
+                    "not_trusted": [key("B")["key_id"]], "packages": listed, "feed_sha256": "0" * 64, "control_sha256": "0" * 64}
+        document.update(change)
+        path = self.tmp / "image.json"
+        path.write_text(json.dumps(document, indent=1) + "\n", encoding="utf-8")
+        (self.tmp / "no-feed").mkdir(exist_ok=True)
+        return components, path, self.tmp / "no-feed"
+
+    def selfcheck(self, kind: str, components: Path, image: Path, no_feed: Path) -> subprocess.CompletedProcess:
+        from tests.terminal import test_fork_wolf_e2e as e2e
+        return subprocess.run([sys.executable, "-I", "-B", str(IMAGE_FILES / "selfcheck.py"), "--terminal", str(staged_terminal(kind)), "--components", str(components),
+                               "--image", str(image), "--no-feed", str(no_feed)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900,
+                              stdin=subprocess.DEVNULL, cwd=str(self.tmp), env=e2e.child_env(**e2e.private(self.tmp / "home")))
+
+    def test_a_wolf_terminal_starts_the_engines_its_train_and_upstream_signed(self):
+        r = self.selfcheck("wolf", *self.image("wolf", [("glimmer", "0.1.99.1", "T"), ("cascade3", "0.1.96.2", "T"), ("inkling2", "0.1.99", "U")]))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        lines = r.stdout.strip().splitlines()
+        self.assertEqual(lines[-1], "selfcheck: ok")
+        self.assertEqual(len(lines), 4, r.stdout)
+        self.assertIn(f"strata-glimmer 0.1.99.1, signed with {key('T')['key_id']}", r.stdout)
+        self.assertIn(f"strata-inkling 0.1.99, signed with {key('U')['key_id']}", r.stdout)
+        # (the policy's self-test makes an empty install folder under the home's data folder; the image build gives it a home that is removed)
+        self.assertEqual(sorted(p.relative_to(self.tmp).as_posix() for p in (self.tmp / "home").rglob("*") if not p.is_dir()), [], "the check wrote a file into the home folder")
+        self.assertEqual([p for p in staged_terminal("wolf").rglob("__pycache__")], [])
+
+    def test_a_package_signed_with_the_other_trains_key_is_refused(self):
+        for kind in ("wolf", "mbp"):
+            r = self.selfcheck(kind, *self.image(kind, [("glimmer", "0.1.99.1", "B")]))
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("does not trust", r.stdout)
+            self.assertIn("would not start it", r.stdout)
+            self.assertNotIn("selfcheck: ok", r.stdout)
+            shutil.rmtree(self.tmp / "components")
+            shutil.rmtree(self.tmp / "made")
+
+    def test_an_unsigned_package_is_refused(self):
+        r = self.selfcheck("mbp", *self.image("mbp", [("glimmer", "0.1.99.1", None)]))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("not signed", r.stdout)
+
+    def test_an_mbp_rtx_terminal_passes_without_a_policy_and_with_a_main_engine(self):
+        r = self.selfcheck("mbp", *self.image("mbp", [("", "0.1.97", "U"), ("glimmer", "0.1.99.1", "T")]))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("strata-engine 0.1.97", r.stdout)
+
+    def test_a_terminal_that_also_trusts_the_other_train_fails(self):
+        terminal = staged_terminal("mbp")
+        write_keys(terminal, "U", "T", "B")
+        try:
+            r = self.selfcheck("mbp", *self.image("mbp", [("glimmer", "0.1.99.1", "T")]))
+        finally:
+            write_keys(terminal, "U", "T")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("a key of another train", r.stdout)
+        self.assertIn(key("B")["key_id"], r.stdout)
+
+    def test_a_folder_the_image_does_not_list_fails(self):
+        components, image, no_feed = self.image("mbp", [("glimmer", "0.1.99.1", "T")])
+        extra = self.folder("more").package("0.1.99", signer="T", shape="nemochonk")
+        shutil.copytree(extra, components / "shapes" / "nemochonk" / "engine" / extra.name)
+        r = self.selfcheck("mbp", components, image, no_feed)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("not in its list of packages", r.stdout)
+
+    def test_a_changed_file_in_a_package_fails(self):
+        components, image, no_feed = self.image("mbp", [("glimmer", "0.1.99.1", "T")])
+        target = next(components.rglob("engine_main.py"))
+        target.write_text(target.read_text(encoding="utf-8") + "# changed\n", encoding="utf-8")
+        r = self.selfcheck("mbp", components, image, no_feed)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("engine_main.py", r.stdout)
+
+    def test_a_feed_folder_that_is_not_empty_fails(self):
+        components, image, no_feed = self.image("mbp", [("glimmer", "0.1.99.1", "T")])
+        (no_feed / "strata-feed.json").write_text("{}", encoding="utf-8")
+        r = self.selfcheck("mbp", components, image, no_feed)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("is not empty", r.stdout)
+
+    def test_a_terminal_of_the_other_train_fails_on_every_point(self):
+        r = self.selfcheck("mbp", *self.image("wolf", [("glimmer", "0.1.99.1", "T")]))      # the image says wolf, the Terminal in it is an mbp.rtx one
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        for words in ("feed channel 'stable'", "feed address is https://github.com/kingdonb/Strata/releases/latest/download/strata-feed.json", "no policy file"):
+            self.assertIn(words, r.stdout)
+        shutil.rmtree(self.tmp / "components")
+        shutil.rmtree(self.tmp / "made")
+        r = self.selfcheck("wolf", *self.image("mbp", [("glimmer", "0.1.99.1", "T")]))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("carries a train's policy file", r.stdout)
+
+
+# ---------------------------------------------------------------------------------------------- no update path (R4)
+
+HOSTILE = {"ALLOW_ENGINE_UPDATE": "1", "STRATA_UPDATE_FEED": "https://example.invalid/feed", "STRATA_UPDATE_TRUSTED_KEYS": "/data/keys.json",
+           "STRATA_UPDATE_MIRROR": "https://example.invalid/mirror", "STRATA_UPDATE_SOURCE": "mirror", "STRATA_UPDATE_ALLOW_HTTP": "1",
+           "STRATA_UPDATE_PULLED": "1", "STRATA_UPDATE_SOMETHING_NEW": "1", "STRATA_UPDATE_CHECK": "1", "STRATA_NO_AUTO_UPDATE": "0", "STRATA_NO_HANDOVER": "",
+           "STRATA_FEED_MODELS": "1", "STRATA_REQUIRE_SIGNED_COMPONENTS": "0", "STRATA_COMPONENTS_DIR": "/data/components",
+           "STRATA_APP_UPDATE_PUBKEY": "abc", "STRATA_HANDOVER_IN_CHECKOUT": "1"}
+ENV_STUB = "#!/bin/sh\necho \"STUB $*\"\nenv\n"
+
+
+@unittest.skipUnless(SH is not None and os.name == "posix", "the image's wrappers are POSIX sh")
+class NoUpdate(Case):
+    def setUp(self):
+        super().setUp()
+        self.opt = self.tmp / "opt"
+        (self.opt / "fork-image").mkdir(parents=True)
+        (self.tmp / "bin").mkdir()
+        for name, target in (("closed-updates.sh", self.opt / "fork-image" / "closed-updates.sh"), ("fork-entrypoint.sh", self.opt / "fork-image" / "fork-entrypoint.sh"),
+                             ("fork-strata.sh", self.tmp / "bin" / "strata")):
+            text = (IMAGE_FILES / name).read_text(encoding="utf-8")
+            self.assertIn("/opt/strata", text)
+            target.write_text(text.replace("/usr/local/bin/strata", str(self.tmp / "bin" / "strata")).replace("/opt/strata", str(self.opt)), encoding="utf-8")
+            target.chmod(0o755)
+        for name in ("entrypoint.sh", "strata-wrapper.sh"):                 # upstream's two, replaced by a stub that prints what it was given
+            (self.opt / name).write_text(ENV_STUB, encoding="utf-8")
+            (self.opt / name).chmod(0o755)
+        (self.opt / "fork-image" / "release.txt").write_text(f"{WOLF_TAG}\nwolf\n", encoding="utf-8")
+        self.forced = {name: value.replace("/opt/strata", str(self.opt)) for name, (ruling, value) in fi.KNOWN_SWITCHES.items() if ruling == "forced"}
+
+    def start(self, script: Path, *args: str, **env: str) -> tuple[int, dict, str, str]:
+        """Run a wrapper with exactly `env` (plus PATH). Returns the exit code, the environment the stub saw, and the two outputs."""
+        r = subprocess.run([SH, str(script), *args], env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), **env}, capture_output=True, text=True, timeout=60,
+                           stdin=subprocess.DEVNULL)
+        seen = dict(line.split("=", 1) for line in r.stdout.splitlines() if re.match(r"[A-Za-z_][A-Za-z0-9_]*=", line))
+        return r.returncode, seen, r.stdout, r.stderr
+
+    def entry(self, *args: str, **env: str):
+        return self.start(self.opt / "fork-image" / "fork-entrypoint.sh", *args, **env)
+
+    def strata(self, *args: str, **env: str):
+        return self.start(self.tmp / "bin" / "strata", *args, **env)
+
+    def assert_closed(self, seen: dict) -> None:
+        for name, value in self.forced.items():
+            self.assertEqual(seen.get(name), value, name)
+        for name, (ruling, _) in fi.KNOWN_SWITCHES.items():
+            if ruling == "unset":
+                self.assertNotIn(name, seen)
+        self.assertEqual(sorted(name for name in seen if name.startswith("STRATA_UPDATE_")), ["STRATA_UPDATE_CHECK", "STRATA_UPDATE_FEED"])
+        self.assertNotIn("FORK_IGNORED", seen)
+
+    # (a) the entrypoint
+    def test_a_hostile_start_runs_upstreams_entrypoint_with_the_closure(self):
+        code, seen, out, err = self.entry(STRATA_SET="STRATA_UPDATE_FEED=https://example.invalid/x prefill=65536 STRATA_COMPONENTS_DIR=/data/c STRATA_PIN_BY_NEED=1",
+                                          STRATA_FORK_TRAIN="mbp.rtx", STRATA_FORK_TAG="v9.9.9-mbp.rtx.9", **HOSTILE)
+        self.assertEqual(code, 0, err)
+        self.assert_closed(seen)
+        self.assertEqual(seen["STRATA_SET"], "prefill=65536 STRATA_PIN_BY_NEED=1")
+        lines = [line for line in out.splitlines() if "never updates them" in line]
+        self.assertEqual(len(lines), 1, out)
+        line = lines[0]
+        self.assertTrue(line.startswith(f"This image holds the engines and the Terminal of release {WOLF_TAG} (wolf train) and never updates them: "
+                                        "ALLOW_ENGINE_UPDATE has no effect. To upgrade, start a newer image. Ignored here: "), line)
+        ignored = set(line.split("Ignored here: ", 1)[1].rstrip(".").split(", "))
+        self.assertEqual(ignored, set(HOSTILE) | {"STRATA_SET:STRATA_UPDATE_FEED", "STRATA_SET:STRATA_COMPONENTS_DIR"})
+        self.assertEqual(out.splitlines()[0], line)                          # the line comes first, then upstream's entrypoint with the same arguments
+        self.assertEqual(out.splitlines()[1], "STUB ")
+        self.assertNotIn("mbp.rtx", line)
+
+    def test_a_plain_start_lists_nothing(self):
+        expected = (f"This image holds the engines and the Terminal of release {WOLF_TAG} (wolf train) and never updates them: ALLOW_ENGINE_UPDATE has no effect. "
+                    "To upgrade, start a newer image.")
+        for env in ({}, dict(self.forced), {**self.forced, "MODEL": "IQ3_XXS", "STRATA_SET": "prefill=65536"}):
+            for args in ((), ("run",), ("serve",)):
+                code, seen, out, err = self.entry(*args, **env)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(out.splitlines()[0], expected)
+                self.assertEqual(out.splitlines()[1], ("STUB " + " ".join(args)))
+                self.assertEqual(out.count("never updates them"), 1)
+                self.assert_closed(seen)
+        self.assertEqual(seen["STRATA_SET"], "prefill=65536")
+        self.assertEqual(seen["MODEL"], "IQ3_XXS")
+
+    def test_any_other_command_runs_with_the_closure_and_without_the_line(self):
+        code, seen, out, err = self.entry("sh", "-c", "true", **HOSTILE)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.splitlines()[0], "STUB sh -c true")
+        self.assertNotIn("never updates them", out)
+        self.assert_closed(seen)
+
+    def test_strata_through_the_entrypoint_is_the_gated_command(self):
+        code, seen, out, err = self.entry("strata", "--version", **HOSTILE)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.splitlines()[0], "STUB --version")              # upstream's strata-wrapper.sh, reached through the fork's
+        self.assert_closed(seen)
+        code, _, out, err = self.entry("strata", "update", ALLOW_ENGINE_UPDATE="1")
+        self.assertEqual(code, 2)
+        self.assertNotIn("STUB", out)
+
+    # (b) upstream's own switch
+    def test_upstreams_allow_engine_update_block_stays_off_after_the_closure(self):
+        text = (UPSTREAM_DOCKER / "entrypoint.sh").read_text(encoding="utf-8")
+        found = re.search(r'^if \[ "\$\{ALLOW_ENGINE_UPDATE:-0\}" = "1" \]; then\n.*?^export STRATA_NO_AUTO_UPDATE\n', text, re.M | re.S)
+        self.assertIsNotNone(found, "upstream's entrypoint.sh no longer has the ALLOW_ENGINE_UPDATE block this image closes: read what replaced it")
+        block = found.group(0)
+        self.assertIn("STRATA_NO_AUTO_UPDATE=0", block)
+        self.assertEqual(text.count("ALLOW_ENGINE_UPDATE"), 3, "upstream's entrypoint.sh reads ALLOW_ENGINE_UPDATE in a new place: read it")
+        tail = block + 'printf "%s\\n" "auto=$STRATA_NO_AUTO_UPDATE"\n'
+        open_script, closed_script = self.tmp / "open.sh", self.tmp / "closed.sh"
+        open_script.write_text(tail, encoding="utf-8")
+        closed_script.write_text(f'. "{self.opt / "fork-image" / "closed-updates.sh"}"\n' + tail, encoding="utf-8")
+        _, _, out, _ = self.start(open_script, ALLOW_ENGINE_UPDATE="1")
+        self.assertIn("auto=0", out, "without the closure upstream's block switches the update on: the case has teeth")
+        for env in ({"ALLOW_ENGINE_UPDATE": "1"}, {"ALLOW_ENGINE_UPDATE": "1", "STRATA_NO_AUTO_UPDATE": "0"}, {"STRATA_NO_AUTO_UPDATE": "0"}, {}):
+            code, _, out, err = self.start(closed_script, **env)
+            self.assertEqual((code, out.strip()), (0, "auto=1"), err)
+
+    # (d) the command
+    def test_the_update_commands_and_feed_options_are_refused(self):
+        for args in (["update"], ["update", "--check"], ["components", "update"], ["components", "rollback"], ["components", "install-file", "x"],
+                     ["components", "add-build", "x"], ["components", "use", "newest"], ["launch", "--feed", "X"], ["launch", "--feed=X"], ["launch", "--fee", "X"],
+                     ["launch", "--mir", "X"], ["launch", "--no-tui", "--model", "IQ3_XXS", "--mirror=X"], ["install", "--feed", "X"], ["launch", "--channel", "stable"],
+                     ["components", "engine", "--components-dir", "X"], ["components", "engine", "--comp", "X"], ["models", "list", "--f=X"]):
+            code, _, out, err = self.strata(*args)
+            self.assertEqual(code, 2, args)
+            self.assertEqual(out, "", args)
+            self.assertEqual(len(err.strip().splitlines()), 1, err)
+            self.assertIn("is not available in this image", err)
+
+    def test_everything_else_reaches_the_terminal_with_the_closure(self):
+        for args in (["--version"], ["launch", "--family", "glimmer"], ["components", "engine", "--output", "json"], ["models", "update"], ["components", "engines"],
+                     ["launch", "--model", "IQ3_XXS", "--context", "256k", "--force"], ["monitor", "--once"], ["components", "remove", "0.1.99"], []):
+            code, seen, out, err = self.strata(*args, **HOSTILE)
+            self.assertEqual(code, 0, f"{args}: {err}")
+            self.assertEqual(out.splitlines()[0], ("STUB " + " ".join(args)))
+            self.assert_closed(seen)
+            self.assertEqual(err, "")
+
+    # (c) the Terminal, with the forced feed address
+    def test_with_the_forced_address_nothing_is_fetched_and_the_installed_engine_runs(self):
+        from strata_cli import update_cmd
+        components, empty = self.tmp / "components", self.tmp / "no-feed"
+        empty.mkdir()
+        have = self.folder("have").package("0.1.99", signer="T", shape="glimmer")
+        shutil.copytree(have, components / "shapes" / "glimmer" / "engine" / have.name)
+        offer = self.folder("offer")
+        offer.package("0.2.0", signer="T", shape="glimmer")                       # a newer engine, one address away
+        offer.control()
+        offer.sign("T", channel="wolf", sequence=173501)
+        keys = self.tmp / "keys.json"
+        keys.write_text(json.dumps({"keys": [signing.public_part(key("U")), signing.public_part(key("T"))]}), encoding="utf-8")
+        said: list[str] = []
+        with fx.FeedServer(offer.root) as server, mock.patch.object(signing, "BUILTIN_KEYS", keys), \
+                mock.patch.object(ec, "cuda_archs_present", return_value=["sm_86"]), mock.patch.object(ec, "nvidia_driver_version", return_value="595.112"), \
+                mock.patch.dict(os.environ, {**self.forced, "STRATA_UPDATE_FEED": str(empty), "STRATA_COMPONENTS_DIR": str(components), "STRATA_IN_DOCKER": "1",
+                                             "STRATA_ENGINE_BACKEND": "cuda", "HOME": str(self.tmp / "home"), "XDG_CONFIG_HOME": str(self.tmp / "home" / ".config")}):
+            source = update_cmd._feed_source(SimpleNamespace(feed=None, mirror=None), components)
+            self.assertEqual(source, str(empty))
+            for automatic in (True, False):
+                exe = shape_engine.ensure("glimmer", source, components=components, hardware=dict(NVIDIA_PC), emit=said.append, automatic=automatic)
+                self.assertIsNotNone(exe, said)
+                self.assertEqual(Path(exe).parent.name, have.name)
+            self.assertEqual(shape_engine.newest_version("glimmer", components), "0.1.99")
+            self.assertIsNone(shape_engine.ensure("cascade3", source, components=components, hardware=dict(NVIDIA_PC), emit=said.append))
+            with self.assertRaises(feedmod.FeedError):
+                feedmod.fetch(source, signing.load_trusted_keys(), channel="wolf")
+            self.assertEqual(server.requests, [], "no host was asked")
+            # the same Terminal with the offer's address would have taken the newer engine: the closure is what stops it
+            feed = feedmod.fetch(server.url, signing.load_trusted_keys(), channel="wolf")
+            self.assertEqual(shape_engine.choose(feed, "glimmer", NVIDIA_PC)[0].version, "0.2.0")
+        self.assertTrue(any("could not" in line.lower() or "fetch" in line.lower() for line in said), said)
+
+    # (e) every switch has a ruling
+    def test_every_update_switch_of_the_terminal_has_a_ruling(self):
+        pattern = re.compile(r"\b(ALLOW_\w*UPDATE\w*|STRATA_\w*(?:UPDATE|FEED|HANDOVER|TRUSTED|SIGNED)\w*|STRATA_COMPONENTS_DIR)\b")
+        files = [UPSTREAM_DOCKER / "entrypoint.sh", ROOT / "tools" / "download_source.py", ROOT / "setup.py"]
+        for folder in (ROOT / "strata_control", ROOT / "strata_cli"):
+            files += [p for p in sorted(folder.rglob("*.py")) if not p.name.startswith("test_") and "tests" not in p.parts]
+        found: dict[str, str] = {}
+        for path in files:
+            for name in pattern.findall(path.read_text(encoding="utf-8", errors="replace")):
+                found.setdefault(name, path.relative_to(REPO).as_posix())
+        self.assertGreaterEqual(len(found), 17)
+        missing = {name: where for name, where in found.items() if name not in fi.KNOWN_SWITCHES}
+        self.assertEqual(missing, {}, "a switch with no ruling in fork_image.KNOWN_SWITCHES: read what it does and rule on it (forced, unset or left)")
+        self.assertEqual({ruling for ruling, _ in fi.KNOWN_SWITCHES.values()}, {"forced", "unset", "left"})
+        closure = (IMAGE_FILES / "closed-updates.sh").read_text(encoding="utf-8")
+        dockerfile = (IMAGE_FILES / "Dockerfile").read_text(encoding="utf-8")
+        for name, (ruling, value) in fi.KNOWN_SWITCHES.items():
+            if ruling == "forced":
+                self.assertRegex(closure, rf"(?m)^{name}={re.escape(value)}$")
+                self.assertRegex(closure, rf"(?m)^fork_differs {name} {re.escape(value)}$")
+                self.assertRegex(closure, rf"(?ms)^export [^#]*\b{name}\b")
+                self.assertRegex(dockerfile, rf"(?m)^(?:ENV|   ) .*\b{name}={re.escape(value)}(?: |$)")
+            elif ruling == "unset":
+                self.assertTrue(name.startswith("STRATA_UPDATE_") or re.search(rf"(?m)^for fork_name in [^\n]*\b{name}\b", closure), name)
+            if ruling != "left":                                             # and no word of STRATA_SET brings it back
+                self.assertTrue(name.startswith("STRATA_UPDATE_") or re.search(rf"[ (|]{name}[|)]", closure), name)
+        self.assertIn("STRATA_UPDATE_*", closure)
+
+
+# ---------------------------------------------------------------------------------------------- upstream's entrypoint with no main engine
+
+class EntrypointGate(Case):
+    """Upstream's entrypoint.sh decides from `strata components engine --output json` whether there is an engine for this card: it looks for
+    `"usable": true` anywhere in the answer and takes the last "backend" in it. A train's image holds shape engines and no main engine."""
+
+    def answer(self, signer: str) -> tuple[int, str]:
+        from strata_cli import cli
+        components = self.tmp / "components"
+        have = self.folder("have").package("0.1.99.1", signer=signer, shape="glimmer")
+        shutil.copytree(have, components / "shapes" / "glimmer" / "engine" / have.name)
+        keys = self.tmp / "keys.json"
+        keys.write_text(json.dumps({"keys": [signing.public_part(key("U")), signing.public_part(key("T"))]}), encoding="utf-8")
+        out = io.StringIO()
+        with mock.patch.object(signing, "BUILTIN_KEYS", keys), mock.patch.object(ec, "cuda_archs_present", return_value=["sm_86"]), \
+                mock.patch.object(ec, "nvidia_driver_version", return_value="595.112"), \
+                mock.patch.dict(os.environ, {"STRATA_REQUIRE_SIGNED_COMPONENTS": "1", "STRATA_COMPONENTS_DIR": str(components), "STRATA_ENGINE_BACKEND": "cuda"}), \
+                contextlib.redirect_stdout(out):
+            code = cli.main(["components", "engine", "--output", "json"])
+        return code, out.getvalue()
+
+    def test_a_signed_shape_engine_alone_passes_upstreams_gate(self):
+        code, text = self.answer("T")
+        self.assertEqual(len(text.strip().splitlines()), 1, text)
+        report = json.loads(text)
+        self.assertEqual(code, 5)                                            # no main engine: the command itself says no; upstream's entrypoint does not read its exit code
+        self.assertIs(report["usable"], False)
+        self.assertIs(report["shapes"][0]["usable"], True)
+        entrypoint = (UPSTREAM_DOCKER / "entrypoint.sh").read_text(encoding="utf-8")
+        self.assertIn('engine_json=$("$STRATA" components engine --output json 2>/dev/null || true)', entrypoint)
+        self.assertIn("""grep -q '"usable": *true'""", entrypoint)
+        self.assertRegex(text, r'"usable": *true')
+        self.assertIn(r"""sed -n 's/.*"backend": *"\([a-z0-9]*\)".*/\1/p'""", entrypoint)
+        self.assertEqual(re.findall(r'"backend": *"([a-z0-9]*)"', text)[-1], "cuda")
+
+    def test_an_engine_signed_with_the_other_trains_key_does_not_pass(self):
+        _, text = self.answer("B")
+        self.assertNotRegex(text, r'"usable": *true')
+
+
+# ---------------------------------------------------------------------------------------------- the Dockerfile beside upstream's
+
+class DockerfileParity(unittest.TestCase):
+    """The fork's Dockerfile repeats the runtime lines of upstream's tools/docker/Dockerfile. After a sync that changes one of them this fails,
+    and the fork's file is brought in line by hand."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ours = (IMAGE_FILES / "Dockerfile").read_text(encoding="utf-8")
+        cls.theirs = (UPSTREAM_DOCKER / "Dockerfile").read_text(encoding="utf-8")
+
+    def block(self, start: str, end: str) -> str:
+        """The lines of upstream's Dockerfile from the one that starts with `start` to the first later one that starts with `end`, without that one."""
+        lines = self.theirs.split("\n")
+        first = next(i for i, line in enumerate(lines) if line.startswith(start))
+        last = next(i for i in range(first + 1, len(lines)) if lines[i].startswith(end))
+        return "\n".join(lines[first:last]).rstrip("\n")
+
+    def test_the_system_libraries_are_upstreams_for_its_cuda_flavor(self):
+        found = re.search(r'^    pkgs="([^"\n]+)"; \\$', self.theirs, re.M)
+        self.assertIsNotNone(found)
+        self.assertIn(found.group(0), self.ours)
+        self.assertRegex(self.theirs, r"(?m)^      cuda\) ;; \\$")                # the cuda flavor adds nothing to that list
+        install = "apt-get update; apt-get install -y --no-install-recommends $pkgs; \\\n    rm -rf /var/lib/apt/lists/* /var/cache/apt/*"
+        self.assertIn(install, self.theirs)
+        self.assertIn(install, self.ours)
+
+    def test_the_env_block_and_the_library_check_are_upstreams_word_for_word(self):
+        env = self.block("ENV STRATA_COMPONENTS_DIR=", "VOLUME ")
+        self.assertIn("STRATA_NO_AUTO_UPDATE=1", env)
+        self.assertIn(env + "\n", self.ours)
+        libraries = self.block("# Does the dynamic linker find every library", "# Everything that is yours")
+        self.assertIn("ldd", libraries)
+        self.assertIn(libraries + "\n", self.ours)
+
+    def test_the_same_volume_port_health_check_and_stop_signal(self):
+        for start in ('VOLUME ["/data"]', "EXPOSE 8080", "HEALTHCHECK ", "STOPSIGNAL SIGTERM", 'CMD ["run"]'):
+            theirs = [line for line in self.theirs.split("\n") if line.startswith(start)]
+            ours = [line for line in self.ours.split("\n") if line.startswith(start)]
+            self.assertEqual(len(theirs), 1, start)
+            self.assertEqual(ours, theirs, start)
+        self.assertIn('ENTRYPOINT ["/usr/bin/tini", "--", "/opt/strata/entrypoint.sh"]', self.theirs)
+        self.assertIn('ENTRYPOINT ["/usr/bin/tini", "--", "/opt/strata/fork-image/fork-entrypoint.sh"]', self.ours)
+
+    def test_both_of_upstreams_package_checks_run_and_the_forks_own(self):
+        for script in (r'/package_engine\.py"? --verify "\$d"', r'/binary_deps\.py"? "\$d"', r"test -f /opt/strata/terminal/third_party/strata-gguf-py/gguf/__init__\.py",
+                       r"/opt/strata/terminal/bin/strata --version"):
+            self.assertRegex(self.theirs, script)
+            self.assertRegex(self.ours, script)
+        self.assertIn('"$py" -I -B /opt/strata/fork-image/selfcheck.py', self.ours)
+        self.assertIn("the checks wrote into the Terminal", self.ours)
+        self.assertIn("PYTHONDONTWRITEBYTECODE=1", self.ours)
+        self.assertNotIn("package_terminal.py", self.ours)                   # the Terminal is the release's package, never built here
+        self.assertNotIn("terminal-src", self.ours)
+
+    def test_the_second_env_line_holds_what_the_closure_forces(self):
+        found = re.search(r"^ENV STRATA_UPDATE_FEED=.*?(?=^\S)", self.ours, re.M | re.S)
+        self.assertIsNotNone(found)
+        words = dict(word.split("=", 1) for word in found.group(0).replace("\\\n", " ").split()[1:])
+        forced = {name: value for name, (ruling, value) in fi.KNOWN_SWITCHES.items() if ruling == "forced"}
+        upstream_env = self.block("ENV STRATA_COMPONENTS_DIR=", "VOLUME ").split()
+        for name, value in forced.items():
+            self.assertTrue(words.get(name) == value or f"{name}={value}" in upstream_env, name)
+        self.assertEqual(set(words) - set(forced), set())
+
+    def test_only_what_the_legacy_builder_knows_and_no_other_name(self):
+        self.assertNotIn("<<", self.ours)
+        self.assertNotIn("--mount=", self.ours)
+        self.assertNotIn("--chmod", self.ours)
+        self.assertNotIn("niko1221", self.ours.lower())
+        self.assertNotIn("latest", self.ours.lower())
+        self.assertNotIn("# syntax", self.ours)
+        self.assertEqual(re.findall(r"(?m)^FROM (.*)$", self.ours), ["${BASE_IMAGE} AS terminal", "${BASE_IMAGE}"])
+        first_stage = self.ours.split("FROM ${BASE_IMAGE}\n", 1)[0].split("FROM ${BASE_IMAGE} AS terminal\n", 1)[1]
+        self.assertNotRegex(first_stage, r"python|bin/strata |--version")     # nothing runs in the stage the Terminal is copied from
+
+    @unittest.skipUnless(SH is not None, "needs a POSIX sh")
+    def test_the_scripts_parse_and_end_their_lines_with_lf(self):
+        scripts = ("closed-updates.sh", "fork-entrypoint.sh", "fork-strata.sh")
+        for name in scripts:
+            r = subprocess.run([SH, "-n", str(IMAGE_FILES / name)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            text = (IMAGE_FILES / name).read_text(encoding="utf-8")
+            self.assertNotRegex(text, r"\[\[|\bfunction \w|\blocal \w|<<<|\$\{\w+\[|&>|\bsource ", name)      # dash runs them in the image
+        for path in sorted(IMAGE_FILES.iterdir()):
+            if path.is_file():
+                data = path.read_bytes()
+                self.assertNotIn(b"\r", data, path.name)
+                self.assertTrue(data.endswith(b"\n"), path.name)
+        for name in ("fork-entrypoint.sh", "fork-strata.sh"):
+            self.assertTrue((IMAGE_FILES / name).read_text(encoding="utf-8").startswith("#!/bin/sh\n"), name)
+
+    def test_the_package_checks_modules_are_read_from_upstreams_dockerfile(self):
+        names = fi.packaging_modules()
+        self.assertIn("package_engine.py", names)
+        self.assertIn("binary_deps.py", names)
+        self.assertEqual(len(names), len(set(names)))
+        for name in names:
+            self.assertTrue((REPO / "tools" / "packaging" / name).is_file(), name)
+        for name in fi.UPSTREAM_SCRIPTS:
+            self.assertTrue((UPSTREAM_DOCKER / name).is_file(), name)
+        self.assertEqual(sorted(p.name for p in IMAGE_FILES.iterdir() if p.is_file()), sorted(["Dockerfile", *fi.FORK_SCRIPTS]))
 
 
 if __name__ == "__main__":
