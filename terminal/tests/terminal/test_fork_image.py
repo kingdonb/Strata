@@ -1300,8 +1300,8 @@ class FetchChecks(BuildCase):
 
     def test_a_changed_byte_in_an_archive_is_refused(self):
         rel, source = self.release_folder()
-        archive = next((source / "shapes").glob("*glimmer*0.1.99.1*.tar.*"), None) or next(p for p in (source / "shapes").iterdir()
-                                                                                        if "0.1.99.1" in p.name and not p.name.endswith(".json"))
+        archive = source / "shapes" / "strata-glimmer-0.1.99.1-linux-x86_64-cuda-cuda13.tar.gz"     # by name: a pattern also matches the .entry.json beside it,
+        self.assertTrue(archive.is_file(), sorted(p.name for p in (source / "shapes").iterdir()))    # and which comes first depends on the file system
         data = bytearray(archive.read_bytes())
         data[len(data) // 2] ^= 0x01
         archive.write_bytes(bytes(data))
