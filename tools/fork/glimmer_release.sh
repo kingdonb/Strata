@@ -23,6 +23,7 @@ cd /w/src
 [ ! -e .git ] || { echo "/w/src is a checkout: this script changes a file, so give it a copy from git archive"; exit 1; }
 grep -q "leaves_conversation" engine/src/glimmer/glimmer_engine.cu || { echo "this source does not have the fork's parking fix"; exit 1; }
 grep -q "restore_draft_kv" engine/src/glimmer/glimmer_engine.cu || { echo "this source does not park the drafter's rows"; exit 1; }
+grep -q "limit_swa_checkpoints" engine/src/glimmer/glimmer_engine.cu || { echo "this source can restore a checkpoint of another chat"; exit 1; }
 BASE=$(sed -n 's/^project(strata VERSION \([0-9.]*\) .*/\1/p' engine/CMakeLists.txt)
 case "$BASE" in *.*.*.*) echo "engine/CMakeLists.txt already says $BASE: give this script a new copy"; exit 1;; "") echo "no version in engine/CMakeLists.txt"; exit 1;; esac
 VERSION="$BASE.${FORK_BUILD:-1}"

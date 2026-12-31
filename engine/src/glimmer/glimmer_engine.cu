@@ -1608,6 +1608,13 @@ struct GlimmerEngine::Impl {
         swa_ckpt[1].clear();
     }
 
+    // Call wherever the live conversation is read on from `pos`, before the first write.
+    void limit_swa_checkpoints(int pos) {
+        if (pos <= 0) { clear_swa_checkpoints(); return; }
+        swa_ckpt[0].range.limit(pos);
+        swa_ckpt[1].range.limit(pos);
+    }
+
     bool can_restore_swa_checkpoint(int raw_matched) const noexcept {
         if (!swa_ckpt_allowed || paged_batch_active || raw_matched <= 0) return false;
         return swa_ckpt[1].covers(raw_matched, target_sw_win) ||
@@ -9600,6 +9607,7 @@ void GlimmerEngine::prefill_tokens(const int32_t* token_ids, int T, int pos0,
     impl_->park_live_if_left(pos0);   // a prompt with pictures reads through here
     Impl::CacheInvalidateGuard inv_guard(impl_.get());
     impl_->cached_prompt.clear();
+    impl_->limit_swa_checkpoints(pos0);
     if (pos0 == 0) {
         impl_->release_solo_paged_slot0();
         impl_->target_swa_oldest = 0;
@@ -9652,6 +9660,7 @@ void GlimmerEngine::ingest_embeddings(const float* emb_f32, int T, int pos0,
     impl_->park_live_if_left(pos0);   // a prompt with pictures reads through here
     Impl::CacheInvalidateGuard inv_guard(impl_.get());
     impl_->cached_prompt.clear();
+    impl_->limit_swa_checkpoints(pos0);
     if (pos0 == 0) {
         impl_->release_solo_paged_slot0();
         impl_->target_swa_oldest = 0;
@@ -9928,6 +9937,7 @@ std::vector<int32_t> GlimmerEngine::generate_with_prefix_cache(
         impl_->kv_valid_end = 0;
     } else {
         const int resume_pos = (pos0_override >= 0) ? pos0_override : cached;
+        impl_->limit_swa_checkpoints(resume_pos);
         if (impl_->paged_batch_active && resume_pos > 0) {
             const int64_t keep_pages = (static_cast<int64_t>(resume_pos) + 63) / 64;
             if (impl_->kv_pool.active_pages[0] > keep_pages) {
