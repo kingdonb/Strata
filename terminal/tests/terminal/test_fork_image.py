@@ -244,11 +244,20 @@ class Names(unittest.TestCase):
             self.assertNotEqual(stop.exception.code, 0, tag)
 
     def test_there_is_no_option_that_names_another_image_or_pushes(self):
-        for option in ("--latest", "--push", "--image=other/name", "--save=x.tar", "--tag=x", "--lat"):
-            for command in ("name", "plan", "build"):
-                with self.assertRaises(SystemExit, msg=option) as stop, contextlib.redirect_stderr(open(os.devnull, "w")):
-                    fi.main([command, "--release-tag", WOLF_TAG, option])
+        """Each command is otherwise complete (build has its --work), so the only thing wrong with the line is the option: argparse says so."""
+        parsed = AssertionError("the option was taken")
+        for option in ("--latest", "--push", "--image=other/name", "--save=x.tar", "--tag=x", "--lat", "--name=x", "--registry=x"):
+            for command, more in (("name", ()), ("plan", ()), ("build", ("--work", "never-made"))):
+                said = io.StringIO()
+                with mock.patch.object(fi, "cmd_plan", side_effect=parsed), mock.patch.object(fi, "cmd_build", side_effect=parsed), \
+                        mock.patch.object(fi, "image_name", side_effect=parsed), self.assertRaises(SystemExit, msg=f"{command} {option}") as stop, \
+                        contextlib.redirect_stderr(said):
+                    fi.main([command, "--release-tag", WOLF_TAG, *more, option])
                 self.assertEqual(stop.exception.code, 2, f"{command} {option}")
+                self.assertIn(f"unrecognized arguments: {option}", said.getvalue(), f"{command} {option}")
+        with mock.patch.object(fi, "cmd_build", return_value=0) as build:      # and without the option the same build line is a whole one
+            self.assertEqual(fi.main(["build", "--release-tag", WOLF_TAG, "--work", "never-made"]), 0)
+        self.assertEqual(build.call_count, 1)
 
     def test_name_prints_the_one_name_and_nothing_else(self):
         out = io.StringIO()
@@ -567,12 +576,22 @@ class ImageTerminalTrust(Case):
         terminal = staged_terminal("mbp")
         write_keys(terminal, "U", "T", "B")
         try:
-            r = self.selfcheck("mbp", *self.image("mbp", [("glimmer", "0.1.99.1", "T")]))
+            components, image, no_feed = self.image("mbp", [("glimmer", "0.1.99.1", "T")])
+            r = self.selfcheck("mbp", components, image, no_feed)
+            document = json.loads(image.read_text(encoding="utf-8"))          # the same extra key, this time one the image has no name for
+            document["not_trusted"] = []
+            image.write_text(json.dumps(document, indent=1) + "\n", encoding="utf-8")
+            unknown = self.selfcheck("mbp", components, image, no_feed)
         finally:
             write_keys(terminal, "U", "T")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("a key of another train", r.stdout)
         self.assertIn(key("B")["key_id"], r.stdout)
+        self.assertEqual(unknown.returncode, 1, unknown.stdout + unknown.stderr)       # exactly the release's keys: one more is one too many, whoever's it is
+        self.assertIn("a Terminal of release", unknown.stdout)
+        self.assertIn(key("B")["key_id"], unknown.stdout)
+        self.assertNotIn("a key of another train", unknown.stdout)
+        self.assertNotIn("selfcheck: ok", unknown.stdout)
 
     def test_a_folder_the_image_does_not_list_fails(self):
         components, image, no_feed = self.image("mbp", [("glimmer", "0.1.99.1", "T")])
@@ -912,6 +931,15 @@ class DockerfileParity(unittest.TestCase):
         self.assertIn('ENTRYPOINT ["/usr/bin/tini", "--", "/opt/strata/entrypoint.sh"]', self.theirs)
         self.assertIn('ENTRYPOINT ["/usr/bin/tini", "--", "/opt/strata/fork-image/fork-entrypoint.sh"]', self.ours)
 
+    def test_strata_in_the_image_is_the_forks_gate(self):
+        """/usr/local/bin/strata is the wrapper that refuses the update commands; upstream's wrapper stays where the fork's one calls it."""
+        self.assertIn("COPY docker/strata-wrapper.sh /usr/local/bin/strata", self.theirs)
+        self.assertEqual(re.findall(r"(?m)^COPY .*\s/usr/local/bin/strata$", self.ours), ["COPY fork/fork-strata.sh /usr/local/bin/strata"])
+        self.assertEqual(len(re.findall(r"/usr/local/bin/strata\b", self.ours)), 2)        # that COPY, and the chmod
+        self.assertRegex(self.ours, r"(?m)^COPY docker/entrypoint\.sh docker/healthcheck\.sh docker/strata-wrapper\.sh /opt/strata/$")
+        self.assertIn("exec /opt/strata/strata-wrapper.sh", (IMAGE_FILES / "fork-strata.sh").read_text(encoding="utf-8"))
+        self.assertIn("exec /usr/local/bin/strata", (IMAGE_FILES / "fork-entrypoint.sh").read_text(encoding="utf-8"))
+
     def test_both_of_upstreams_package_checks_run_and_the_forks_own(self):
         for script in (r'/package_engine\.py"? --verify "\$d"', r'/binary_deps\.py"? "\$d"', r"test -f /opt/strata/terminal/third_party/strata-gguf-py/gguf/__init__\.py",
                        r"/opt/strata/terminal/bin/strata --version"):
@@ -1027,9 +1055,18 @@ class BuildCase(Case):
 
     def build(self, rel: fi.Release, source: Path, work: Path, *more: str) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(fi, "release_of", lambda tag: rel), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        with mock.patch.object(fi, "release_of", lambda tag: rel), mock.patch.object(fi.shutil, "which", lambda name: None), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):       # no podman and no docker: --ctx-only needs neither
             code = fi.main(["build", "--release-tag", rel.tag, "--work", str(work), "--source", str(source), "--ctx-only", *more])
         return code, out.getvalue(), err.getvalue()
+
+    def plan(self, rel: fi.Release, source: Path, *more: str) -> str:
+        """`plan` on a release folder. It never asks whether a container engine is installed: asking fails the case."""
+        out = io.StringIO()
+        with mock.patch.object(fi, "release_of", lambda tag: rel), mock.patch.object(fi, "find_engine", side_effect=AssertionError("plan looked for a container engine")), \
+                mock.patch.object(fi.shutil, "which", lambda name: None), contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(fi.main(["plan", "--release-tag", rel.tag, "--source", str(source), *more]), 0)
+        return out.getvalue()
 
     def stopped(self, rel: fi.Release, source: Path, work: Path) -> str:
         with self.assertRaises(SystemExit) as stop:
@@ -1475,6 +1512,21 @@ class ContainerCommands(BuildCase):
             fi.main(["build", "--release-tag", rel.tag, "--work", str(work), "--source", str(source), "--engine", "podman"])
         self.assertIn("build failed", str(stop.exception))
         self.assertFalse((work / "build.json").exists())
+
+    def test_plan_and_ctx_only_run_where_no_container_engine_is_installed(self):
+        rel, source = self.release_folder()
+        text = self.plan(rel, source)
+        self.assertIn("engine       podman if present, else docker\n", text)
+        self.assertIn("build        <engine> build [--format docker] -f <work>/ctx/Dockerfile -t ghcr.io/kingdonb/strata:0.2.47-wolf.1-cuda13 ", text)
+        self.assertTrue(text.endswith("nothing was downloaded, built or pushed\n"), text[-200:])
+        self.assertIn("build        docker build -f <work>/ctx/Dockerfile ", self.plan(rel, source, "--engine", "docker"))
+        self.assertIn("build        podman build --format docker -f <work>/ctx/Dockerfile ", self.plan(rel, source, "--engine", "podman"))
+        for number, (more, first) in enumerate((((), "podman"), (("--engine", "docker"), "docker"), (("--engine", "podman"), "podman"))):
+            code, out, err = self.build(rel, source, self.tmp / f"work-{number}", *more)      # shutil.which finds nothing in there
+            self.assertEqual(code, 0, err)
+            self.assertIn("no container engine was called", out)
+            self.assertIn(f"  {first} pull docker.io/library/ubuntu:24.04\n", out)
+            self.assertIn(f"  {first} build ", out)
 
     def test_without_a_container_engine_a_build_stops_before_anything_is_fetched(self):
         rel, source = self.release_folder()
