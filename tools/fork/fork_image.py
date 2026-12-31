@@ -213,7 +213,7 @@ def check_tooling(release: Release) -> str:
     have = strata_cli.PRODUCT_VERSION
     if have != release.upstream_version:
         stop(f"this checkout is Strata {have} and {release.tag} is a release of {release.upstream_version}: run this from a commit of that "
-             f"version (the release's own tag is one)")
+             f"version that holds this tool (docs/FORK_IMAGE.md, Making an image, says which)")
     return tooling_revision()
 
 

@@ -59,9 +59,18 @@ have. A Wolf image downloads only what the Wolf policy allows.
 ## Making an image
 
 The tool is `tools/fork/fork_image.py`. It needs Python 3.10 or newer and this repository, nothing else. Run it from
-a clean checkout **of the release's own upstream version**: for `v0.2.47-wolf.1` that is a commit where Strata is
-0.2.47. The release's own tag is such a commit. The tool stops with one line when the version differs, or when the
-checkout was changed for a release build.
+a clean checkout that holds the tool and is **of the release's own upstream version**: for `v0.2.47-wolf.1` that is
+a commit where Strata is 0.2.47. The tool stops with one line when the version differs, or when the checkout was
+changed for a release build.
+
+Which commit that is:
+
+- For a release that was tagged after this tooling was merged: the release's own tag.
+- `v0.2.47-wolf.1` and `v0.2.47-mbp.rtx.1` were tagged before it, so their tag does not hold the tool. Use the main
+  branch while it is still Strata 0.2.47. After the next sync with upstream the main branch is a newer version, and
+  the tool stops there for these two releases. A build by hand then needs the last commit of main before that sync.
+
+So make the images of a release before the next sync, above all the ones that are to be pushed (see below).
 
 First look at what would be built. This reads the release's feed and its signature and downloads no package:
 
@@ -95,7 +104,12 @@ python3 tools/fork/fork_image.py build --release-tag v0.2.47-mbp.rtx.1 --work ~/
 The same build runs on GitHub: the workflow **Fork image** (`.github/workflows/fork-image.yml`). It starts by hand
 only, asks for the release tag, and pushes only when "push" is ticked. A run without it builds the image, starts it
 a few times without a graphics card, and throws it away. It pushes only from the main branch or from the release's
-own tag, and only a name the registry does not have yet.
+own tag, and only a name the registry does not have yet. The registry is asked first. When it cannot be asked, or
+answers anything but "that name is not here", nothing is pushed.
+
+A run reads the workflow from the branch or tag it is started from. The tags of `v0.2.47-wolf.1` and
+`v0.2.47-mbp.rtx.1` do not hold it, so these two can be pushed only from the main branch, and only while main is
+still Strata 0.2.47. After the next sync no run can push them. Push them before it.
 
 ## Running it
 
@@ -199,10 +213,20 @@ One card holds one model at a time, so the host and the container take turns:
 
 ## What is not closed
 
-- **The update path is closed by the environment the two wrappers set.** Somebody who starts
-  `/opt/strata/terminal/bin/strata` directly inside the container, with an environment of their own, runs the
-  release's Terminal with its update code. It can then read a feed. It still trusts only its train's keys, and a
-  Wolf Terminal still fetches only what the Wolf policy allows.
+- **The update path is closed by the two wrappers, not inside the Terminal.** The Terminal in the image is the
+  release's own, with its update code. The wrappers close it in two ways: the environment they set, and the commands
+  and options that `strata` refuses. Whoever chooses the container's command can go around both. That is the command
+  of `podman run`, a Deployment's `command` or `args`, or an `exec` into the running container.
+  - `/opt/strata/terminal/bin/strata update --feed <address>` does not pass through the `strata` wrapper, and
+    `--feed` wins over the feed address the image forces. That Terminal reads the feed and can install what it
+    offers. No environment of one's own is needed for this.
+  - Such a command accepts a feed signed with upstream's key or with its train's key. For an mbp.rtx image that
+    includes upstream's own feed.
+  - The same person can set `STRATA_UPDATE_TRUSTED_KEYS` for that command. The Terminal then trusts those keys too.
+
+  So an image stays the release it was made from only as long as nobody who should not change it can set its
+  command or `exec` into it. Closing this inside the Terminal would mean changing the Control package, and the
+  image's Terminal would no longer be the release's own.
 - **Model weights are fetched on the first start**, within the train's policy, unless `MODEL_PATH` names files you
   have. To forbid that, give the container no way out to the network.
 - **Cascade-3 fetches six tokenizer files** on its first start.
@@ -229,6 +253,13 @@ an image. What was run, on a Mac, on 2026-12-31, against the two published relea
   PC does not trust"). Upstream's package check and its library list passed for both, started from where the
   image keeps them. Both package folders held exactly the files their manifests list.
 
+- What Docker 29.10.2 says when `docker manifest inspect` fails, which is what the workflow reads before a push.
+  Against a stand-in registry on the same Mac: "manifest unknown" or "no such manifest" for a 404, "denied" for a
+  403, "toomanyrequests" for a 429, and "received unexpected HTTP status" for a 500 and a 503. Against ghcr.io,
+  without a login, for a public package of another project: "manifest unknown" for a tag it does not have, and the
+  same for a package it does not have. The workflow goes on to push only after "manifest unknown" or "no such
+  manifest".
+
 The tests in `terminal/tests/terminal/test_fork_image.py` cover the rest with throwaway keys and no container
 engine: whose feed the build accepts, which package it takes, what it refuses, the work folder, the build context,
 the commands given to the container engine, and that the wrappers close the update switches under upstream's
@@ -248,6 +279,10 @@ unchanged `entrypoint.sh`.
 - The two commands under "Without a registry".
 - The workflow. It cannot be started before its file is on the default branch. Not known: whether a GitHub runner
   has the disk for the mbp.rtx image (about 9 GB of packages and about 17 GB in Docker's store, by the plan's
-  estimate), whether the registry takes its largest layer, and what the registry answers for a name it does not
-  have.
+  estimate), whether the registry takes its largest layer, and what the registry answers to a run's own token for
+  a name it does not have. If that answer is not one of the two above, the run stops before the push and prints it.
+  Also not tested: that a run cannot be started from a tag that does not hold the workflow.
+- The two ways around the closure under "What is not closed". They are read from the Terminal's code
+  (`--feed` before `STRATA_UPDATE_FEED`, and the extra keys file), not run in an image. What a Wolf Terminal takes
+  from a feed signed with an added key was not tried either.
 - The size of a finished image, and how long a build takes.
