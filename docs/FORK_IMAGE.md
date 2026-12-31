@@ -89,7 +89,7 @@ For a release of upstream version X, take the first of these that holds:
    ```sh
    V=0.2.48
    git rev-list --first-parent origin/main | while read -r c; do
-     if git show "$c:terminal/strata_cli/__init__.py" 2>/dev/null | grep -q "PRODUCT_VERSION = \"$V\""; then
+     if git show "${c}:terminal/strata_cli/__init__.py" 2>/dev/null | grep -q "PRODUCT_VERSION = \"$V\""; then
        echo "$c"; break
      fi
    done
