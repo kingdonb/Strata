@@ -886,9 +886,12 @@ inline int match_target_prefix_raw(const std::vector<int32_t>& cached_prompt,
 struct SwaCheckpointRange {
     int anchor_pos = 0;
     int oldest_pos = 0;
+    int shared_to = std::numeric_limits<int>::max();  // rows at and past this belong to a conversation that was left
     bool valid() const noexcept { return anchor_pos > oldest_pos; }
+    // The live KV is written again from `pos` on: from there the checkpoint holds the earlier conversation's rows.
+    void limit(int pos) noexcept { shared_to = std::min(shared_to, pos); }
     bool covers(int matched, int target_sw_win) const noexcept {
-        if (!valid() || matched <= 0 || matched > anchor_pos) return false;
+        if (!valid() || matched <= 0 || matched > anchor_pos || matched > shared_to) return false;
         const int64_t earliest = std::max<int64_t>(
             0, static_cast<int64_t>(matched) + 1 - static_cast<int64_t>(target_sw_win));
         return earliest >= static_cast<int64_t>(oldest_pos);

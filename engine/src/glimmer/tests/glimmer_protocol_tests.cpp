@@ -206,6 +206,21 @@ void test_dflash_rollback_and_swa_ring_policy() {
         CHECK(rawC == kPrefix && ckpt0.covers(rawC, kTargetSw),
               "Task C must still hit 18,000 via retained base SWA checkpoint");
     }
+    // A checkpoint is reusable only up to where a later prompt left the conversation it was taken from: chat A was
+    // saved at 14,000, chat B shares 12,000 tokens with it and is read on from there.
+    {
+        SwaCheckpointRange a{14000, 14000 - 6144};
+        CHECK(a.covers(13600, 2048), "A itself resumes at 13,600");
+        a.limit(12000);
+        CHECK(!a.covers(13600, 2048), "B at 13,600 must not get A's rows");
+        CHECK(!a.covers(12001, 2048), "not one token past the shared part");
+        CHECK(a.covers(12000, 2048) && a.covers(11000, 2048), "the shared part stays reusable");
+        a.limit(13000);
+        CHECK(!a.covers(12500, 2048), "a later prompt cannot widen it again");
+        SwaCheckpointRange next{14000, 14000 - 6144};
+        next.limit(14300);
+        CHECK(next.covers(14000, 2048), "the next turn of the same chat keeps all of it");
+    }
 
     // Continuation validation checks
     CHECK(validate_explicit_continuation(100, 120, 1000, true, 100, 2048, 4096, 0) != nullptr,
