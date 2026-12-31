@@ -953,5 +953,549 @@ class DockerfileParity(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in IMAGE_FILES.iterdir() if p.is_file()), sorted(["Dockerfile", *fi.FORK_SCRIPTS]))
 
 
+# ---------------------------------------------------------------------------------------------- build: the work folder, the fetch, the context
+
+_PACKED: dict = {}
+
+
+def packed_control(kind: str) -> Path:
+    """The Control package of a staged Terminal ("wolf" or "mbp"), packed once by the feed tool for linux-x86_64: a folder with the archive and
+    its entry file, as a release folder's control/ holds them."""
+    if kind not in _PACKED:
+        out = Path(tempfile.mkdtemp(prefix="strata-fork-image-packed-")).resolve()
+        atexit.register(shutil.rmtree, out, ignore_errors=True)
+        feed_tool.pack_control(staged_terminal(kind), out, version="0.1.99", platform="linux-x86_64")
+        _PACKED[kind] = out
+    return _PACKED[kind]
+
+
+def control_tree(root: Path, rel: fi.Release, *, keys=("U", "T"), feed: str | None = None, product: str | None = None, channel: str | None = None,
+                 policy: bool | None = None, version: str = "0.1.99", leave_out: tuple = ()) -> Path:
+    """The few files of a Control package that say whose Terminal it is, written by hand: what `fork_image.control_problems` reads."""
+    files = {"strata.py": "print('a stand-in')\n", "bin/strata": "#!/bin/sh\n", "python/bin/python3": "a stand-in\n", "VERSION": version + "\n",
+             "COMMIT": "0123456789abcdef0123456789abcdef01234567\n",
+             "strata_control/update_keys.json": json.dumps({"keys": [signing.public_part(key(name)) for name in keys]}),
+             "strata_cli/update_cmd.py": f'DEFAULT_FEED = "{feed or rel.default_feed}"\n',
+             "strata_cli/__init__.py": f'PRODUCT_VERSION = "{product or rel.upstream_version}"\n',
+             "strata_control/updater.py": f'class Context:\n    channel: str = "{channel or rel.channel}"\n'}
+    if rel.policy if policy is None else policy:
+        files["strata_control/train_policy.json"] = "{}\n"
+    for path, text in files.items():
+        if path not in leave_out:
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(text, encoding="utf-8")
+    return root
+
+
+class BuildCase(Case):
+    """A release folder of a train, and `build --ctx-only` on it in this process with the throwaway keys in place of the train's own."""
+
+    def release_folder(self, name: str = "release", *, rel: fi.Release | None = None, kind: str | None = None, engine: bool = False,
+                       shapes=(("glimmer", "0.1.99", "U"), ("glimmer", "0.1.99.1", "T"), ("cascade3", "0.1.96.2", "T")), change=None,
+                       control: Path | None = None) -> tuple[fi.Release, Path]:
+        rel = rel or release()
+        kind = kind or ("wolf" if rel.policy else "mbp")
+        folder = self.folder(name)
+        for shape, version, signer in shapes:
+            folder.package(version, signer=signer, shape=shape)
+        if engine:
+            folder.package("0.1.97", signer="U")
+        if control is None:
+            shutil.copytree(packed_control(kind), folder.root / "control")
+        else:
+            feed_tool.pack_control(control, folder.root / "control", version="0.1.99", platform="linux-x86_64")
+        return rel, folder.sign("T", channel=rel.channel, sequence=sequence_of(rel), change=change)
+
+    def build(self, rel: fi.Release, source: Path, work: Path, *more: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(fi, "release_of", lambda tag: rel), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = fi.main(["build", "--release-tag", rel.tag, "--work", str(work), "--source", str(source), "--ctx-only", *more])
+        return code, out.getvalue(), err.getvalue()
+
+    def stopped(self, rel: fi.Release, source: Path, work: Path) -> str:
+        with self.assertRaises(SystemExit) as stop:
+            self.build(rel, source, work)
+        text = str(stop.exception)
+        self.assertTrue(text.startswith("fork-image: "), text)
+        self.assertNotIn("\n", text.strip())
+        return text
+
+    @staticmethod
+    def tree(folder: Path) -> list[str]:
+        return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if not p.is_dir())
+
+
+class NoMainEngine(BuildCase):
+    """A train's feed has no main engine (member `engine`): the image is the Terminal and the shape engines, and that is a normal build."""
+
+    def test_a_wolf_release_becomes_a_context_without_a_main_engine(self):
+        rel, source = self.release_folder()
+        work = self.tmp / "work"
+        code, out, err = self.build(rel, source, work)
+        self.assertEqual(code, 0, err)
+        ctx = work / "ctx"
+        self.assertFalse((ctx / "components" / "engine").exists())
+        self.assertEqual(sorted(p.name for p in (ctx / "components" / "shapes").iterdir()), ["cascade3", "glimmer"])
+        self.assertEqual([p.name for p in (ctx / "components" / "shapes" / "glimmer" / "engine").iterdir()], ["0.1.99.1-linux-x86_64-cuda-cuda13"])
+        self.assertIn("ENGINE_LABEL=cascade3=0.1.96.2,glimmer=0.1.99.1 ", out)
+        self.assertNotIn("engine=", out)
+        self.assertIn("no container engine was called", out)
+        self.assertIn("nothing was built or pushed", out)
+        image = json.loads((ctx / "fork" / "image.json").read_text(encoding="utf-8"))
+        self.assertEqual([(p["kind"], p["shape"], p["version"], p["signer"]) for p in image["packages"]],
+                         [("shape", "cascade3", "0.1.96.2", key("T")["key_id"]), ("shape", "glimmer", "0.1.99.1", key("T")["key_id"])])
+        self.assertEqual((image["release"], image["train"], image["channel"], image["policy"]), (WOLF_TAG, "wolf", "wolf", True))
+        self.assertEqual(image["trusted"], sorted([key("U")["key_id"], key("T")["key_id"]]))
+        self.assertEqual((ctx / "fork" / "release.txt").read_text(encoding="utf-8"), f"{WOLF_TAG}\nwolf\n")
+
+    def test_the_context_is_everything_the_dockerfile_copies_and_nothing_else(self):
+        rel, source = self.release_folder()
+        work = self.tmp / "work"
+        self.assertEqual(self.build(rel, source, work)[0], 0)
+        ctx = work / "ctx"
+        outside = [p for p in self.tree(ctx) if not p.startswith(("components/", "packaging/notices/"))]
+        self.assertEqual(outside, sorted(["Dockerfile", "control/SHA256SUMS", "control/control.tar.gz", "docker/entrypoint.sh", "docker/healthcheck.sh",
+                                          "docker/strata-wrapper.sh", "fork/closed-updates.sh", "fork/fork-entrypoint.sh", "fork/fork-strata.sh",
+                                          "fork/image.json", "fork/release.txt", "fork/selfcheck.py", *(f"packaging/{name}" for name in fi.packaging_modules())]))
+        self.assertTrue((ctx / "packaging" / "notices").is_dir())
+        self.assertEqual((ctx / "Dockerfile").read_bytes(), (IMAGE_FILES / "Dockerfile").read_bytes().replace(b"\r\n", b"\n"))
+        for name in fi.UPSTREAM_SCRIPTS:                                # upstream's scripts go in as they are
+            self.assertEqual((ctx / "docker" / name).read_bytes(), (UPSTREAM_DOCKER / name).read_bytes().replace(b"\r\n", b"\n"), name)
+        for path in ctx.rglob("*"):
+            self.assertFalse(path.is_symlink(), path)
+            if path.suffix in (".sh", ".py") or path.name == "Dockerfile":
+                self.assertNotIn(b"\r", path.read_bytes(), path)
+        archive = next((source / "control").glob("*.tar.gz"))
+        self.assertEqual((ctx / "control" / "control.tar.gz").read_bytes(), archive.read_bytes())
+        digest = fi.transfer.sha256_file(archive)
+        self.assertEqual((ctx / "control" / "SHA256SUMS").read_text(encoding="utf-8"), f"{digest}  control.tar.gz\n")
+        # every COPY source of the Dockerfile is in the context
+        for line in (ctx / "Dockerfile").read_text(encoding="utf-8").splitlines():
+            if line.startswith("COPY ") and "--from=" not in line:
+                for src in line.split()[1:-1]:
+                    self.assertTrue((ctx / src).exists(), line)
+        self.assertEqual(self.tree(work / "feed"), ["strata-feed.json", "strata-feed.json.sig"])
+        self.assertEqual((work / "feed" / "strata-feed.json").read_bytes(), (source / "strata-feed.json").read_bytes())
+        self.assertFalse((work / "build.json").exists())
+
+    def test_the_releases_terminal_passes_the_images_own_check_on_that_context(self):
+        """What the image build runs last, here without a container: the fork's check with the release's Terminal on the context's packages."""
+        from tests.terminal import test_fork_wolf_e2e as e2e
+        rel, source = self.release_folder()
+        work = self.tmp / "work"
+        self.assertEqual(self.build(rel, source, work)[0], 0)
+        (self.tmp / "no-feed").mkdir()
+        r = subprocess.run([sys.executable, "-I", "-B", str(work / "ctx" / "fork" / "selfcheck.py"), "--terminal", str(staged_terminal("wolf")),
+                            "--components", str(work / "ctx" / "components"), "--image", str(work / "ctx" / "fork" / "image.json"), "--no-feed", str(self.tmp / "no-feed")],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900, stdin=subprocess.DEVNULL, cwd=str(self.tmp),
+                           env=e2e.child_env(**e2e.private(self.tmp / "home")))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.strip().splitlines()[-1], "selfcheck: ok")
+
+    def test_upstreams_package_check_finds_the_terminal_from_where_the_image_puts_it(self):
+        """package_engine.py looks for the Terminal two folders above itself: /opt/strata/fork-image/packaging -> /opt/strata/terminal."""
+        from tests.terminal import test_fork_wolf_e2e as e2e
+        rel, source = self.release_folder()
+        work = self.tmp / "work"
+        self.assertEqual(self.build(rel, source, work)[0], 0)
+        opt = self.tmp / "opt" / "strata"
+        shutil.copytree(work / "ctx" / "packaging", opt / "fork-image" / "packaging")
+        shutil.copytree(staged_terminal("wolf"), opt / "terminal")
+        package = next((work / "ctx" / "components" / "shapes" / "glimmer" / "engine").iterdir())
+        r = subprocess.run([sys.executable, "-B", str(opt / "fork-image" / "packaging" / "package_engine.py"), "--verify", str(package)], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=600, stdin=subprocess.DEVNULL, cwd=str(self.tmp), env=e2e.child_env(**e2e.private(self.tmp / "home")))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(list(opt.rglob("__pycache__")), [])
+
+
+class FetchChecks(BuildCase):
+    """What is refused on the way in. The fetch is upstream's own (tools/docker/fetch-engines.py), with the release's two keys and no other."""
+
+    def test_an_mbp_rtx_release_lands_in_the_images_layout(self):
+        rel, source = self.release_folder(rel=release(train=False), engine=True)
+        work = self.tmp / "work"
+        code, out, err = self.build(rel, source, work)
+        self.assertEqual(code, 0, err)
+        components = work / "ctx" / "components"
+        places = sorted(p.parent.relative_to(components).as_posix() for p in components.rglob(ec.MANIFEST))
+        self.assertEqual(places, ["engine/0.1.97-linux-x86_64-cuda-cuda13", "shapes/cascade3/engine/0.1.96.2-linux-x86_64-cuda-cuda13",
+                                  "shapes/glimmer/engine/0.1.99.1-linux-x86_64-cuda-cuda13"])
+        self.assertFalse((components / ".partial").exists())
+        image = json.loads((work / "ctx" / "fork" / "image.json").read_text(encoding="utf-8"))
+        self.assertEqual([(p["folder"], p["signer"]) for p in image["packages"]], list(zip(places, [key("U")["key_id"], key("T")["key_id"], key("T")["key_id"]])))
+        self.assertEqual((image["train"], image["policy"], image["channel"]), ("mbp.rtx", False, "stable"))
+        self.assertIn("ENGINE_LABEL=engine=0.1.97,cascade3=0.1.96.2,glimmer=0.1.99.1 ", out)
+        self.assertIn("signature and every file verified", err)
+        for place in places:                                           # the folder is what the archive held: the manifest's files and the manifest
+            component = ec.read_manifest_any(components / place)
+            self.assertEqual(self.tree(components / place), sorted([ec.MANIFEST, *(rel for rel, _, _ in component.files)]))
+
+    def test_the_keys_of_the_fork_this_release_does_not_have_are_named_as_not_trusted(self):
+        rel, source = self.release_folder()
+        work = self.tmp / "work"
+        self.assertEqual(self.build(rel, source, work)[0], 0)
+        image = json.loads((work / "ctx" / "fork" / "image.json").read_text(encoding="utf-8"))
+        real = {fr.read_public_key(fr.FORK_KEY)["key_id"], fr.train_public_key(fr.load_train("wolf"))["key_id"]}
+        self.assertEqual(set(image["not_trusted"]), real)
+        self.assertEqual(set(image["not_trusted"]) & set(image["trusted"]), set())
+        real_wolf = fi.release_of(WOLF_TAG)                             # with the real keys: the wolf image must not trust the mbp.rtx key, and the other way round
+        self.assertEqual(fi.other_fork_keys(real_wolf), [fr.read_public_key(fr.FORK_KEY)["key_id"]])
+        self.assertEqual(fi.other_fork_keys(fi.release_of(MBP_TAG)), [real_wolf.key_id])
+
+    def test_a_package_signed_with_the_other_trains_key_is_refused(self):
+        rel, source = self.release_folder(shapes=(("glimmer", "0.1.99.1", "B"), ("cascade3", "0.1.96.2", "T")))      # the feed itself is this train's
+        work = self.tmp / "work"
+        text = self.stopped(rel, source, work)
+        self.assertIn("does not trust", text)
+        self.assertIn("glimmer", text)
+        self.assertFalse((work / "ctx" / "components" / "shapes" / "glimmer" / "engine" / "0.1.99.1-linux-x86_64-cuda-cuda13").exists())
+        self.assertFalse((work / "ctx" / "components" / ".partial").exists())
+        self.assertFalse((work / "ctx" / "Dockerfile").exists(), "a refused package leaves no context to build from")
+
+    def test_an_unsigned_package_is_refused(self):
+        rel, source = self.release_folder(shapes=(("glimmer", "0.1.99.1", None),))
+        self.assertIn("not signed", self.stopped(rel, source, self.tmp / "work"))
+
+    def test_a_changed_byte_in_an_archive_is_refused(self):
+        rel, source = self.release_folder()
+        archive = next((source / "shapes").glob("*glimmer*0.1.99.1*.tar.*"), None) or next(p for p in (source / "shapes").iterdir()
+                                                                                        if "0.1.99.1" in p.name and not p.name.endswith(".json"))
+        data = bytearray(archive.read_bytes())
+        data[len(data) // 2] ^= 0x01
+        archive.write_bytes(bytes(data))
+        work = self.tmp / "work"
+        self.assertIn("SHA-256", self.stopped(rel, source, work))
+        self.assertEqual([p for p in (work / "ctx" / "components").rglob("*") if p.is_file() and "0.1.99.1" in p.as_posix()], [])
+
+    def test_a_changed_control_archive_is_refused(self):
+        rel, source = self.release_folder()
+        archive = next((source / "control").glob("*.tar.gz"))
+        data = bytearray(archive.read_bytes())
+        data[len(data) // 2] ^= 0x01
+        archive.write_bytes(bytes(data))
+        work = self.tmp / "work"
+        self.assertIn("SHA-256", self.stopped(rel, source, work))
+        self.assertFalse((work / "ctx" / "control").exists())
+
+    def test_a_feed_that_says_another_min_driver_or_min_runtime_than_the_package_is_refused(self):
+        def driver(document: dict) -> None:
+            for entry in document["shape_engines"]["packages"]:
+                if entry["shape"] == "cascade3":
+                    entry["min_driver"] = {"nvidia": "500.00"}
+
+        def runtime(document: dict) -> None:
+            for entry in document["shape_engines"]["packages"]:
+                if entry["shape"] == "cascade3":
+                    entry["min_runtime"] = "0.0.1"
+
+        for name, change, word in (("driver", driver, "min_driver"), ("runtime", runtime, "min_runtime")):
+            rel, source = self.release_folder(name, change=change)
+            work = self.tmp / f"work-{name}"
+            text = self.stopped(rel, source, work)
+            self.assertIn(word, text)
+            self.assertIn("cascade3", text)
+            self.assertFalse((work / "ctx" / "components" / "shapes" / "cascade3" / "engine" / "0.1.96.2-linux-x86_64-cuda-cuda13").exists(), name)
+
+
+class WorkFolder(BuildCase):
+    """`build` writes into the folder it is given and nowhere else, and never into a folder that is somebody else's."""
+
+    def test_a_folder_with_something_else_in_it_is_refused_and_left_alone(self):
+        rel, source = self.release_folder()
+        work = self.tmp / "mine"
+        work.mkdir()
+        (work / "notes.txt").write_text("not this tool's\n", encoding="utf-8")
+        text = self.stopped(rel, source, work)
+        self.assertIn("not empty", text)
+        self.assertEqual(self.tree(work), ["notes.txt"])
+        (self.tmp / "a-file").write_text("x", encoding="utf-8")
+        self.assertIn("not a folder", self.stopped(rel, source, self.tmp / "a-file"))
+
+    def test_an_empty_folder_and_one_that_does_not_exist_are_taken(self):
+        rel, source = self.release_folder()
+        (self.tmp / "empty").mkdir()
+        for work in (self.tmp / "empty", self.tmp / "deep" / "new"):
+            self.assertEqual(self.build(rel, source, work)[0], 0)
+            self.assertEqual((work / ".fork-image-work").read_text(encoding="utf-8"), WOLF_TAG + "\n")
+            self.assertEqual(sorted(p.name for p in work.iterdir()), [".fork-image-work", "control", "ctx", "feed", "state", "tmp"])
+
+    def test_the_work_of_another_release_is_removed(self):
+        rel, source = self.release_folder()
+        work = self.tmp / "work"
+        self.assertEqual(self.build(rel, source, work)[0], 0)
+        (work / "build.json").write_text("{}\n", encoding="utf-8")
+        second = release(n=2, tag="v0.2.47-wolf.2")
+        _, other = self.release_folder("second", rel=second, shapes=(("glimmer", "0.1.99.2", "T"), ("nemochonk", "0.1.99", "U")))
+        code, out, err = self.build(second, other, work)
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"holds the work of {WOLF_TAG}: removed", err)
+        self.assertEqual((work / ".fork-image-work").read_text(encoding="utf-8"), "v0.2.47-wolf.2\n")
+        self.assertEqual(sorted(p.name for p in (work / "ctx" / "components" / "shapes").iterdir()), ["glimmer", "nemochonk"])
+        self.assertEqual([p.name for p in (work / "ctx" / "components" / "shapes" / "glimmer" / "engine").iterdir()], ["0.1.99.2-linux-x86_64-cuda-cuda13"])
+        self.assertFalse((work / "build.json").exists())
+        self.assertEqual((work / "feed" / "strata-feed.json").read_bytes(), (other / "strata-feed.json").read_bytes())
+        self.assertEqual((work / "ctx" / "fork" / "release.txt").read_text(encoding="utf-8"), "v0.2.47-wolf.2\nwolf\n")
+
+    def test_a_second_run_keeps_a_clean_package_and_fetches_a_touched_one_again(self):
+        rel, source = self.release_folder()
+        work = self.tmp / "work"
+        self.assertEqual(self.build(rel, source, work)[0], 0)
+        components = work / "ctx" / "components"
+        glimmer = components / "shapes" / "glimmer" / "engine" / "0.1.99.1-linux-x86_64-cuda-cuda13"
+        cascade = components / "shapes" / "cascade3" / "engine" / "0.1.96.2-linux-x86_64-cuda-cuda13"
+        before = self.tree(work / "ctx")
+        (glimmer / "planted.so").write_text("not in the manifest\n", encoding="utf-8")                # the hash check reads only the files the manifest names
+        (components / "shapes" / "inkling2" / "engine" / "0.1.99-linux-x86_64-cuda-cuda13").mkdir(parents=True)
+        (components / "shapes" / "inkling2" / "engine" / "0.1.99-linux-x86_64-cuda-cuda13" / "strata").write_text("left by another plan\n", encoding="utf-8")
+        (components / "shapes" / "glimmer" / "engine" / "0.1.99-linux-x86_64-cuda-cuda13").mkdir()
+        (components / "engine").mkdir()
+        (components / "engine" / "stray.txt").write_text("x", encoding="utf-8")
+        (components / ".partial").mkdir()
+        (components / ".partial" / "half.tar.gz").write_text("half", encoding="utf-8")
+        (work / "ctx" / "extra.txt").write_text("x", encoding="utf-8")
+        (work / "ctx" / "fork" / "old.sh").write_text("x", encoding="utf-8")
+        code, out, err = self.build(rel, source, work)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.tree(work / "ctx"), before)
+        self.assertFalse((components / "engine").exists())
+        self.assertFalse((components / "shapes" / "inkling2").exists())
+        self.assertIn(f"{cascade.name}: already unpacked", err)                      # the clean one is not downloaded again
+        self.assertNotIn(f"{glimmer.name}: already unpacked", err)
+        self.assertIn("shapes/glimmer/engine/0.1.99.1-linux-x86_64-cuda-cuda13: not exactly what its manifest lists", err)
+
+    def test_a_link_or_an_empty_folder_in_a_kept_package_makes_it_fetched_again(self):
+        rel, source = self.release_folder(shapes=(("glimmer", "0.1.99.1", "T"),))
+        work = self.tmp / "work"
+        self.assertEqual(self.build(rel, source, work)[0], 0)
+        glimmer = work / "ctx" / "components" / "shapes" / "glimmer" / "engine" / "0.1.99.1-linux-x86_64-cuda-cuda13"
+        before = self.tree(glimmer)
+        for plant in (lambda: os.symlink("/etc/hosts", glimmer / "hosts"), lambda: (glimmer / "more").mkdir(),
+                      lambda: (glimmer / "engine_main.py").write_text("changed\n", encoding="utf-8")):
+            plant()
+            code, out, err = self.build(rel, source, work)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(self.tree(glimmer), before)
+            self.assertEqual([p for p in glimmer.rglob("*") if p.is_symlink() or p.name == "more"], [])
+            self.assertIn("downloading", err)
+        self.assertNotEqual((glimmer / "engine_main.py").read_text(encoding="utf-8"), "changed\n")
+
+    def test_the_update_switches_of_the_environment_are_named_and_not_used(self):
+        rel, source = self.release_folder()
+        extra = self.tmp / "extra.json"
+        extra.write_text(json.dumps({"keys": [signing.public_part(key("B"))]}), encoding="utf-8")
+        _, hostile = self.release_folder("hostile", shapes=(("glimmer", "0.1.99.1", "B"),))
+        with mock.patch.dict(os.environ, {"STRATA_UPDATE_TRUSTED_KEYS": str(extra), "STRATA_UPDATE_FEED": str(hostile), "STRATA_UPDATE_MIRROR": str(hostile)}):
+            code, out, err = self.build(rel, source, self.tmp / "work")
+            self.assertEqual(code, 0, err)
+            self.assertIn("STRATA_UPDATE_TRUSTED_KEYS is set and is ignored here", err)
+            self.assertIn("does not trust", self.stopped(rel, hostile, self.tmp / "work-2"))      # the other train's key was offered and is still not trusted
+
+    def test_nothing_is_written_outside_the_work_folder(self):
+        """`plan` and `build --ctx-only` as a person starts them (children of their own, bytecode writing not switched off): the home folder stays
+        empty, the temp folder is left empty, and no compiled file appears in the checkout."""
+        rel, source = self.release_folder()
+        shipped = self.tmp / "shipped-keys.json"
+        driver = self.tmp / "driver.py"
+        driver.write_text(
+            "import dataclasses, json, runpy, sys\n"
+            "from pathlib import Path\n"
+            "conf = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))\n"
+            "ran = runpy.run_path(conf['script'], run_name='fork_image_under_test')\n"         # the file itself, as `python3 tools/fork/fork_image.py` reads it
+            "real = ran['main'].__globals__\n"
+            "real['signing'].BUILTIN_KEYS = Path(conf['shipped'])\n"
+            "real['UPSTREAM_KEY_ID'] = conf['upstream']\n"
+            "release_of = real['release_of']\n"
+            "real['release_of'] = lambda tag: dataclasses.replace(release_of(tag), key=conf['key'], key_id=conf['key']['key_id'])\n"
+            "sys.exit(ran['main'](sys.argv[2:]))\n", encoding="utf-8")
+        conf = self.tmp / "conf.json"
+        conf.write_text(json.dumps({"script": str(REPO / "tools" / "fork" / "fork_image.py"), "shipped": str(shipped), "upstream": key("U")["key_id"],
+                                    "key": signing.public_part(key("T"))}), encoding="utf-8")
+        home, temp, work = self.tmp / "home", self.tmp / "temp", self.tmp / "work"
+        home.mkdir()
+        temp.mkdir()
+        env = {k: v for k, v in os.environ.items() if k in ("PATH", "SYSTEMROOT", "LANG", "LC_ALL")}
+        env.update(HOME=str(home), USERPROFILE=str(home), TMPDIR=str(temp), TEMP=str(temp), TMP=str(temp))
+
+        def compiled() -> set:
+            return {(str(p), p.stat().st_mtime_ns) for top in (REPO / "tools", REPO / "terminal") for p in top.rglob("*.pyc")}
+
+        before = compiled()
+        for args in (["plan", "--release-tag", WOLF_TAG, "--source", str(source)],
+                     ["build", "--release-tag", WOLF_TAG, "--source", str(source), "--work", str(work), "--ctx-only"]):
+            r = subprocess.run([sys.executable, str(driver), str(conf), *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900,
+                               stdin=subprocess.DEVNULL, cwd=str(self.tmp), env=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(self.tree(home), [], args[0])
+            self.assertEqual(sorted(p.name for p in temp.iterdir()), [], args[0])
+            self.assertEqual(compiled(), before, args[0])
+        self.assertIn("nothing was downloaded, built or pushed", subprocess.run([sys.executable, str(driver), str(conf), "plan", "--release-tag", WOLF_TAG, "--source", str(source)],
+                                                                               capture_output=True, text=True, env=env, cwd=str(self.tmp), timeout=900).stdout)
+        self.assertTrue((work / "ctx" / "Dockerfile").is_file())
+        self.assertEqual(sorted(p.name for p in work.iterdir()), [".fork-image-work", "control", "ctx", "feed", "state", "tmp"])
+
+
+class ContainerCommands(BuildCase):
+    """The commands a real build gives the container engine, with a stand-in in place of the engine: none of them pushes, tags a second name or
+    leaves the machine but the pull of the base image."""
+
+    def run_build(self, engine: str, *more: str, digest: str = "docker.io/library/ubuntu@sha256:" + "ab" * 32) -> tuple[list, Path, str]:
+        rel, source = self.release_folder()
+        work = self.tmp / "work"
+        calls: list = []
+
+        def stand_in(command, env, *, capture=False):
+            calls.append((list(command), dict(env)))
+            answer = {"--version": f"{engine} version 0.0.0\n", "pull": ""}.get(command[1], "")
+            if command[1:3] == ["image", "inspect"]:
+                answer = (digest + "\n") if "RepoDigests" in command[4] else "sha256:" + "cd" * 32 + "\n"
+            return subprocess.CompletedProcess(command, 0, stdout=answer, stderr="")
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(fi, "release_of", lambda tag: rel), mock.patch.object(fi, "_engine", stand_in), mock.patch.object(fi.shutil, "which", lambda name: "/usr/bin/" + name), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = fi.main(["build", "--release-tag", rel.tag, "--work", str(work), "--source", str(source), "--engine", engine, *more])
+        self.assertEqual(code, 0, err.getvalue())
+        return calls, work, out.getvalue()
+
+    def test_podman_pulls_the_base_names_it_by_digest_and_builds_once(self):
+        calls, work, out = self.run_build("podman")
+        commands = [c for c, _ in calls]
+        self.assertEqual([c[1] for c in commands], ["--version", "pull", "image", "build", "image"])
+        self.assertEqual(commands[1], ["podman", "pull", "docker.io/library/ubuntu:24.04"])
+        build = commands[3]
+        self.assertEqual(build[:4], ["podman", "build", "--format", "docker"])
+        self.assertEqual(build[build.index("-t") + 1], "ghcr.io/kingdonb/strata:0.2.47-wolf.1-cuda13")
+        self.assertEqual(build.count("-t"), 1)
+        self.assertEqual(build[-1], str(work / "ctx"))
+        self.assertIn("BASE_IMAGE=docker.io/library/ubuntu@sha256:" + "ab" * 32, build)
+        self.assertIn("STRATA_VERSION=0.2.47-wolf.1", build)
+        self.assertIn("ENGINE_LABEL=cascade3=0.1.96.2,glimmer=0.1.99.1", build)
+        labels = dict(a.split("=", 1) for a in build[build.index("--label") + 1::2] if "=" in a and build[build.index(a) - 1] == "--label")
+        self.assertEqual(labels["io.github.kingdonb.strata.train"], "wolf")
+        self.assertEqual(labels["io.github.kingdonb.strata.release"], WOLF_TAG)
+        self.assertEqual(labels["io.github.kingdonb.strata.base"], "docker.io/library/ubuntu@sha256:" + "ab" * 32)
+        self.assertEqual(labels["org.opencontainers.image.revision"], "0123456789abcdef0123456789abcdef01234567")
+        self.assertEqual(labels["org.opencontainers.image.source"], "https://github.com/kingdonb/Strata")
+        for command, env in calls:
+            self.assertEqual(env["TMPDIR"], str(work / "tmp"))
+            self.assertEqual(env.get("HOME"), os.environ.get("HOME"))
+            self.assertFalse({"push", "login", "tag", "save", "load", "manifest"} & set(command[1:3]), command)
+        record = json.loads((work / "build.json").read_text(encoding="utf-8"))
+        self.assertEqual(record["image"], {"name": "ghcr.io/kingdonb/strata:0.2.47-wolf.1-cuda13", "id": "sha256:" + "cd" * 32})
+        self.assertEqual((record["release"], record["train"], record["base"]["pinned"], record["engine"]["name"]), (WOLF_TAG, "wolf", True, "podman"))
+        self.assertEqual([p["signer"] for p in record["packages"]], [key("T")["key_id"]] * 2)
+        self.assertIn("own store", out)
+        self.assertIn("Nothing was pushed", out)
+
+    def test_docker_builds_without_the_podman_option_and_no_cache_is_passed_on(self):
+        calls, _, _ = self.run_build("docker", "--no-cache")
+        build = next(c for c, _ in calls if c[1] == "build")
+        self.assertEqual(build[:3], ["docker", "build", "--no-cache"])
+        self.assertNotIn("--format", build)
+
+    def test_a_base_without_a_digest_is_built_by_name_and_labelled_unpinned(self):
+        calls, work, _ = self.run_build("podman", digest="<no value>")
+        build = next(c for c, _ in calls if c[1] == "build")
+        self.assertIn("BASE_IMAGE=docker.io/library/ubuntu:24.04", build)
+        self.assertIn("io.github.kingdonb.strata.base=unpinned", build)
+        self.assertFalse(json.loads((work / "build.json").read_text(encoding="utf-8"))["base"]["pinned"])
+
+    def test_a_failed_build_stops_with_one_line_and_writes_no_record(self):
+        rel, source = self.release_folder()
+        work = self.tmp / "work"
+
+        def stand_in(command, env, *, capture=False):
+            return subprocess.CompletedProcess(command, 1 if command[1] == "build" else 0, stdout="x@sha256:" + "ab" * 32 + "\n", stderr="")
+
+        with mock.patch.object(fi, "release_of", lambda tag: rel), mock.patch.object(fi, "_engine", stand_in), mock.patch.object(fi.shutil, "which", lambda name: "/usr/bin/" + name), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stop:
+            fi.main(["build", "--release-tag", rel.tag, "--work", str(work), "--source", str(source), "--engine", "podman"])
+        self.assertIn("build failed", str(stop.exception))
+        self.assertFalse((work / "build.json").exists())
+
+    def test_without_a_container_engine_a_build_stops_before_anything_is_fetched(self):
+        rel, source = self.release_folder()
+        work = self.tmp / "work"
+        with mock.patch.object(fi, "release_of", lambda tag: rel), mock.patch.object(fi.shutil, "which", lambda name: None), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stop:
+            fi.main(["build", "--release-tag", rel.tag, "--work", str(work), "--source", str(source)])
+        self.assertIn("neither podman nor docker", str(stop.exception))
+        self.assertFalse(work.exists())
+
+
+class ControlIdentity(BuildCase):
+    """The Terminal that goes into an image is the release's own Control package: read from the archive, before the context is made."""
+
+    def problems(self, rel: fi.Release, tree: Path, *, version: str = "0.1.99") -> list[str]:
+        out = self.tmp / f"packed-{len(list(self.tmp.iterdir()))}"
+        entry = feed_tool.pack_control(tree, out, version=version, platform="linux-x86_64")
+        pkg = feedmod.ControlPackage(version=entry["version"], platform="linux-x86_64", url=entry["url"], format=entry["format"], size=entry["size"],
+                                     sha256=entry["sha256"], installed_bytes=entry["installed_bytes"])
+        problems, _ = fi.control_problems(next(out.glob("*.tar.gz")), rel, pkg)
+        for line in problems:
+            self.assertNotIn("\n", line)
+        return problems
+
+    def test_a_terminal_baked_and_staged_for_the_train_passes(self):
+        for kind, rel in (("wolf", release()), ("mbp", release(train=False))):
+            archive = next(packed_control(kind).glob("*.tar.gz"))
+            entry = json.loads(next(packed_control(kind).glob("*.entry.json")).read_text(encoding="utf-8"))
+            pkg = feedmod.ControlPackage(version=entry["version"], platform="linux-x86_64", url=entry["url"], format=entry["format"], size=entry["size"],
+                                         sha256=entry["sha256"], installed_bytes=entry["installed_bytes"])
+            self.assertEqual(fi.control_problems(archive, rel, pkg), ([], "0123456789abcdef0123456789abcdef01234567"), kind)
+
+    def test_a_terminal_of_the_other_train_fails_on_every_point_that_differs(self):
+        archive = next(packed_control("mbp").glob("*.tar.gz"))
+        entry = json.loads(next(packed_control("mbp").glob("*.entry.json")).read_text(encoding="utf-8"))
+        pkg = feedmod.ControlPackage(version=entry["version"], platform="linux-x86_64", url=entry["url"], format=entry["format"], size=entry["size"],
+                                     sha256=entry["sha256"], installed_bytes=entry["installed_bytes"])
+        problems, _ = fi.control_problems(archive, release(), pkg)            # an mbp.rtx Terminal offered as the wolf release's
+        text = " | ".join(problems)
+        for words in ("does not read its updates from https://github.com/kingdonb/Strata/releases/download/wolf/strata-feed.json", "does not follow the wolf feed channel",
+                      "carries no train policy"):
+            self.assertIn(words, text)
+
+    def test_the_hand_made_tree_of_each_train_passes(self):
+        for rel in (release(), release(train=False)):
+            self.assertEqual(self.problems(rel, control_tree(self.tmp / f"tree-{rel.train}", rel)), [])
+
+    def test_each_difference_has_a_line_of_its_own(self):
+        wolf, mbp = release(), release(train=False)
+        cases = (("the other train's key added", wolf, dict(keys=("U", "T", "B")), "trusts the keys"),
+                 ("the other train's key in place of its own", wolf, dict(keys=("U", "B")), "trusts the keys"),
+                 ("upstream's key alone: an unbaked Terminal", wolf, dict(keys=("U",)), "trusts the keys"),
+                 ("no policy on a train", wolf, dict(policy=False), "carries no train policy"),
+                 ("a policy on mbp.rtx", mbp, dict(policy=True), "carries a train's policy file"),
+                 ("upstream's feed address", wolf, dict(feed="https://github.com/Niko1221/Strata/releases/latest/download/strata-feed.json"), "does not read its updates from"),
+                 ("the other train's feed address", mbp, dict(feed=wolf.default_feed), "does not read its updates from"),
+                 ("another product version", wolf, dict(product="0.2.46"), "is not a Terminal of Strata"),
+                 ("another channel", wolf, dict(channel="stable"), "does not follow the wolf feed channel"),
+                 ("another Control version than the feed names", wolf, dict(version="0.1.98"), "the signed feed names 0.1.99"),
+                 ("no interpreter", wolf, dict(leave_out=("python/bin/python3",)), "has no python/bin/python3"),
+                 ("no launcher", wolf, dict(leave_out=("bin/strata",)), "has no bin/strata"))
+        for number, (name, rel, change, words) in enumerate(cases):
+            version = change.pop("version", "0.1.99")
+            problems = self.problems(rel, control_tree(self.tmp / f"tree-{number}", rel, version=version, **change))
+            self.assertEqual(len(problems), 1, f"{name}: {problems}")
+            self.assertIn(words, problems[0], name)
+
+    def test_an_archive_with_everything_one_folder_down_is_refused(self):
+        rel = release()
+        control_tree(self.tmp / "outer" / "strata-control", rel)
+        problems = self.problems(rel, self.tmp / "outer")
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("no strata.py at its top", problems[0])
+
+    def test_a_build_stops_on_a_terminal_that_is_not_the_releases(self):
+        rel = release()
+        _, source = self.release_folder(control=control_tree(self.tmp / "tree", rel, keys=("U", "T", "B")))
+        work = self.tmp / "work"
+        text = self.stopped(rel, source, work)
+        self.assertIn(f"is not the Terminal of {WOLF_TAG}", text)
+        self.assertIn(key("B")["key_id"], text)
+        self.assertFalse((work / "ctx" / "control").exists())
+        self.assertFalse((work / "ctx" / "Dockerfile").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

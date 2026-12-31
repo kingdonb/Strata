@@ -12,10 +12,19 @@ upgrade, a newer image is started.
 
     python3 tools/fork/fork_image.py name  --release-tag TAG
     python3 tools/fork/fork_image.py plan  --release-tag TAG [--source DIR|URL] [--engine podman|docker] [--base IMAGE]
+    python3 tools/fork/fork_image.py build --release-tag TAG --work DIR [--source DIR|URL] [--engine podman|docker] [--base IMAGE]
+                                           [--no-cache] [--ctx-only]
 
   name    Print the image's name. No network.
   plan    Read the release's feed and its signature and print what an image of it would hold and how it would be built. No archive is
           downloaded and no container engine is looked for.
+  build   Fetch and check everything the plan names into DIR, make the build context in DIR/ctx, pull the base image and build. With
+          --ctx-only it stops when the context is ready, prints the container commands and runs none of them.
+
+`build` writes its files into DIR and nowhere else: the feed as it was read (feed/), the Control archive (control/), the build context
+(ctx/), the notes of the Terminal's network code (state/), the container engine's temporary files (tmp/, given to it as TMPDIR) and the
+record of a finished build (build.json). DIR must not exist yet, be empty, or be a folder an earlier run made (it holds .fork-image-work).
+The image itself goes where the container engine keeps its images, its own store, which is not in DIR: `podman image ls` shows it.
 
 What is checked before anything is believed, in this order:
 
@@ -23,6 +32,11 @@ What is checked before anything is believed, in this order:
                  the release's upstream version;
   the feed       signed with the release's own train key (upstream's key signs packages, never a fork release), on that train's channel,
                  with that release's sequence; a train's feed also names nothing the train leaves out (the release audit's rules).
+  a package      (build) as `strata update` checks one: size and SHA-256 against the feed, the manifest the feed names, what it says
+                 against the feed, its signature against upstream's key and the train's, every file's hash;
+  the Terminal   (build) the release's own Control package for Linux x86_64, by size and SHA-256; it trusts upstream's key and the
+                 train's and no other, reads the train's address and channel, and carries a policy file exactly when the train has one.
+                 Then the image build runs tools/fork/image/selfcheck.py with that Terminal's own Python and code.
 
 STRATA_UPDATE_TRUSTED_KEYS and the other STRATA_UPDATE_* switches of a Terminal are not read here: the keys are upstream's, pinned
 below, and the one of the train the tag names. Nothing here pushes an image, and nothing reads a private key. Standard library plus this
@@ -54,7 +68,7 @@ for _extra in (ROOT / "terminal", ROOT / "tools" / "fork"):
 
 import fork_release as fr  # noqa: E402
 import strata_cli  # noqa: E402
-from strata_control import engine_component as ec, feed as feedmod, shape_engine, signing  # noqa: E402
+from strata_control import engine_component as ec, feed as feedmod, shape_engine, signing, transfer, updater  # noqa: E402
 
 #: the one registry name and the one flavor: nothing else ever names an image
 IMAGE = "ghcr.io/kingdonb/strata"
@@ -396,6 +410,12 @@ def _gb(count: int) -> str:
     return f"{count / 1e9:.1f}"
 
 
+def work_bytes(plan: Plan) -> int:
+    """About what a build needs in --work: the Control archive twice (as downloaded, and in the context), every package unpacked, and the
+    largest package's archive while it is unpacked."""
+    return 2 * plan.control.size + sum(p.installed_bytes for p in plan.packages) + max((p.size for p in plan.packages), default=0)
+
+
 def build_arguments(release: Release, plan: Plan, *, base: str, labels: dict[str, str]) -> list[str]:
     """The arguments of `<engine> build` after the engine's own options: the build arguments and the labels."""
     args = ["--build-arg", f"BASE_IMAGE={base}", "--build-arg", f"STRATA_VERSION={release.tag[1:]}", "--build-arg", f"ENGINE_LABEL={engine_label(plan)}"]
@@ -459,9 +479,8 @@ def plan_lines(release: Release, feed: feedmod.Feed, plan: Plan, *, revision: st
     download = control.size + sum(p.size for p in plan.packages)
     unpacked = sum(p.installed_bytes for p in plan.packages)
     out.append(f"total        {download} bytes to download, {unpacked + control.installed_bytes} bytes unpacked")
-    work = control.size + unpacked + max((p.size for p in plan.packages), default=0)
     store = 2 * (unpacked + control.installed_bytes) + BASE_BYTES
-    out.append(f"disk         about {_gb(work)} GB in --work and about {_gb(store)} GB in the container engine's store (estimate)")
+    out.append(f"disk         about {_gb(work_bytes(plan))} GB in --work and about {_gb(store)} GB in the container engine's store (estimate)")
     labels = image_labels(release, feed_sha256=feed_sha, control_sha256=control.sha256, revision=revision, base="<base@digest>",
                           control_commit="<COMMIT>")
     command = [engine or "<engine>", "build"] + (["--format", "docker"] if engine == "podman" else [] if engine else ["[--format docker]"])
@@ -490,22 +509,420 @@ def cmd_plan(a) -> int:
     print("\n".join(plan_lines(release, feed, pick(feed), revision=revision, engine=a.engine, base=a.base)))
     return 0
 
+# ---------------------------------------------------------------------------------------------- build: the folder it works in
+
+#: the one file that marks a folder as this tool's: one line, the release tag of the last run in it
+MARKER = ".fork-image-work"
+#: what a name that becomes a path here may look like (a shape, a package folder, an archive's file name): no slash, no leading dot
+_PLAIN_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*")
+
+
+def _remove(path: Path) -> None:
+    if path.is_symlink() or not path.is_dir():
+        path.unlink(missing_ok=True)
+    else:
+        shutil.rmtree(path)
+
+
+def open_work(work, release: Release) -> Path:
+    """The folder a build works in, made ready for this release. It must not exist yet, be empty, or be one this tool made (it carries the
+    marker): nothing else is ever written into or deleted from. What an earlier run for another release left is removed; of the same release
+    the downloaded Control archive and the unpacked packages stay (clean_components decides which), and the rest of the context is made again."""
+    work = Path(work).expanduser().resolve()
+    marker = work / MARKER
+    if work.exists():
+        if not work.is_dir():
+            stop(f"--work {work} is not a folder")
+        if any(work.iterdir()) and not (marker.is_file() and not marker.is_symlink()):
+            stop(f"--work {work} is not empty and was not made by this tool (no {MARKER} in it): give a folder that is empty or does not exist yet")
+    work.mkdir(parents=True, exist_ok=True)
+    last = marker.read_text(encoding="utf-8", errors="replace").strip() if marker.is_file() else ""
+    if last != release.tag:
+        if last:
+            log(f"{work} holds the work of {last}: removed")
+        for name in ("ctx", "feed", "control"):
+            _remove(work / name)
+    marker.write_text(release.tag + "\n", encoding="utf-8")
+    _remove(work / "build.json")                       # the record of a finished build: this run writes its own, at its end
+    _remove(work / "tmp")
+    ctx = work / "ctx"
+    if ctx.is_symlink() or (ctx.exists() and not ctx.is_dir()):
+        _remove(ctx)
+    ctx.mkdir(exist_ok=True)
+    for entry in ctx.iterdir():
+        if entry.name != "components" or entry.is_symlink() or not entry.is_dir():
+            _remove(entry)
+    for name in ("feed", "control", "state", "tmp"):
+        if (work / name).is_symlink():
+            _remove(work / name)
+        (work / name).mkdir(exist_ok=True)
+    return work
+
+
+def package_place(pkg: feedmod.EnginePackage) -> str:
+    """Where a package's folder sits under the image's component folder: engine/<folder> or shapes/<shape>/engine/<folder>, as the Terminal
+    lays them out (updater.folder_name names the folder)."""
+    folder = updater.folder_name(pkg)
+    for word in (folder, pkg.shape) if pkg.shape else (folder,):
+        if not _PLAIN_NAME.fullmatch(word):
+            stop(f"the feed names a package that cannot be a folder here ({word!r})")
+    return f"shapes/{pkg.shape}/engine/{folder}" if pkg.shape else f"engine/{folder}"
+
+
+def _component_id(pkg: feedmod.EnginePackage) -> str:
+    return shape_engine.component_id(pkg.shape) if pkg.shape else ec.COMPONENT_ID
+
+
+def exact_package_folder(folder: Path, pkg: feedmod.EnginePackage) -> bool:
+    """Does a package folder of an earlier run hold exactly the regular files its manifest names, the manifest, and nothing else (no link, no
+    other file, no folder that holds none of them)? The hash check that follows reads only the files the manifest names, so a file somebody
+    put beside them would ride into the image unseen."""
+    try:
+        component = ec.read_manifest(folder, _component_id(pkg))
+    except (ValueError, OSError):
+        return False
+    want = {rel for rel, _, _ in component.files} | {ec.MANIFEST}
+    have = set()
+    for base, folders, files in os.walk(folder):
+        for name in folders:
+            path = Path(base) / name
+            inside = path.relative_to(folder).as_posix() + "/"
+            if path.is_symlink() or not any(rel.startswith(inside) for rel in want):
+                return False
+        for name in files:
+            path = Path(base) / name
+            if path.is_symlink() or not path.is_file():
+                return False
+            have.add(path.relative_to(folder).as_posix())
+    return have == want
+
+
+def clean_components(components: Path, plan: Plan) -> None:
+    """Take out of the context's component folder everything that is not a package of this plan: a package the plan does not name, a
+    half-downloaded archive, any other file, and a planned package's folder that is not exactly what its manifest lists (it is fetched
+    again)."""
+    planned = {package_place(pkg): pkg for pkg in plan.packages}
+
+    def sweep(folder: Path, rel: str) -> None:
+        for entry in sorted(folder.iterdir()):
+            place = f"{rel}{entry.name}"
+            real_folder = entry.is_dir() and not entry.is_symlink()
+            if place in planned:
+                if not (real_folder and exact_package_folder(entry, planned[place])):
+                    log(f"  {place}: not exactly what its manifest lists; removed, it is fetched again")
+                    _remove(entry)
+            elif real_folder and any(p.startswith(place + "/") for p in planned):
+                sweep(entry, place + "/")
+            else:
+                log(f"  {place}: not part of this release's image; removed")
+                _remove(entry)
+
+    if components.is_symlink() or (components.exists() and not components.is_dir()):
+        _remove(components)
+    components.mkdir(parents=True, exist_ok=True)
+    sweep(components, "")
+
+
+# ---------------------------------------------------------------------------------------------- build: the packages and the Terminal
+
+def fetch_packages(feed: feedmod.Feed, plan: Plan, components: Path, trusted: dict[str, bytes]) -> list[dict]:
+    """Fetch every engine package of the plan into the context, laid out as in the image, with upstream's own fetch (`fetch_one` of
+    tools/docker/fetch-engines.py: size, SHA-256, the manifest's hash, what the manifest says against the feed, the package signature against
+    the release's keys with signed packages required, every file's hash). Then the two fields `strata update` compares and that fetch does
+    not (min_driver, min_runtime), and who signed it. A package that fails leaves no folder behind; a folder an earlier run left that fails
+    is fetched once more before the run stops. Returns one record for each package."""
+    fe = fetch_engines()
+    records = []
+    try:
+        for pkg in plan.packages:
+            place = package_place(pkg)
+            subdir, name = place.rsplit("/", 1)
+            what = f"the {pkg.shape} engine {pkg.version}" if pkg.shape else f"the main engine {pkg.version}"
+            log(f"{what} ({pkg.variant})")
+            for kept in ((True, False) if (components / place).is_dir() else (False,)):
+                try:
+                    folder = fe.fetch_one(feed, pkg, components, trusted, subdir=subdir)
+                    component = ec.read_manifest(folder, _component_id(pkg))
+                    break
+                except (SystemExit, ValueError) as exc:
+                    _remove(components / place)
+                    if not kept:
+                        stop(f"{what}: {str(exc).removeprefix('fetch-engines: ')}")
+                    log(f"  {name}: the folder an earlier run left fails its check ({str(exc).removeprefix('fetch-engines: ')}); removed, it is fetched again")
+            different = [word for word, a, b in (("min_driver", component.min_driver, pkg.min_driver), ("min_runtime", component.min_runtime, pkg.min_runtime))
+                         if a != b]
+            signer = (component.signature or {}).get("key_id")
+            if different or signer not in trusted:
+                _remove(components / place)
+                if different:
+                    stop(f"{what}: the package says something different from the signed feed ({', '.join(different)})")
+                stop(f"{what}: signed with {signer}, which is not a key of this release")
+            records.append({"kind": "shape" if pkg.shape else "engine", "shape": pkg.shape, "folder": place, "version": pkg.version, "signer": signer,
+                            "sha256": pkg.sha256, "build_id": pkg.build_id})
+    finally:
+        shutil.rmtree(components / ".partial", ignore_errors=True)
+    return records
+
+
+#: the files of a Control archive that say whose Terminal it is
+_CONTROL_FILES = {"version": "VERSION", "revision": "COMMIT", "keys": "strata_control/update_keys.json", "update_cmd": "strata_cli/update_cmd.py",
+                  "cli": "strata_cli/__init__.py", "updater": "strata_control/updater.py", "policy": "strata_control/train_policy.json"}
+#: what the image's Dockerfile and upstream's wrapper start: without them the archive is not a Terminal for Linux
+_CONTROL_NEEDS = ("strata.py", "bin/strata", "python/bin/python3", "VERSION")
+
+
+def control_problems(archive: Path, release: Release, pkg: feedmod.ControlPackage) -> tuple[list[str], str]:
+    """Is this archive the Terminal of this release? Read from the archive's bytes, nothing is unpacked and nothing in it runs: the files a
+    start needs, its version, the keys it trusts (upstream's and this train's, no other), the address and the channel it reads its feed
+    from, its product version, and a policy file exactly when the train has one. Returns the problems, one line each, and the commit the
+    archive names ("" when it names none)."""
+    name = archive.name
+    if pkg.format != "tar.gz":
+        return [f"{name} is a {pkg.format} archive: the image's Dockerfile unpacks a tar.gz"], ""
+    try:
+        inside, members = fr._archive_files(archive, tuple(_CONTROL_FILES.values()))
+    except Exception as exc:                              # noqa: BLE001 - whatever is wrong with the archive is one line
+        return [f"{name} cannot be read as a Control archive ({type(exc).__name__}: {exc})"], ""
+
+    def text(which: str) -> str:
+        return (inside.get(_CONTROL_FILES[which]) or b"").decode("utf-8-sig", errors="replace")
+
+    problems = []
+    try:
+        import tarfile
+        with tarfile.open(archive) as tar:
+            at_top = any(member.name in ("strata.py", "./strata.py") for member in tar)
+    except (OSError, EOFError, tarfile.TarError) as exc:
+        return [f"{name} cannot be read ({type(exc).__name__})"], ""
+    if not at_top:
+        problems.append(f"{name} has no strata.py at its top: the image unpacks it straight into the Terminal's folder")
+    missing = [rel for rel in _CONTROL_NEEDS if rel not in members]
+    if missing:
+        problems.append(f"{name} has no {', '.join(missing)}: it is not a Terminal for {PLATFORM}")
+    if text("version").strip() != pkg.version:
+        problems.append(f"{name} says it is Control {text('version').strip() or 'of no version'}; the signed feed names {pkg.version}")
+    try:
+        ids = {entry["key_id"] for entry in json.loads(text("keys") or "{}")["keys"]}
+    except (ValueError, KeyError, TypeError):
+        ids = set()
+    want = {UPSTREAM_KEY_ID, release.key_id}
+    if ids != want:
+        problems.append(f"{name} trusts the keys {', '.join(sorted(ids)) or 'none'}: a Terminal of the {release.train} train trusts upstream's "
+                        f"({UPSTREAM_KEY_ID}) and {release.key_id}, no other")
+    if f'DEFAULT_FEED = "{release.default_feed}"' not in text("update_cmd"):
+        problems.append(f"{name} does not read its updates from {release.default_feed}")
+    if f'PRODUCT_VERSION = "{release.upstream_version}"' not in text("cli"):
+        problems.append(f"{name} is not a Terminal of Strata {release.upstream_version}")
+    if text("updater").count(f'channel: str = "{release.channel}"') != 1 or len(re.findall(r'channel: str = "', text("updater"))) != 1:
+        problems.append(f"{name} does not follow the {release.channel} feed channel")
+    has_policy = _CONTROL_FILES["policy"] in members
+    if release.policy and not has_policy:
+        problems.append(f"{name} carries no train policy: a Terminal of the {release.train} train carries one")
+    if has_policy and not release.policy:
+        problems.append(f"{name} carries a train's policy file: a Terminal of the {release.train} train has none")
+    commit = text("revision").strip()
+    return problems, commit if re.fullmatch(r"[0-9a-f]{40,64}", commit) else ""
+
+
+def fetch_control(feed: feedmod.Feed, release: Release, pkg: feedmod.ControlPackage, folder: Path) -> tuple[Path, str]:
+    """The release's own Control package: downloaded into `folder` (size and SHA-256 against the signed feed), hashed once more, and read
+    for whose Terminal it is. Returns the archive and the commit it names."""
+    name = pkg.url.rsplit("/", 1)[-1]
+    if not _PLAIN_NAME.fullmatch(name):
+        stop(f"the feed names a Control package that cannot be a file here ({name!r})")
+    for entry in folder.iterdir():
+        if not (entry.name == name or entry.name.startswith(name + ".")) or entry.is_symlink() or entry.is_dir():
+            _remove(entry)
+    archive = folder / name
+    log(f"the Control package {pkg.version} ({pkg.size / (1 << 20):.0f} MiB)")
+    try:
+        transfer.download(feed.url(pkg.url), archive, size=pkg.size, sha256=pkg.sha256, what=f"the Control package {pkg.version}")
+    except transfer.TransferError as exc:
+        stop(f"the Control package: {exc}")
+    if archive.is_symlink() or archive.stat().st_size != pkg.size or transfer.sha256_file(archive) != pkg.sha256:
+        _remove(archive)
+        stop("the Control package on disk is not the one the signed feed names")
+    problems, commit = control_problems(archive, release, pkg)
+    if problems:
+        stop(f"the Control package is not the Terminal of {release.tag}: " + "; ".join(problems))
+    log(f"  {name}: size and SHA-256 match the signed feed; it is the Terminal of the {release.train} train" + (f" (commit {commit[:12]})" if commit else ""))
+    return archive, commit
+
+
+# ---------------------------------------------------------------------------------------------- build: the context
+
+def other_fork_keys(release: Release) -> list[str]:
+    """Every key of the fork this checkout knows that is not this release's: the image's Terminal must trust none of them."""
+    ids = set()
+    try:
+        ids.add(fr.read_public_key(fr.FORK_KEY)["key_id"])
+        for name in fr.train_names():
+            ids.add(fr.train_public_key(fr.load_train(name))["key_id"])
+    except SystemExit as exc:
+        stop(f"a key of the fork cannot be read: {exc}")
+    return sorted(ids - {release.key_id, UPSTREAM_KEY_ID})
+
+
+def _copy_text(src: Path, dst: Path, mode: int) -> None:
+    """A script or a module into the context, with Unix line ends (a checkout on Windows may hold CRLF, which a shell in the image refuses)."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_bytes(src.read_bytes().replace(b"\r\n", b"\n"))
+    dst.chmod(mode)
+
+
+def write_context(ctx: Path, release: Release, feed: feedmod.Feed, plan: Plan, control: Path, records: list[dict]) -> dict:
+    """Everything of the build context that is not a package: the Dockerfile, the Control archive with its hash, upstream's three scripts, the
+    fork's four, the modules of upstream's package check, and the two files that tell the image what it is. Returns image.json's content."""
+    _copy_text(IMAGE_FILES / "Dockerfile", ctx / "Dockerfile", 0o644)
+    (ctx / "control").mkdir()
+    shutil.copyfile(control, ctx / "control" / "control.tar.gz")
+    (ctx / "control" / "SHA256SUMS").write_text(f"{plan.control.sha256}  control.tar.gz\n", encoding="utf-8")
+    for name in UPSTREAM_SCRIPTS:
+        _copy_text(DOCKER_FILES / name, ctx / "docker" / name, 0o755)
+    for name in FORK_SCRIPTS:
+        _copy_text(IMAGE_FILES / name, ctx / "fork" / name, 0o755 if name.startswith("fork-") else 0o644)
+    for name in packaging_modules():
+        _copy_text(ROOT / "tools" / "packaging" / name, ctx / "packaging" / name, 0o644)
+    shutil.copytree(ROOT / "tools" / "packaging" / "notices", ctx / "packaging" / "notices")
+    (ctx / "fork" / "release.txt").write_text(f"{release.tag}\n{release.train}\n", encoding="utf-8")
+    image = {"release": release.tag, "train": release.train, "channel": release.channel, "default_feed": release.default_feed,
+             "product_version": release.upstream_version, "control_version": plan.control.version, "policy": release.policy,
+             "trusted": sorted(trusted_for(release)), "not_trusted": other_fork_keys(release),
+             "packages": [{k: r[k] for k in ("kind", "shape", "folder", "version", "signer")} for r in records],
+             "feed_sha256": hashlib.sha256(feed.raw).hexdigest(), "control_sha256": plan.control.sha256}
+    (ctx / "fork" / "image.json").write_text(json.dumps(image, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    return image
+
+
+# ---------------------------------------------------------------------------------------------- build: the container engine
+
+def find_engine(asked: str | None, *, needed: bool) -> str:
+    """The container engine: the one asked for, else podman when it is on the PATH, else docker. `needed` False (--ctx-only): only its name is
+    wanted, for the commands that are printed."""
+    if asked:
+        if needed and shutil.which(asked) is None:
+            stop(f"{asked} is not on the PATH")
+        return asked
+    for name in ("podman", "docker"):
+        if shutil.which(name):
+            return name
+    if needed:
+        stop("neither podman nor docker is on the PATH: install one, or use --ctx-only to make the build context only")
+    return "podman"
+
+
+def build_command(engine: str, release: Release, plan: Plan, ctx: Path, *, base: str, labels: dict[str, str], no_cache: bool) -> list[str]:
+    """The one build command. podman writes OCI images unless told otherwise, and an OCI image has no HEALTHCHECK: --format docker keeps it."""
+    command = [engine, "build"] + (["--format", "docker"] if engine == "podman" else []) + (["--no-cache"] if no_cache else [])
+    return command + ["-f", str(ctx / "Dockerfile"), "-t", image_name(release)] + build_arguments(release, plan, base=base, labels=labels) + [str(ctx)]
+
+
+def _engine(command: list[str], env: dict, *, capture: bool = False) -> subprocess.CompletedProcess:
+    log("+ " + _quoted(command))
+    try:
+        return subprocess.run(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE if capture else sys.stderr,
+                              stderr=subprocess.PIPE if capture else None, text=True, encoding="utf-8", errors="replace")
+    except OSError as exc:
+        stop(f"{command[0]} could not be started ({type(exc).__name__}: {exc})")
+
+
+def pin_base(engine: str, base: str, env: dict) -> tuple[str, bool]:
+    """Pull the base image and name it by its digest, so that both stages of the Dockerfile and the image's label mean the same bytes.
+    Returns (the name to build from, was a digest found)."""
+    if _engine([engine, "pull", base], env).returncode != 0:
+        stop(f"{engine} could not pull the base image {base}")
+    if re.search(r"@sha256:[0-9a-f]{64}$", base):
+        return base, True
+    asked = _engine([engine, "image", "inspect", "--format", "{{index .RepoDigests 0}}", base], env, capture=True)
+    found = asked.stdout.strip() if asked.returncode == 0 else ""
+    if re.fullmatch(r"[^\s@]+@sha256:[0-9a-f]{64}", found):
+        return found, True
+    log(f"{engine} names no digest for {base}: the image is built from the name, and its label says the base is unpinned")
+    return base, False
+
+
+def cmd_build(a) -> int:
+    release = release_of(a.release_tag)
+    ignore_update_switches()
+    revision = check_tooling(release)
+    engine = find_engine(a.engine, needed=not a.ctx_only)
+    work = open_work(a.work, release)
+    # Everything this process and the container engine write beside the image itself stays in --work: the Terminal's network code keeps its
+    # notes under the state folder, and podman and docker put the context and the layers they copy under TMPDIR. HOME is not changed: the
+    # container engine keeps its own store there, and that is where the finished image goes.
+    os.environ["XDG_STATE_HOME"] = str(work / "state")
+    os.environ["TMPDIR"] = str(work / "tmp")
+    trusted = trusted_for(release)
+    feed = open_feed(release, source_of(release, a.source), trusted)
+    (work / "feed" / feedmod.FEED_NAME).write_bytes(feed.raw)
+    (work / "feed" / (feedmod.FEED_NAME + feedmod.SIGNATURE_SUFFIX)).write_bytes(feed.signature)
+    plan = pick(feed)
+    feed_sha = hashlib.sha256(feed.raw).hexdigest()
+    control = plan.control
+    needs = work_bytes(plan)
+    free = shutil.disk_usage(work).free
+    if free < needs:
+        log(f"{work} has {_gb(free)} GB free and this release needs about {_gb(needs)} GB there: the run may stop for want of room")
+    ctx = work / "ctx"
+    log(f"release {release.tag} ({release.train} train), feed {feed_sha[:12]} signed with {feed.key_id}: {len(plan.packages)} engine packages and the Control package")
+    clean_components(ctx / "components", plan)
+    records = fetch_packages(feed, plan, ctx / "components", trusted)
+    archive, commit = fetch_control(feed, release, control, work / "control")
+    write_context(ctx, release, feed, plan, archive, records)
+
+    def labels(base: str) -> dict[str, str]:
+        return image_labels(release, feed_sha256=feed_sha, control_sha256=control.sha256, revision=revision, base=base, control_commit=commit)
+
+    name, env = image_name(release), dict(os.environ)
+    if a.ctx_only:
+        print(f"context      {ctx}")
+        print(f"image        {name}")
+        print("the context is ready and no container engine was called; these are the commands a build runs:")
+        print("  " + _quoted([engine, "pull", a.base]))
+        print("  " + _quoted([engine, "image", "inspect", "--format", "{{index .RepoDigests 0}}", a.base]) + "    # its answer is <base@digest> below")
+        print("  " + _quoted(build_command(engine, release, plan, ctx, base="<base@digest>", labels=labels("<base@digest>"), no_cache=a.no_cache)))
+        print("nothing was built or pushed")
+        return 0
+    version = _engine([engine, "--version"], env, capture=True)
+    base, pinned = pin_base(engine, a.base, env)
+    if _engine(build_command(engine, release, plan, ctx, base=base, labels=labels(base if pinned else "unpinned"), no_cache=a.no_cache), env).returncode != 0:
+        stop(f"{engine} build failed; its own lines above say where. The context is kept in {ctx}")
+    asked = _engine([engine, "image", "inspect", "--format", "{{.Id}}", name], env, capture=True)
+    image_id = asked.stdout.strip() if asked.returncode == 0 else ""
+    if not image_id:
+        stop(f"{engine} built {name} and cannot show it")
+    record = {"release": release.tag, "train": release.train, "feed_sha256": feed_sha, "feed_signed_by": feed.key_id, "feed_sequence": feed.sequence,
+              "control": {"version": control.version, "sha256": control.sha256, "source_revision": commit}, "packages": records,
+              "base": {"asked": a.base, "used": base, "pinned": pinned}, "engine": {"name": engine, "version": version.stdout.strip() if version.returncode == 0 else ""},
+              "image": {"name": name, "id": image_id}, "tooling_revision": revision}
+    (work / "build.json").write_text(json.dumps(record, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"image        {name}")
+    print(f"image-id     {image_id}")
+    print(f"record       {work / 'build.json'}")
+    print(f"the image is in {engine}'s own store, not in {work}: `{engine} image ls` shows it. Nothing was pushed")
+    return 0
+
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="fork_image.py", description=__doc__.split("\n\n")[0], allow_abbrev=False)
     sub = ap.add_subparsers(dest="command", required=True)
     name = sub.add_parser("name", allow_abbrev=False, help="print the image's name (no network)")
     plan = sub.add_parser("plan", allow_abbrev=False, help="read the release's feed and print what would be fetched and built; downloads no archive")
-    for p in (name, plan):
+    build = sub.add_parser("build", allow_abbrev=False, help="fetch and check the release's packages into --work and build the image from them")
+    for p in (name, plan, build):
         p.add_argument("--release-tag", required=True, metavar="TAG", help="a published release of a train, for example v0.2.47-wolf.1 or v0.2.47-mbp.rtx.1")
-    plan.add_argument("--source", metavar="DIR|URL", help="a folder or address holding the release's strata-feed.json(.sig) and files (default: the release's own page of files)")
-    plan.add_argument("--engine", choices=("podman", "docker"), help="the container engine to build with (default: podman if present, else docker)")
-    plan.add_argument("--base", default=DEFAULT_BASE, metavar="IMAGE", help="the base image (default %(default)s)")
+    for p in (plan, build):
+        p.add_argument("--source", metavar="DIR|URL", help="a folder or address holding the release's strata-feed.json(.sig) and files (default: the release's own page of files)")
+        p.add_argument("--engine", choices=("podman", "docker"), help="the container engine to build with (default: podman if present, else docker)")
+        p.add_argument("--base", default=DEFAULT_BASE, metavar="IMAGE", help="the base image (default %(default)s)")
+    build.add_argument("--work", required=True, metavar="DIR", help="the folder to work in: it does not exist yet, is empty, or is one an earlier run of this tool made")
+    build.add_argument("--no-cache", action="store_true", help="build every layer again")
+    build.add_argument("--ctx-only", action="store_true", help="make the build context in DIR/ctx, print the container commands and run none of them")
     a = ap.parse_args(argv)
     if a.command == "name":
         print(image_name(release_of(a.release_tag)))
         return 0
-    return cmd_plan(a)
+    return cmd_plan(a) if a.command == "plan" else cmd_build(a)
 
 
 if __name__ == "__main__":
