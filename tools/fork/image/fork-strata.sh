@@ -8,6 +8,7 @@
 #   strata components update | rollback | install-file | add-build | use
 #   any option that is --feed, --mirror, --channel or --components-dir, also shortened (--fee) or with a value (--feed=X):
 #   the Terminal's parsers take a shortened option, and `launch` and setup take --feed too
+# One option that looks shortened is a whole one and passes: `strata doctor --components` (the read-only component list).
 # POSIX sh only: the image's sh is dash.
 
 . /opt/strata/fork-image/closed-updates.sh
@@ -40,6 +41,7 @@ for fork_arg in "$@"; do
     --?*) ;;
     *) continue ;;
   esac
+  if [ "${1:-}" = "doctor" ] && [ "$fork_arg" = "--components" ]; then continue; fi
   for fork_option in --feed --mirror --channel --components-dir; do
     case "$fork_option" in
       "$fork_name"*) fork_refuse "The option $fork_name ($fork_option)" ;;
