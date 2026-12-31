@@ -57,8 +57,10 @@ Model weights are still downloaded on the first start, as in upstream's image, u
 have. A Wolf image downloads only what the Wolf policy allows.
 
 `STRATA_DELTA_UPDATE=1` (Strata 0.2.48 and newer) is left as you set it. Its name has "update" in it, but it is about
-model files. With it, a model file that is already there and has changed upstream is brought up to date by fetching
-only the changed parts from the model's own address. It reads no update feed and fetches no engine and no Terminal.
+model files. It lets setup bring a model file that is already there and has changed upstream up to date by fetching
+only the changed parts from the file's own address. In Strata 0.2.48 that happens only when `STRATA_DELTA_LOCAL=1` is
+set as well, because no delta manifest is published yet (`DELTA_MANIFESTS` in `terminal/setup.py` is empty). The image
+leaves that switch alone too. `STRATA_DELTA_UPDATE` reads no update feed and fetches no engine and no Terminal.
 
 ## Making an image
 

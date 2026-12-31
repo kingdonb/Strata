@@ -920,6 +920,11 @@ class NoUpdate(Case):
                 self.assertNotIn(word, text, f"{name} names {word!r}")
             switches |= {s for s in strings(node) if re.fullmatch(r"[A-Z][A-Z0-9_]+", s)}
         self.assertEqual(switches, {"STRATA_DELTA_UPDATE", "STRATA_DELTA_LOCAL", "STRATA_DELTA_DRY"})
+        # no delta manifest is published, so the file's own address is the only one the path asks. A sync that fills the table adds a second
+        # address (the manifest's): read where it points, and bring the sentence in docs/FORK_IMAGE.md and the comment in KNOWN_SWITCHES in line
+        tables = [node.value for node in ast.parse(source).body if isinstance(node, (ast.Assign, ast.AnnAssign))
+                  and "DELTA_MANIFESTS" in [ast.unparse(t) for t in (node.targets if isinstance(node, ast.Assign) else [node.target])]]
+        self.assertEqual([ast.unparse(value) for value in tables], ["{}"])
         # an engine archive has no pin: download() is given its address, a place and a label, and no size or SHA-256 to expect
         engines = [c for node in top.values() for c in calls(node, "download")
                    if len(c.args) >= 3 and isinstance(c.args[2], ast.Constant) and "engine" in str(c.args[2].value).lower()]
