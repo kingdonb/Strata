@@ -634,6 +634,7 @@ class Strata:
         self.children: list[subprocess.Popen] = []      # reaped now and then (no zombies on POSIX)
         self._setup = None
         self._setup_tried = False
+        self._setup_lock = threading.RLock()            # the one import: a second reader waits for it (upstream #13149)
         self._hw_cache = None
         self.host = host_from_env()                     # the server whose chat these tools serve, when one started them
         self._hw_lock = threading.Lock()                # hardware(): one background refresh at a time (#7183)
@@ -647,6 +648,13 @@ class Strata:
 
     # ---- setup.py's own tables and logic
     def setup_module(self):
+        """The one import of setup.py (_import_setup). The hardware refresh asks for it from its own thread: whoever
+        comes second waits until it is finished. Before, that reader got the built-in tables, and the launch menu lost
+        most families (upstream #13149)."""
+        with self._setup_lock:
+            return self._import_setup()
+
+    def _import_setup(self):
         """setup.py imported as a module (its tables and its pure checks), or None.  Its command runner is replaced
         by one without console windows; nothing of its install path runs."""
         if not self._setup_tried:
