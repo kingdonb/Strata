@@ -1,7 +1,7 @@
 #!/bin/sh
 # tools/fork/glimmer_release.sh - the fork's release build of strata-glimmer for Linux x86_64, CUDA 13.
-# The engine is upstream's (v0.2.47, with its host RAM slot cache) plus one fix of the fork's: the live chat is parked when a request
-# shares only its opening with it, and the drafter's memory of a chat is parked with it (docs/FORK.md). The fork builds this engine until upstream has the fix; then it carries upstream's again.
+# The engine is upstream's (v0.2.49) plus two things of the fork's: a checkpoint is restored only after the live chat is parked, and the
+# drafter's memory of a chat is parked with it (docs/FORK.md). The fork builds this engine until upstream has both; then it carries upstream's again.
 #
 #   git archive --format=tar HEAD LICENSE engine tools/packaging terminal/strata_control tools/fork | ssh box 'rm -rf ~/glimmer-release/src && mkdir -p ~/glimmer-release/src && tar -x -C ~/glimmer-release/src'
 #   podman run --rm --network none -e COMMIT=<12 hex of the commit> -v ~/glimmer-release:/w:Z IMAGE sh /w/src/tools/fork/glimmer_release.sh
@@ -21,9 +21,9 @@ fi
 cd /w/src
 [ -f LICENSE ] || { echo "no LICENSE in /w/src: name it in the git archive command (see the top of this file)"; exit 1; }
 [ ! -e .git ] || { echo "/w/src is a checkout: this script changes a file, so give it a copy from git archive"; exit 1; }
-grep -q "leaves_conversation" engine/src/glimmer/glimmer_engine.cu || { echo "this source does not have the fork's parking fix"; exit 1; }
+grep -q "Chosen here, restored last" engine/src/glimmer/glimmer_engine.cu || { echo "this source restores a checkpoint before it parks the live chat"; exit 1; }
 grep -q "restore_draft_kv" engine/src/glimmer/glimmer_engine.cu || { echo "this source does not park the drafter's rows"; exit 1; }
-grep -q "limit_swa_checkpoints" engine/src/glimmer/glimmer_engine.cu || { echo "this source can restore a checkpoint of another chat"; exit 1; }
+grep -q "trim_swa_checkpoints" engine/src/glimmer/glimmer_engine.cu || { echo "this source can restore a checkpoint of another chat"; exit 1; }
 BASE=$(sed -n 's/^project(strata VERSION \([0-9.]*\) .*/\1/p' engine/CMakeLists.txt)
 case "$BASE" in *.*.*.*) echo "engine/CMakeLists.txt already says $BASE: give this script a new copy"; exit 1;; "") echo "no version in engine/CMakeLists.txt"; exit 1;; esac
 VERSION="$BASE.${FORK_BUILD:-1}"
