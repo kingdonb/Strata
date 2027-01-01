@@ -5,12 +5,11 @@ Fixes and ideas from this fork that upstream Strata can use. Take one, take none
 Every fix here sits on upstream **v0.2.44** and is two commits: a test that fails, then the change that makes it pass. Its page has upstream's
 pull request form filled in: what was wrong, how to see it, what was run and what was not.
 
-**Against upstream v0.2.48** (`tools/fork/offers.py`, 2026-12-31): ten of the seventeen still apply as they are. Six touch lines upstream
-changed and have not been cut again yet: `count-picture-tokens`, `frozen-engine-check-batch-path`, `glimmer-thinking-untrimmed`, `model-delete-guards`,
-`nemochonk-tool-limit-system-prompt` and `pinned-source-first`. Upstream wrote its own fix for what the last two are about, so those two
-are likely to be retired, not cut again. One left the page with v0.2.48: upstream repaired the picture reader's removed work folder itself
-(#12005), so `offer/vision-workdir-restart` (page 255) is no longer needed. The 63 engine switches that were missing in the settings register
-are in upstream's register now.
+**Against upstream v0.2.49** (`tools/fork/offers.py`, 2027-01-01): seven of the fifteen on this page still apply as they are. Eight touch lines
+upstream changed and have not been cut again yet: `count-picture-tokens`, `frozen-engine-check-batch-path`, `glimmer-thinking-untrimmed`,
+`hy4-delete-engram`, `model-delete-guards`, `nemochonk-tool-limit-system-prompt`, `pinned-source-first` and `private-run-configs`. Upstream wrote its
+own fix for what `hy4-delete-engram`, `nemochonk-tool-limit-system-prompt` and `pinned-source-first` are about, so those three are likely to be
+retired, not cut again. `offer/web-tool-result-names` (page 253) left the page with v0.2.49: upstream names every tool result now (#11891).
 
 ## Taking one
 
@@ -36,10 +35,9 @@ Sizes are lines added, without tests.
 | Fix | What a person sees without it | Size | Page |
 | --- | --- | --- | --- |
 | **Chat and tools** | | | |
-| `offer/web-tool-result-names` | Muse Glimmer in the web chat stops with a red error after its first tool ran | 2 | [253](https://github.com/kingdonb/Strata/pull/253) |
 | `offer/optional-string-tool-args` | An agent writes `package.json` through an optional text argument, and the client gets an object instead of the file's text (Qwen, Ling, Hy4) | 4 | [254](https://github.com/kingdonb/Strata/pull/254) |
 | `offer/count-picture-tokens` | A picture counts as one token, so an agent thinks the context is nearly empty when it is not | 87 | [261](https://github.com/kingdonb/Strata/pull/261) |
-| `offer/glimmer-thinking-untrimmed` | Muse Glimmer reads the whole chat again after some answers: 10 seconds at 15,000 tokens on an RTX 5060 Ti. Take 253 first | 9 | [262](https://github.com/kingdonb/Strata/pull/262) |
+| `offer/glimmer-thinking-untrimmed` | Muse Glimmer reads the whole chat again after some answers: 10 seconds at 15,000 tokens on an RTX 5060 Ti | 9 | [262](https://github.com/kingdonb/Strata/pull/262) |
 | `offer/nemochonk-tool-limit-system-prompt` | NemoChonk forgets the chat's instructions when a chat has used up its tool rounds: its last answer is written without them | 10 | [273](https://github.com/kingdonb/Strata/pull/273) |
 | **Keys and files** | | | |
 | `offer/private-run-configs` | After an update, the file with the API key can be read by every account on the computer | 74 | [256](https://github.com/kingdonb/Strata/pull/256) |
@@ -67,9 +65,7 @@ We repaired or measured these too, then found an open thread upstream. Theirs co
 | Fault | Upstream |
 | --- | --- |
 | The start screen says pictures are off when they are on (DeepSeek, Muse Glimmer) | 11692, 11504, 11135 |
-| A kept connection can be used again for another host behind a proxy | 11495 |
 | `test_vision_workdir.py` never ends | 11035, 10973 |
-| Muse Glimmer in the web chat stops after its first tool ran (`offer/web-tool-result-names` above). The test branch named there repairs it too, no pull request yet | 11891 |
 | Glimmer reads the whole chat again after its thinking hit the limit. One line in `muse_dialect.py`; we run it, another user has the same line on a branch | 11555 |
 
 ## Written, not cut into a patch yet

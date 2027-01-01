@@ -157,9 +157,9 @@ class ToolResultNames(unittest.TestCase):
             for n in range(1, len(rounds) + 1):
                 wanted = [result.format(name, text) for calls in rounds[:n] for name, _, text in calls]
                 if limit and n == len(rounds):
-                    # upstream 0.2.45 writes its note at the round limit as one more result; it carries the last tool's name (the fork's addition:
-                    # Glimmer's template refuses a result without a name, and Inkling's writes an empty header)
-                    wanted.append(result.format(rounds[-1][-1][0], "\0").split("\0")[0] + "The tool-use limit of")
+                    # upstream writes its note at the round limit as one more result, under a name of its own since 0.2.49 (#11891: Glimmer's
+                    # template refuses a result without a name, and Inkling's writes an empty header)
+                    wanted.append(result.format("strata_mcp", "\0").split("\0")[0] + "The tool-use limit of")
                 written = engine.prompts[n].split(opening)[1:]
                 self.assertEqual(len(written), len(wanted), f"prompt {n}")
                 self.assertEqual([part[:len(w)] for part, w in zip(written, wanted)], wanted, f"prompt {n}")
