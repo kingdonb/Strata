@@ -108,7 +108,7 @@ difference.
 | The Wolf release train: a release per tag `vX-wolf.N`, signed in the workflow, whose Terminal lists, downloads and starts only the families and sizes its policy names (today Inkling-2-Mini, NemoChonk, Cascade-3 and Muse Glimmer). Nothing changes in a source checkout or in an mbp.rtx build: the train's policy is written into the build's checkout by `bake --train wolf` | `tools/fork/trains/` (`wolf.json`, `wolf.policy.json`), `terminal/strata_control/train_policy.py`, `tools/fork/fork_release.py` (`--train`, `tag`, `plan`, `audit`, `notes`), `.github/workflows/fork-wolf-release.yml`, `terminal/tests/terminal/test_fork_train_policy.py`, `test_fork_wolf_release.py`, `test_fork_wolf_e2e.py`; documented in [WOLF.md](WOLF.md) |
 | `strata update` fetches an engine again when the installed one was signed by a key this Terminal does not trust. The two trains sign their own engines with different keys and give them the same version, so after a change of train the update called an engine current that no start would accept ([WOLF.md](WOLF.md), "Engines the other train installed"). **At a sync:** keep the call in `same_build_installed` | `terminal/strata_control/shape_engine.py` (`signed_by_a_trusted_key`), `terminal/tests/terminal/test_fork_update_other_train_key.py` |
 | Strata's own licence in the packages the fork publishes: `LICENSE` at the top of the Control package, `licenses/LICENSE-strata.txt` in the Cascade-3 package | `tools/packaging/package_terminal.py` (upstream's file: two lines, before `VERSION` is written), `tools/fork/cascade3_release.sh` |
-| Container images of a fork release, one per train, for NVIDIA cards with CUDA 13 (`ghcr.io/kingdonb/strata`). Made from the published release's signed feed and its own Control package; no update path inside. No upstream file is changed. The tooling leans on six things in upstream's files: `fetch_one` in `tools/docker/fetch-engines.py`, the three scripts in `tools/docker/`, the module list and the runtime lines of `tools/docker/Dockerfile`, the A25 block of `entrypoint.sh`, the delta path of `terminal/setup.py` (`delta_allowed`, `delta_update`, and the pin `download()` hands it), and the engine version line of `engine/CMakeLists.txt`, which numbers a release's Control package. **At a sync:** run `test_fork_image.py`; bring the fork's Dockerfile and the switch table in line when it fails | `tools/fork/fork_image.py`, `tools/fork/image/` (`Dockerfile`, `closed-updates.sh`, `fork-entrypoint.sh`, `fork-strata.sh`, `selfcheck.py`), `.github/workflows/fork-image.yml`, `terminal/tests/terminal/test_fork_image.py`; documented in [FORK_IMAGE.md](FORK_IMAGE.md) |
+| Container images of a fork release, one per train, for NVIDIA cards with CUDA 13 (`ghcr.io/kingdonb/strata`). Made from the published release's signed feed and its own Control package; no update path inside. No upstream file is changed. The tooling leans on six things in upstream's files: `fetch_one` in `tools/docker/fetch-engines.py`, the three scripts in `tools/docker/`, the module list and the runtime lines of `tools/docker/Dockerfile`, the A25 block of `entrypoint.sh`, the delta path of `terminal/setup.py` (`delta_allowed`, `delta_update`, and the pin `download()` hands it), and the engine version line of `engine/CMakeLists.txt`, which numbers a release's Control package. **At a sync:** run `test_fork_image.py`; bring the fork's Dockerfile and the switch table in line when it fails | `tools/fork/fork_image.py`, `tools/fork/image/` (`Dockerfile`, `closed-updates.sh`, `fork-entrypoint.sh`, `fork-strata.sh`, `selfcheck.py`), `.github/workflows/fork-image.yml`, `.github/workflows/fork-image-start.yml` (a published mbp.rtx release starts the build), `terminal/tests/terminal/test_fork_image.py`; documented in [FORK_IMAGE.md](FORK_IMAGE.md) |
 | Seventeen fixes that upstream can take as they are: **[PATCHES.md](PATCHES.md)**, the patch catalog. All of them are in this fork's main too, a few in other words. **At a sync:** once upstream has one, take theirs and drop its row | `docs/PATCHES.md`, `tools/fork/offers.py`, `terminal/tests/terminal/test_fork_offers.py` |
 
 ## Syncing with upstream
@@ -238,7 +238,9 @@ them, and a new copy of the file from upstream stays disabled:
 | Scripts test | `scripts-test.yml` |
 
 Still on: Title area, Docs, Fork check, Fork release build, Fork Wolf release. Docker images, Fork image and Intel
-runner only start by hand or from a branch the fork does not use.
+runner only start by hand or from a branch the fork does not use. Fork image start is on too: it runs when a
+release is published, and starts Fork image for a release of the mbp.rtx train
+([FORK_IMAGE.md](FORK_IMAGE.md#the-workflow-and-what-it-can-push)).
 
 **What runs instead.** `.github/workflows/fork-check.yml`, "Fork check", on every pull request and by hand. One Linux
 job, in this order:
@@ -403,17 +405,27 @@ The steps of a release `vX-mbp.rtx.N`:
    `strata-feed.json`, `strata-feed.json.sig`, `install-manifest.txt`, `install.sh`, `install.ps1`, the two
    Control archives, and any fork-built shape engine archive (e.g. `strata-cascade3-<ver>-linux-x86_64-cuda-cuda13.tar.gz`)
    as flat assets. The one-line installers and `strata update` read `releases/latest/download`.
+   **Upload every file first and publish last.** Publishing starts the image build (step 6), and the build reads the
+   signed feed at once. `gh release create` with all the files on its command line does it in that order: on the
+   last four mbp.rtx releases the last file was uploaded 2 to 71 seconds before the release was published. Do not
+   publish a release and add files to it afterwards.
 5. On a PC: `curl -fsSL https://github.com/kingdonb/Strata/releases/latest/download/install.sh -o install.sh && sh install.sh`.
    On a PC with an older fork release run `strata update` before the next `strata launch`, and say so in the notes. A
    launch fetches a newer engine for a model like NemoChonk or Cascade-3 by itself as soon as the release is the latest
    one, and a 0.1.90 Terminal then runs it with its old server. Nobody has tested that mix.
-6. When the release is published, its container image can be made: [FORK_IMAGE.md](FORK_IMAGE.md). The image is built
-   from the published files, so this step comes last and changes nothing in the release. The tool builds a release
-   only from a checkout of that release's upstream version, and the workflow pushes only from the main branch or
-   from the release's own tag. A tag made from a main branch that holds the tooling carries both, so its image can
-   be built and pushed from the tag at any time. For a release tagged before the tooling was merged,
-   [FORK_IMAGE.md](FORK_IMAGE.md#making-an-image) says which commit builds it and whether the workflow can still
-   push it.
+6. When the release is published, its container image is made: [FORK_IMAGE.md](FORK_IMAGE.md). **Publishing starts
+   it.** The workflow "Fork image start" starts "Fork image" from the release's tag with "push" on, and the image is
+   in the registry some minutes later (12 minutes for `v0.2.48-mbp.rtx.1`, started by hand). Look at the run of
+   "Fork image" on the Actions page: the starter's own green run only says that the build was started. The image is
+   built from the published files, so this step comes last and changes nothing in the release. The start by itself
+   needs a tag that holds `fork-image-start.yml`, so it works from the first release tagged after 2027-01-01. For
+   an older tag, and when the starter's run is red, start the build by hand:
+   `gh workflow run "Fork image" --ref vX-mbp.rtx.N -f release_tag=vX-mbp.rtx.N -f push=true`.
+   The tool builds a release only from a checkout of that release's upstream version, and the workflow pushes only
+   from the main branch or from the release's own tag. A tag made from a main branch that holds the tooling carries
+   both, so its image can be built and pushed from the tag at any time. For a release tagged before the tooling was
+   merged, [FORK_IMAGE.md](FORK_IMAGE.md#making-an-image) says which commit builds it and whether the workflow can
+   still push it.
 
 ### Release runbook and lessons learned (2026-12-20/21)
 
