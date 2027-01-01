@@ -1,0 +1,196 @@
+# The fork's container image (kingdonb/Strata): one image of one published release of one train, for NVIDIA cards
+# on Linux x86_64 with CUDA 13. docs/FORK_IMAGE.md is the guide; tools/fork/fork_image.py does the work.
+#
+#   ghcr.io/kingdonb/strata:<release tag without the v>-cuda13
+#
+# It starts by hand only, and it pushes only when it is asked to. A run without "push" builds the image on the
+# runner, starts it a few times without a graphics card, and throws it away: that is the rehearsal.
+#
+# What a run may push, and where from:
+#   - only the one name above. No name is ever "latest", for either train;
+#   - only from the main branch or from the release's own tag, so the tooling that makes the image has been merged.
+#     A release tagged before this file was merged has no tag that holds it: it can be pushed from main, and only
+#     while main is still of that release's upstream version. A release older than that cannot be pushed from here
+#     at all; its image is built by hand (docs/FORK_IMAGE.md, "The workflow, and what it can push");
+#   - only a name the registry does not have yet. A published image is never replaced: a mistake gets a new release;
+#   - with the run's own GITHUB_TOKEN and nothing else. There is no other secret in this file.
+#
+# The image is made from the release's signed feed and the release's own Control package, not from this checkout:
+# the checkout gives the tooling, the Dockerfile and the checks. fork_image.py stops when the checkout is not of the
+# release's upstream version.
+#
+# This file is the fork's own, so a sync with upstream cannot conflict in it.
+name: Fork image
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "A published release of a train, of the version this checkout has: vX-wolf.N or vX-mbp.rtx.N"
+        required: true
+        type: string
+      push:
+        description: "Push the image to ghcr.io/kingdonb/strata (off: build and check only)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-image-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    name: Fork image / build, check, push when asked
+    if: ${{ github.repository_owner == 'kingdonb' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TAG: ${{ inputs.release_tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Where this run may push
+        if: ${{ inputs.push }}
+        run: |
+          set -eu
+          case "$GITHUB_REF" in
+            refs/heads/main|"refs/tags/$TAG") echo "pushing from $GITHUB_REF" ;;
+            *) echo "::error::An image is pushed from the main branch or from the release's own tag (refs/tags/$TAG), not from $GITHUB_REF. Run it again from one of those, or without push."
+               exit 1 ;;
+          esac
+
+      # Reads the release's feed and its signature and nothing else. It stops here when the tag is not a release of a
+      # train, when the feed is not signed with that train's key, and when this checkout is of another version.
+      # pipefail: a step's shell here is `bash -e`, which takes a pipe's result from its last command (tee) alone.
+      - name: Plan
+        run: |
+          set -euo pipefail
+          python3 tools/fork/fork_image.py plan --release-tag "$TAG" --engine docker | tee "$RUNNER_TEMP/plan.txt"
+          {
+            echo "### Plan for $TAG"
+            echo '```'
+            cat "$RUNNER_TEMP/plan.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Free disk space (the packages of a release and its image need more than the runner leaves free)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          docker system prune -af >/dev/null 2>&1 || true
+          df -h /
+
+      - name: Build
+        run: |
+          set -eu
+          python3 tools/fork/fork_image.py build --release-tag "$TAG" --work "$RUNNER_TEMP/fork-image" --engine docker
+          cat "$RUNNER_TEMP/fork-image/build.json"
+
+      - name: Make room (the build context is in the image now)
+        run: |
+          rm -rf "$RUNNER_TEMP/fork-image/ctx"
+          docker builder prune -af >/dev/null 2>&1 || true
+          df -h /
+
+      # No graphics card here, so no engine runs. What can be seen without one: the Terminal starts, the update
+      # commands are closed whatever the container is given, the image's own check passes with the network off,
+      # and a plain start says once that the image never updates and then stops for want of a card.
+      - name: Start the image without a graphics card
+        run: |
+          set -u
+          NAME=$(python3 tools/fork/fork_image.py name --release-tag "$TAG")
+          fail=0
+
+          echo "== strata --version"
+          docker run --rm "$NAME" strata --version || { echo "::error::strata --version failed"; fail=1; }
+
+          echo "== strata update is not in this image (exit code 2)"
+          code=0
+          docker run --rm -e ALLOW_ENGINE_UPDATE=1 "$NAME" strata update || code=$?
+          [ "$code" -eq 2 ] || { echo "::error::strata update ended with $code, not 2"; fail=1; }
+
+          echo "== the environment a command sees, whatever the container was given"
+          seen=$(docker run --rm --network none \
+                   -e ALLOW_ENGINE_UPDATE=1 -e STRATA_UPDATE_FEED=https://example.invalid/feed -e STRATA_UPDATE_TRUSTED_KEYS=/data/keys.json \
+                   -e STRATA_REQUIRE_SIGNED_COMPONENTS=0 -e STRATA_COMPONENTS_DIR=/data/components \
+                   "$NAME" sh -c 'printf "%s|%s|%s|%s|%s\n" "$STRATA_UPDATE_FEED" "${ALLOW_ENGINE_UPDATE-unset}" "${STRATA_UPDATE_TRUSTED_KEYS-unset}" "$STRATA_REQUIRE_SIGNED_COMPONENTS" "$STRATA_COMPONENTS_DIR"') || seen="the command failed"
+          echo "$seen"
+          [ "$seen" = "/opt/strata/no-feed|unset|unset|1|/opt/strata/components" ] || { echo "::error::the update switches are not closed: $seen"; fail=1; }
+
+          echo "== the image's own check, with the network off"
+          docker run --rm --network none "$NAME" /opt/strata/terminal/python/bin/python3 -I -B /opt/strata/fork-image/selfcheck.py \
+            || { echo "::error::the image's own check failed"; fail=1; }
+
+          echo "== the Terminal itself, past the wrapper, finds no feed to read"
+          if docker run --rm --network none "$NAME" /opt/strata/terminal/bin/strata update --check --no-control; then
+            echo "::error::strata update --check read a feed inside the image"; fail=1
+          fi
+
+          echo "== a plain start: one line about updates, then it stops for want of a graphics card"
+          code=0
+          docker run --rm "$NAME" > "$RUNNER_TEMP/start.txt" 2>&1 || code=$?
+          cat "$RUNNER_TEMP/start.txt"
+          [ "$code" -ne 0 ] || { echo "::error::a start without a graphics card ended with 0"; fail=1; }
+          count=$(grep -c "never updates them: ALLOW_ENGINE_UPDATE has no effect" "$RUNNER_TEMP/start.txt" || true)
+          [ "$count" -eq 1 ] || { echo "::error::the line about updates was printed $count times, not once"; fail=1; }
+
+          exit "$fail"
+
+      - name: Push
+        if: ${{ inputs.push }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          NAME=$(python3 tools/fork/fork_image.py name --release-tag "$TAG")
+          printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          # A published name is never replaced. The registry is asked first, and only its answer that the name is not
+          # there lets the push go on. Docker passes that answer on as "manifest unknown" (the registry's own code
+          # MANIFEST_UNKNOWN). Any other failure (a timeout, a refusal, a server error) says nothing about the name,
+          # and the run stops. "no such manifest" is not taken as that answer: Docker words a 404 for an unknown
+          # package that way, and also a 401 that came without a way to log in, which says nothing about the name.
+          if docker manifest inspect "$NAME" > "$RUNNER_TEMP/there.txt" 2> "$RUNNER_TEMP/there.err"; then
+            echo "::error::$NAME is already in the registry; a published tag is never replaced. Make a new release for a new image."
+            exit 1
+          fi
+          echo "asked the registry for $NAME; it said:"
+          cat "$RUNNER_TEMP/there.err"
+          if ! grep -qi 'manifest unknown' "$RUNNER_TEMP/there.err"; then
+            echo "::error::The registry did not say \"manifest unknown\" for $NAME (its answer is above), so nothing is pushed: a published tag is never replaced. If the answer is a passing failure, run this again. docs/FORK_IMAGE.md, Not measured, says what to do when it is the registry's lasting answer."
+            exit 1
+          fi
+          docker push "$NAME"
+          echo "$NAME" > "$RUNNER_TEMP/pushed.txt"
+          docker image inspect --format '{{index .RepoDigests 0}}' "$NAME" | tee "$RUNNER_TEMP/digest.txt"
+
+      - name: Summary
+        if: ${{ always() }}
+        env:
+          PUSH: ${{ inputs.push }}
+        run: |
+          NAME=$(python3 tools/fork/fork_image.py name --release-tag "$TAG" 2>/dev/null || echo "(no image name: $TAG is not a release of a train)")
+          {
+            echo "### Fork image"
+            echo "- release: \`$TAG\`"
+            echo "- image: \`$NAME\`"
+            if [ -s "$RUNNER_TEMP/pushed.txt" ]; then
+              echo "- pushed: yes"
+              if [ -s "$RUNNER_TEMP/digest.txt" ]; then
+                echo "- digest: \`$(cat "$RUNNER_TEMP/digest.txt")\`"
+              else
+                echo "- digest: not read (the push went through; the registry's page of the package shows it)"
+              fi
+            elif [ "$PUSH" = "true" ]; then
+              echo "- pushed: no (this run was asked to push and did not get that far)"
+            else
+              echo "- pushed: no (not asked to)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
