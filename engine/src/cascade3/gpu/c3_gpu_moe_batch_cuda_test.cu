@@ -291,6 +291,117 @@ int main() {
               "n_hits past the bundle's bound is refused");
     }
 
+    // Code -8 with positive and negative scales, on hand-packed rows, the three Q4G32 CUDA
+    // entry points against the CPU on the same bytes.  The searched packs (--q4-search) hold
+    // both; every product here is an exact dyadic (a small int times a power of two), so
+    // every sum is order-exact and the checks are bitwise, not tolerances.
+    {
+        const int cols = 64, rows = 2;
+        const float scales[2][2] = {{0.5f, -0.25f}, {1.0f, -2.0f}};
+        const int qc[32] = {-8, 7,  -7, 1,  0, -1, 3,  -3, -8, -8, 2,  -2, 5, -5, 6, -6,
+                            4,  -4, 7,  -8, -1, 1,  0,  0,  -8, 7,  -7, -8, 3, -3, 6, -6};
+        const size_t rb = c3_q4g32_row_bytes(cols);
+        std::vector<uint8_t> packed((size_t)rows * rb, 0);
+        for (int r = 0; r < rows; ++r)
+            for (int g = 0; g < 2; ++g) {
+                uint8_t* grp = packed.data() + (size_t)r * rb + (size_t)g * kC3Q4GroupBytes;
+                const uint16_t sb = c3_fp16_pack(scales[r][g]);
+                grp[0] = (uint8_t)(sb & 0xFFu);
+                grp[1] = (uint8_t)(sb >> 8);
+                for (int k = 0; k < kC3Q4NibbleBytes; ++k)
+                    grp[2 + k] =
+                        (uint8_t)(((unsigned)qc[2 * k] & 0xFu) | (((unsigned)qc[2 * k + 1] & 0xFu) << 4));
+            }
+        std::vector<float> x((size_t)cols, 0.0f);
+        x[0] = 2.0f;
+        x[8] = -1.0f;
+        x[24] = 0.5f;                               // group 0's codes on x: sum = -12
+        for (int i = 0; i < 8; ++i) x[32 + (size_t)i] = 1.0f;  // group 1's: sum = -8
+        const float want_dot[2] = {-12.0f * 0.5f + -8.0f * -0.25f,   // -4.0
+                                   -12.0f * 1.0f + -8.0f * -2.0f};   // 4.0
+
+        uint8_t* d_p8 = nullptr;
+        float* d_x8 = nullptr;
+        float* d_out8 = nullptr;
+        __nv_bfloat16* d_dq8 = nullptr;
+        const size_t dq_elems = (size_t)rows * (size_t)cols;
+        check(cudaMalloc((void**)&d_p8, packed.size()) == cudaSuccess &&
+                  cudaMalloc((void**)&d_x8, x.size() * sizeof(float)) == cudaSuccess &&
+                  cudaMalloc((void**)&d_out8, (size_t)rows * sizeof(float)) == cudaSuccess &&
+                  cudaMalloc((void**)&d_dq8, dq_elems * sizeof(__nv_bfloat16)) == cudaSuccess,
+              "the -8 case's device buffers allocate");
+        if (d_p8 != nullptr) {
+            check(cudaMemcpyAsync(d_p8, packed.data(), packed.size(), cudaMemcpyHostToDevice,
+                                  g_stream) == cudaSuccess &&
+                      cudaMemcpyAsync(d_x8, x.data(), x.size() * sizeof(float),
+                                      cudaMemcpyHostToDevice, g_stream) == cudaSuccess,
+                  "the -8 case's copies go up");
+
+            // the GEMV, row by row, against the CPU reference on the same bytes
+            check(c3_q4g32_cuda_gemv(d_p8, d_x8, d_out8, cols, rows, g_stream) == cudaSuccess,
+                  "the -8 rows' GEMV launches");
+            std::vector<float> h_out((size_t)rows, -999.0f);
+            check(cudaMemcpyAsync(h_out.data(), d_out8, h_out.size() * sizeof(float),
+                                  cudaMemcpyDeviceToHost, g_stream) == cudaSuccess,
+                  "the -8 GEMV's result comes back");
+            check(cudaStreamSynchronize(g_stream) == cudaSuccess, "the -8 GEMV syncs");
+            for (int r = 0; r < rows; ++r) {
+                char what[160];
+                const float cpu = c3_q4g32_dot_row_fp32(packed.data() + (size_t)r * rb,
+                                                        x.data(), cols);
+                std::snprintf(what, sizeof(what),
+                              "the -8 row %d dots bitwise to the CPU (%.6f vs %.6f, want %.6f)",
+                              r, (double)h_out[(size_t)r], (double)cpu, (double)want_dot[r]);
+                check(h_out[(size_t)r] == cpu && h_out[(size_t)r] == want_dot[r], what);
+            }
+
+            // the batched decode: two hits, one row each, row_idx[h] = h (the API scatters
+            // hit h's rows to out_base + row_idx[h]*out_stride), must answer the GEMV's bits
+            C3Q4BatchedPtrs p8{};
+            p8.ptr[0] = d_p8;
+            p8.ptr[1] = d_p8 + rb;
+            p8.row_idx[0] = 0;
+            p8.row_idx[1] = 1;
+            std::vector<float> h_b(2, -999.0f);
+            float* d_b = nullptr;
+            check(cudaMalloc((void**)&d_b, h_b.size() * sizeof(float)) == cudaSuccess &&
+                      c3_q4g32_cuda_gemv_batched(p8, d_x8, 0, d_b, 1, cols, 1, 2, false,
+                                                 g_stream) == cudaSuccess,
+                  "the -8 batched decode launches");
+            check(cudaMemcpyAsync(h_b.data(), d_b, h_b.size() * sizeof(float),
+                                  cudaMemcpyDeviceToHost, g_stream) == cudaSuccess &&
+                      cudaStreamSynchronize(g_stream) == cudaSuccess,
+                  "the -8 batched result comes back");
+            for (int h = 0; h < 2; ++h) {
+                char what[128];
+                std::snprintf(what, sizeof(what), "the -8 batched hit %d is the GEMV's bits", h);
+                check(h_b[(size_t)h] == h_out[(size_t)h], what);
+            }
+            cudaFree(d_b);
+
+            // the BF16 dequant against the CPU dequant of the same bytes
+            check(c3_q4g32_cuda_dequant_bf16(d_p8, d_dq8, cols, rows, g_stream) == cudaSuccess,
+                  "the -8 rows' BF16 dequant launches");
+            std::vector<__nv_bfloat16> h_dq(dq_elems);
+            check(cudaMemcpyAsync(h_dq.data(), d_dq8, dq_elems * sizeof(__nv_bfloat16),
+                                  cudaMemcpyDeviceToHost, g_stream) == cudaSuccess &&
+                      cudaStreamSynchronize(g_stream) == cudaSuccess,
+                  "the -8 dequant comes back");
+            std::vector<float> cpu_dq(dq_elems);
+            for (int r = 0; r < rows; ++r)
+                c3_q4g32_dequant_row(packed.data() + (size_t)r * rb, cols,
+                                     cpu_dq.data() + (size_t)r * cols);
+            long bad = 0;
+            for (size_t i = 0; i < dq_elems; ++i)
+                if ((float)h_dq[i] != cpu_dq[i]) ++bad;
+            check(bad == 0, "the -8 rows' BF16 dequant equals the CPU's element for element");
+        }
+        if (d_p8) cudaFree(d_p8);
+        if (d_x8) cudaFree(d_x8);
+        if (d_out8) cudaFree(d_out8);
+        if (d_dq8) cudaFree(d_dq8);
+    }
+
     for (int e = 0; e < kTopK; ++e) cudaFree(d_slots[e]);
     cudaFree(d_x_up);
     cudaFree(d_x_down);

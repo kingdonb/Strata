@@ -15,11 +15,13 @@
 //   - 2 bytes: the group's FP16 scale, the IEEE-754 binary16 bits, low byte first;
 //   - 16 bytes: the group's 32 signed 4-bit nibbles, TWO PER BYTE, lo = the even column,
 //     hi = the odd column (byte k of the group holds columns 2k and 2k+1).
-// A nibble stores its q as a 4-bit TWO'S COMPLEMENT: q in [-7, +7] is stored as q & 0xF
-// (-7 -> 0x9, -1 -> 0xF, 0 -> 0x0, +7 -> 0x7); decoding sign-extends the nibble, q =
-// (nibble ^ 8) - 8.  The INT4 value -8 (stored 0x0) never appears in a pack this module
-// writes (the quantizer clamps to +-7); a reader that meets one anyway dequants it as
-// -8 * scale.
+// A nibble stores its q as a 4-bit TWO'S COMPLEMENT: q in [-8, +7] is stored as q & 0xF
+// (-8 -> 0x8, -7 -> 0x9, -1 -> 0xF, 0 -> 0x0, +7 -> 0x7); decoding sign-extends the nibble,
+// q = (nibble ^ 8) - 8.  A pack written without the search (c3_q4g32_pack_row) never holds
+// -8: the quantizer clamps to +-7.  A pack written with the opt-in search
+// (c3_q4g32_search_pack_row, the c3_quantize --q4-search switch) can hold -8 - see "the
+// opt-in scale search" below.  Both decode the same way: sign-extend the nibble,
+// weight = q * scale.
 //
 // ---- the math ----
 //
@@ -34,10 +36,30 @@
 //     zeros; no real checkpoint sits there.
 // dot_row_fp32() is the CPU spec the CUDA GEMV transcribes: acc = fmaf(q * scale, x, acc)
 // accumulated in column order, where q * scale is one FP32 multiply of two exact values (an
-// int in [-7, 7] times a decoded FP16 - exact, no rounding).  The CUDA kernel keeps the
+// int in [-8, 7] times a decoded FP16 - exact, no rounding).  The CUDA kernel keeps the
 // per-element math (the same exact product, the same fmaf) and differs only in the FP32
 // addition order (a warp reduction), like every Cascade-3 kernel file; the CPU file is the
 // spec, the GPU file is the same math in the GPU's shape.
+//
+// ---- the opt-in scale search (c3_q4g32_search_pack_row, the c3_quantize --q4-search switch) ----
+//
+// Same 18-byte groups, but each group's scale is chosen by search instead of max/7.
+// Candidate 1 is byte for byte what c3_q4g32_pack_row writes, and its error is computed
+// from those bytes - so the searched group is never worse than today's, by construction,
+// and a group where nothing wins stays byte-identical to it.  The other candidates are
+// s = (max_abs / 8) * k * sgn over a fixed 24-step grid, k from 0.62 to 1.16 inclusive,
+// with sgn the sign OPPOSITE to the first weight that reaches max_abs (so the largest-
+// magnitude weight maps to code -8: when that weight is positive the scale is negative,
+// and the weight dequants to (-8) * (-s)); then at most two least-squares fit passes,
+// s = sum(w q) / sum(q q) over the incumbent codes.  Every candidate after the first
+// rounds its codes at the scale as FP16 stores it (codes -8..+7, the ratio clamped to
+// [-9, 9] first, ties away from zero) and is scored by the squared error of q * scale vs
+// the source weights, summed in 8 fixed lanes added up in lane order - the lanes are part
+// of the definition, and the targets compile with -ffp-contract=off, so the bytes do not
+// depend on the build, the vector width or the thread count.  A candidate replaces the
+// incumbent only when its error is strictly smaller (ties go to the earlier candidate).
+// All-zero groups and groups whose scale underflows FP16 pack exactly as today; a stored
+// scale is never infinite and never -0.
 //
 // ---- the container (.c3q) ----
 //
@@ -184,6 +206,29 @@ inline float c3_q4g32_row_scale(const float* w, int cols) {
     return max_abs / 7.0f;
 }
 
+// Today's per-group packing - the scale and nibbles c3_q4g32_pack_row has always written,
+// for one group of 32 weights.  The scale search calls this for its candidate 1, so the
+// searched pack's untouched groups stay byte-identical to today's.
+inline void c3_q4g32_pack_group(const float* wg, uint8_t* grp) {
+    const float scale = c3_q4g32_row_scale(wg, kC3Q4GroupSize);
+    const uint16_t sb = c3_fp16_pack(scale);
+    grp[0] = static_cast<uint8_t>(sb & 0xFFu);  // the FP16 bits, low byte first
+    grp[1] = static_cast<uint8_t>(sb >> 8);
+    uint8_t* nib = grp + 2;
+    if (scale == 0.0f) {  // an all-zero group packs to zero nibbles (q = 0 -> 0x0)
+        for (int k = 0; k < kC3Q4NibbleBytes; ++k) nib[k] = 0;
+        return;
+    }
+    for (int k = 0; k < kC3Q4NibbleBytes; ++k) {
+        int q0 = static_cast<int>(std::round(wg[2 * k] / scale));
+        int q1 = static_cast<int>(std::round(wg[2 * k + 1] / scale));
+        q0 = q0 < -kC3Q4QMax ? -kC3Q4QMax : (q0 > kC3Q4QMax ? kC3Q4QMax : q0);
+        q1 = q1 < -kC3Q4QMax ? -kC3Q4QMax : (q1 > kC3Q4QMax ? kC3Q4QMax : q1);
+        nib[k] = static_cast<uint8_t>((static_cast<unsigned>(q0) & 0xFu) |
+                                      ((static_cast<unsigned>(q1) & 0xFu) << 4));
+    }
+}
+
 // Quantize + pack one row: 18 bytes per 32 weights, in the layout at the top of this file.
 // No-op unless c3_q4g32_cols_ok(cols) and both pointers are set.  Non-finite weights are a
 // caller error (documented above); the tool checks before packing.
@@ -191,25 +236,181 @@ inline void c3_q4g32_pack_row(const float* w, int cols, uint8_t* packed) {
     if (!c3_q4g32_cols_ok(cols) || w == nullptr || packed == nullptr) return;
     const int gmax = c3_q4g32_group_count(cols);
     for (int g = 0; g < gmax; ++g) {
-        const float* wg = w + static_cast<size_t>(g) * kC3Q4GroupSize;
-        uint8_t* grp = packed + static_cast<size_t>(g) * kC3Q4GroupBytes;
-        const float scale = c3_q4g32_row_scale(wg, kC3Q4GroupSize);
-        const uint16_t sb = c3_fp16_pack(scale);
-        grp[0] = static_cast<uint8_t>(sb & 0xFFu);  // the FP16 bits, low byte first
-        grp[1] = static_cast<uint8_t>(sb >> 8);
-        uint8_t* nib = grp + 2;
-        if (scale == 0.0f) {  // an all-zero group packs to zero nibbles (q = 0 -> 0x0)
-            for (int k = 0; k < kC3Q4NibbleBytes; ++k) nib[k] = 0;
-            continue;
+        c3_q4g32_pack_group(w + static_cast<size_t>(g) * kC3Q4GroupSize,
+                            packed + static_cast<size_t>(g) * kC3Q4GroupBytes);
+    }
+}
+
+// ---- the opt-in scale search (see the section of the same name in the header comment) ----
+
+// The candidate grid: 24 steps of k from 0.62 to 1.16 inclusive, from the one formula, so
+// every host evaluates the same candidates.
+struct C3Q4SearchGrid {
+    double k[24];
+};
+
+inline constexpr C3Q4SearchGrid c3_q4_search_grid() {
+    C3Q4SearchGrid g{};
+    for (int i = 0; i < 24; ++i)
+        g.k[static_cast<size_t>(i)] = 0.62 + static_cast<double>(i) * (0.54 / 23.0);
+    return g;
+}
+
+inline constexpr C3Q4SearchGrid kC3Q4SearchGrid = c3_q4_search_grid();
+
+// The ratio rounder of the search: clamp to [-9, 9] first (the code clamp afterwards is
+// [-8, +7], so this clamp's only job is to put the int conversion in range - no guard, no
+// branch on the conversion, nothing for the compiler to refuse to vectorize), convert to
+// int (toward zero), then round half away from zero on the exact fraction (|c| <= 9 < 2^23,
+// so c - t is exact: no double rounding - the naive x + 0.5 form double-rounds, e.g. at
+// x = 0.5 - 2^-25).  Bit-exact with clamp(roundf(x)) for every finite x; inf clamps just
+// like roundf's inf would; NaN never reaches it (the search's weights are finite and its
+// scales are finite and nonzero).  The caller clamps the result to its code range.
+inline float c3_q4_round_ratio(float x) {
+    const float c = x < -9.0f ? -9.0f : (x > 9.0f ? 9.0f : x);
+    const float t = static_cast<float>(static_cast<int>(c));  // toward zero, always in range
+    const float f = c - t;                                     // exact
+    return t + (f >= 0.5f ? 1.0f : (f <= -0.5f ? -1.0f : 0.0f));
+}
+
+// The error of one candidate group, as the search defines it: the per-weight squared errors
+// (double(q) * double(scale) - double(w))^2 - the exact dequant product whose float rounding
+// is what a reader computes - go into 8 fixed lanes (weight i into lane i & 7, in increasing
+// i), and the lanes are added up in lane order at the end.  The lanes are part of the
+// definition: a plain ordered sum cannot be vectorized without -ffast-math (which the targets
+// do not use), and the lane form gives the same bytes for every vector width, build and
+// thread count.  The fit sums below use the same lanes the same way.
+inline double c3_q4_err8_lanes(const float* wg, const int* q, float scale) {
+    double lane[8] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    for (int i = 0; i < kC3Q4GroupSize; ++i) {
+        const double d = static_cast<double>(q[i]) * static_cast<double>(scale) -
+                         static_cast<double>(wg[i]);
+        lane[static_cast<size_t>(i) & 7u] += d * d;
+    }
+    double err = 0.0;
+    for (int l = 0; l < 8; ++l) err += lane[static_cast<size_t>(l)];
+    return err;
+}
+
+// One searched candidate: the FP16 round-trip of `s`, its codes (range [-8, +7]) rounded at
+// the scale as FP16 stores it, its 8-lane error.  Returns false when the stored scale is 0
+// or not finite - such a candidate cannot be stored faithfully and is skipped (a stored
+// scale is never infinite, and never -0: -0 compares equal to 0 here).
+inline bool c3_q4g32_eval_candidate(const float* wg, float s, uint16_t* sb_out, int* q,
+                                    double* err) {
+    const uint16_t sb = c3_fp16_pack(s);
+    const float s_r = c3_fp16_unpack(sb);
+    if (s_r == 0.0f || !std::isfinite(s_r)) return false;
+    for (int i = 0; i < kC3Q4GroupSize; ++i) {
+        const int v = static_cast<int>(c3_q4_round_ratio(wg[i] / s_r));  // in [-9, 9]
+        q[i] = v < -8 ? -8 : (v > 7 ? 7 : v);
+    }
+    *sb_out = sb;
+    *err = c3_q4_err8_lanes(wg, q, s_r);
+    return true;
+}
+
+// The winning candidate's bytes: the FP16 scale bits, low byte first, then the codes as
+// two's-complement nibble pairs (lo = the even column) - exactly the scale and codes the
+// error was computed from.
+inline void c3_q4g32_store_group(uint8_t* grp, uint16_t sb, const int* q) {
+    grp[0] = static_cast<uint8_t>(sb & 0xFFu);
+    grp[1] = static_cast<uint8_t>(sb >> 8);
+    uint8_t* nib = grp + 2;
+    for (int k = 0; k < kC3Q4NibbleBytes; ++k) {
+        nib[k] = static_cast<uint8_t>((static_cast<unsigned>(q[2 * k]) & 0xFu) |
+                                      ((static_cast<unsigned>(q[2 * k + 1]) & 0xFu) << 4));
+    }
+}
+
+// One least-squares fit pass: s = sum(w q) / sum(q q) over the incumbent codes, in the same
+// 8 lanes as the error (lane order is part of the definition).  False when the incumbent's
+// codes are all zero - the fit is undefined there and the incumbent stays.
+inline bool c3_q4g32_fit_scale(const float* wg, const int* q, float* s_fit) {
+    double lane_wq[8] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    double lane_qq[8] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    for (int i = 0; i < kC3Q4GroupSize; ++i) {
+        const size_t l = static_cast<size_t>(i) & 7u;
+        lane_wq[l] += static_cast<double>(wg[i]) * static_cast<double>(q[i]);
+        lane_qq[l] += static_cast<double>(q[i]) * static_cast<double>(q[i]);
+    }
+    double wq = 0.0, qq = 0.0;
+    for (int l = 0; l < 8; ++l) {  // lane order, part of the definition
+        wq += lane_wq[static_cast<size_t>(l)];
+        qq += lane_qq[static_cast<size_t>(l)];
+    }
+    if (qq == 0.0) return false;
+    *s_fit = static_cast<float>(wq / qq);
+    return true;
+}
+
+// One searched group: 18 bytes.  Candidate 1 is byte for byte what c3_q4g32_pack_row
+// writes and its error is computed from those bytes; the grid candidates and the fit passes
+// replace it only when their error (measured the way the reader decodes the group, in the
+// fixed lanes) is strictly smaller.  So the searched group is never worse than today's, and
+// a group where nothing wins stays byte-identical to it.  Fixed candidate order, ties to
+// the earlier candidate, fixed lane sums: the output is deterministic and thread-independent.
+// Non-finite weights remain a caller error, as for c3_q4g32_pack_row.
+inline void c3_q4g32_search_pack_group(const float* wg, uint8_t* grp) {
+    c3_q4g32_pack_group(wg, grp);  // candidate 1: today's bytes
+    const float s_best = c3_fp16_unpack(static_cast<uint16_t>(grp[0] | (grp[1] << 8)));
+    if (s_best == 0.0f || !std::isfinite(s_best)) return;  // all-zero / FP16-underflow edge
+    int q_best[32];
+    const uint8_t* nib = grp + 2;  // the incumbent's codes, decoded from its own bytes
+    for (int k = 0; k < kC3Q4NibbleBytes; ++k) {
+        const uint8_t b = nib[k];
+        q_best[2 * k] = static_cast<int>((b & 0xFu) ^ 8u) - 8;
+        q_best[2 * k + 1] = static_cast<int>((b >> 4) ^ 8u) - 8;
+    }
+    double best_err = c3_q4_err8_lanes(wg, q_best, s_best);
+
+    // the max-|w| scan; sgn is the sign OPPOSITE to the first weight that reaches the max
+    float w_max_abs = 0.0f, sgn = -1.0f;
+    for (int i = 0; i < kC3Q4GroupSize; ++i) {
+        const float a = std::fabs(wg[i]);
+        if (a > w_max_abs) {
+            w_max_abs = a;
+            sgn = wg[i] < 0.0f ? 1.0f : -1.0f;
         }
-        for (int k = 0; k < kC3Q4NibbleBytes; ++k) {
-            int q0 = static_cast<int>(std::round(wg[2 * k] / scale));
-            int q1 = static_cast<int>(std::round(wg[2 * k + 1] / scale));
-            q0 = q0 < -kC3Q4QMax ? -kC3Q4QMax : (q0 > kC3Q4QMax ? kC3Q4QMax : q0);
-            q1 = q1 < -kC3Q4QMax ? -kC3Q4QMax : (q1 > kC3Q4QMax ? kC3Q4QMax : q1);
-            nib[k] = static_cast<uint8_t>((static_cast<unsigned>(q0) & 0xFu) |
-                                          ((static_cast<unsigned>(q1) & 0xFu) << 4));
-        }
+    }
+
+    int q[32];
+    uint16_t sb;
+    double err;
+    const auto take = [&](uint16_t sb_w, const int* q_w, double err_w) {
+        best_err = err_w;
+        c3_q4g32_store_group(grp, sb_w, q_w);
+        for (int j = 0; j < kC3Q4GroupSize; ++j) q_best[j] = q_w[j];
+    };
+
+    // the grid: s = (|w_max| / 8) * k * sgn - the division first, then the multiply, in float
+    for (int i = 0; i < 24; ++i) {
+        const float s = (w_max_abs / 8.0f) *
+                        static_cast<float>(kC3Q4SearchGrid.k[static_cast<size_t>(i)]) * sgn;
+        if (c3_q4g32_eval_candidate(wg, s, &sb, q, &err) && err < best_err) take(sb, q, err);
+    }
+
+    // at most two fit passes against the incumbent's codes; a pass that does not improve
+    // would refit the same codes and cannot improve either, so it ends the passes
+    for (int pass = 0; pass < 2; ++pass) {
+        float s_fit;
+        if (!c3_q4g32_fit_scale(wg, q_best, &s_fit)) break;
+        if (c3_q4g32_eval_candidate(wg, s_fit, &sb, q, &err) && err < best_err)
+            take(sb, q, err);
+        else
+            break;
+    }
+}
+
+// Quantize + pack one row with the opt-in scale search: the same 18 bytes per group and the
+// same layout, each group's scale chosen by the search (see the header comment).  No-op
+// unless c3_q4g32_cols_ok(cols) and both pointers are set.
+inline void c3_q4g32_search_pack_row(const float* w, int cols, uint8_t* packed) {
+    if (!c3_q4g32_cols_ok(cols) || w == nullptr || packed == nullptr) return;
+    const int gmax = c3_q4g32_group_count(cols);
+    for (int g = 0; g < gmax; ++g) {
+        c3_q4g32_search_pack_group(w + static_cast<size_t>(g) * kC3Q4GroupSize,
+                                   packed + static_cast<size_t>(g) * kC3Q4GroupBytes);
     }
 }
 

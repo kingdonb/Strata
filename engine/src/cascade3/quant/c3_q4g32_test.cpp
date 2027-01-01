@@ -34,6 +34,13 @@
 //      composed bound, the edge rows (all-zero, all-negative, the reserved q = -8 nibble,
 //      extreme FP16 scales) behave, the degenerate shapes write nothing, and a row's bits
 //      never depend on which 4-row tile it sat in.
+//  10. the opt-in scale search (c3_q4g32_search_pack_row, the --q4-search switch): the ratio
+//      rounder matches clamp(std::round(x)) at every .5 border, one ulp around it, the clamp
+//      edges and on a 400k random-bit sweep (and is roundf itself inside [-9, 9]); the
+//      searched group is never worse than today's (the 8-lane measure, both sides) and its
+//      bytes change only on a strict improvement, over random, outlier, constant, tie-for-
+//      max, FP16-limit-tiny and zero groups; code -8 with positive and negative scales
+//      dequants and dots to hand-worked values on the CPU row and the AVX2 dispatcher.
 #include "c3_q4g32.hpp"
 #include "c3_q4g32_avx2.hpp"
 
@@ -844,6 +851,208 @@ void test_container_rejects() {
     }
 }
 
+// ---- 10: the opt-in scale search (c3_q4g32_search_pack_row, the --q4-search switch) ----
+
+// The search's code clamp, as an oracle helper: clamped in float first so the int cast stays
+// in range for any finite x (clamp(std::round(x)) with no undefined conversion).
+int search_code_of(float x) {
+    const float r = std::round(x);
+    return r <= -8.0f ? -8 : (r >= 7.0f ? 7 : static_cast<int>(r));
+}
+
+void test_round_ratio_borders() {
+    // c3_q4_round_ratio, clamped to the code range, must equal clamp(std::round(x)) - at the
+    // .5 borders (ties away from zero), one ulp either side of every border, at the clamp
+    // edges, on large integers and huge magnitudes, and on a random bit-pattern sweep.
+    auto code_of = [](float x) {
+        const int i = static_cast<int>(c3_q4_round_ratio(x));  // in [-9, 9] for every finite x
+        return i < -8 ? -8 : (i > 7 ? 7 : i);
+    };
+    const float cases[] = {
+        0.5f,  -0.5f, 1.5f,  -1.5f, 2.5f,  -2.5f, 3.5f,  -3.5f, 4.5f,  -4.5f,
+        5.5f,  -5.5f, 6.5f,  -6.5f, 7.5f,  -7.5f, 8.5f,  -8.5f, 9.0f,  -9.0f,
+        0.0f,  -0.0f, 7.0f,  -7.0f, 8.0f,  -8.0f, 10.0f, -10.0f, 1.0e9f, -1.0e9f,
+        8388608.0f, -8388608.0f, 16777216.0f, 3.0e38f,
+        std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity(),
+    };
+    for (const float x : cases) {
+        const float neighbours[3] = {std::nextafterf(x, 0.0f), x,
+                                     std::nextafterf(x, std::numeric_limits<float>::infinity())};
+        for (const float y : neighbours) {
+            check_msg(code_of(y) == search_code_of(y),
+                      "the ratio rounder matches clamp(std::round(x)) at " +
+                          std::to_string(static_cast<double>(y)));
+        }
+    }
+    // the double-rounding trap the naive x + 0.5 form fails: 0.5 - 2^-25 and its negation
+    check_msg(c3_q4_round_ratio(0.5f - 3.0e-8f) == 0.0f,
+              "the largest float below 0.5 rounds down, not up through the add");
+    check_msg(c3_q4_round_ratio(-(0.5f - 3.0e-8f)) == -0.0f ||
+                  c3_q4_round_ratio(-(0.5f - 3.0e-8f)) == 0.0f,
+              "its negation rounds to zero too");
+    // no libm, and exact agreement with roundf inside the clamp window
+    SplitMix64 rng(0xC3B10C4D5EED1A7Bull);
+    int in_window = 0;
+    for (int i = 0; i < 400000; ++i) {
+        const uint32_t bits = static_cast<uint32_t>(rng.next() >> 32);
+        float x;
+        std::memcpy(&x, &bits, sizeof x);
+        if (x != x) continue;  // NaN bit patterns are outside the rounder's contract
+        check_msg(code_of(x) == search_code_of(x),
+                  "the ratio rounder matches clamp(std::round(x)) on the sweep");
+        const float a = std::fabs(x);
+        if (a <= 9.0f) {
+            ++in_window;
+            check_msg(c3_q4_round_ratio(x) == std::round(x),
+                      "inside the window the rounder is roundf itself");
+        }
+    }
+    check_msg(in_window > 100000, "the sweep reached the window often enough to mean it");
+}
+
+void test_search_never_worse() {
+    // A group's error, from its own 18 bytes, in the search's 8-lane measure - the same
+    // definition on both sides of every comparison.
+    auto group_err = [](const uint8_t* grp, const float* wg) {
+        const float s = c3_fp16_unpack(static_cast<uint16_t>(grp[0] | (grp[1] << 8)));
+        int q[32];
+        for (int k = 0; k < kC3Q4NibbleBytes; ++k) {
+            const uint8_t b = grp[2 + k];
+            q[2 * k] = static_cast<int>((b & 0xFu) ^ 8u) - 8;
+            q[2 * k + 1] = static_cast<int>((b >> 4) ^ 8u) - 8;
+        }
+        return c3_q4_err8_lanes(wg, q, s);
+    };
+    SplitMix64 rng(0x5EED137C3F00Dull);
+    long groups = 0, changed = 0;
+    auto one_group = [&](const float* wg) {
+        uint8_t today[18], searched[18], again[18];
+        c3_q4g32_pack_row(wg, 32, today);
+        c3_q4g32_search_pack_row(wg, 32, searched);
+        c3_q4g32_search_pack_row(wg, 32, again);
+        ++groups;
+        const double e0 = group_err(today, wg);
+        const double e1 = group_err(searched, wg);
+        check_msg(e1 <= e0, "the searched group is never worse than today's");
+        if (std::memcmp(today, searched, 18) != 0) {
+            ++changed;
+            check_msg(e1 < e0, "a group whose bytes changed strictly improved");
+        }
+        check_msg(std::memcmp(searched, again, 18) == 0, "the search is deterministic");
+    };
+    auto frac = [&rng]() {
+        return static_cast<float>(static_cast<double>(rng.next() >> 11) / 9007199254740992.0);
+    };
+    float wg[32];
+    // random groups, three magnitudes
+    for (int rep = 0; rep < 512; ++rep) {
+        const float amp = rep % 3 == 0 ? 1.0f : (rep % 3 == 1 ? 0.02f : 100.0f);
+        for (int i = 0; i < 32; ++i) wg[i] = amp * gaussian(rng);
+        one_group(wg);
+    }
+    // one large outlier (either sign, any position)
+    for (int rep = 0; rep < 256; ++rep) {
+        for (int i = 0; i < 32; ++i) wg[i] = 0.02f * gaussian(rng);
+        wg[rep % 32] = (rep % 2 ? 1.0f : -1.0f) * (10.0f + 100.0f * frac());
+        one_group(wg);
+    }
+    // constant groups, and alternating signs of one magnitude
+    for (const float v : {1.0f, -1.0f, 0.02f, -0.02f, 3.5f, -123.0f}) {
+        for (int i = 0; i < 32; ++i) wg[i] = v;
+        one_group(wg);
+    }
+    for (int i = 0; i < 32; ++i) wg[i] = (i % 2 ? -1.0f : 1.0f) * 0.5f;
+    one_group(wg);
+    // ties for the largest weight (both orders, three-way) - never-worse only: a grid step
+    // with k below 1 can legitimately win here, so today's scale is not asserted
+    for (int rep = 0; rep < 256; ++rep) {
+        for (int i = 0; i < 32; ++i) wg[i] = 0.02f * gaussian(rng);
+        const float m = 1.0f + frac();
+        wg[rep % 32] = m;
+        wg[(rep * 7 + 11) % 32] = -m;
+        wg[(rep * 13 + 5) % 32] = m;
+        one_group(wg);
+    }
+    // tiny values at and under the FP16 scale's subnormals, and float-subnormal weights
+    for (const float amp : {3.0e-8f, 6.0e-8f, 1.2e-7f, 1.0e-9f, 1.0e-30f, 1.0e-40f}) {
+        for (int rep = 0; rep < 64; ++rep) {
+            for (int i = 0; i < 32; ++i) wg[i] = amp * (2.0f * frac() - 0.5f);
+            one_group(wg);
+        }
+        for (int i = 0; i < 32; ++i) wg[i] = amp;
+        one_group(wg);
+    }
+    // all-zero, and one non-zero weight alone
+    for (int i = 0; i < 32; ++i) wg[i] = 0.0f;
+    one_group(wg);
+    wg[17] = 1.0e-30f;
+    one_group(wg);
+    wg[17] = 0.035f;
+    one_group(wg);
+    check_msg(groups >= 1400, "the property sweep ran its groups");
+    check_msg(changed > 0, "the search improved at least one group (it is not a no-op)");
+    std::printf("c3_q4g32_test: the search changed %ld of %ld groups (never worse held)\n",
+                changed, groups);
+}
+
+void test_reader_minus8() {
+    // Code -8 (nibble 0x8, stored q & 0xF = 8) against positive and negative scales, against
+    // hand-worked values.  The old test named "-8" filled zero BYTES in, which decode as
+    // q = 0 - these nibbles are 0x8, the real -8.
+    const int qc[32] = {-8, 7,  -7, 1,  0, -1, 3,  -3, -8, -8, 2,  -2, 5, -5, 6, -6,
+                        4,  -4, 7,  -8, -1, 1,  0,  0,  -8, 7,  -7, -8, 3, -3, 6, -6};
+    auto nibbles_of = [](uint8_t* grp, const int* codes) {
+        for (int k = 0; k < kC3Q4NibbleBytes; ++k)
+            grp[2 + k] = static_cast<uint8_t>((static_cast<unsigned>(codes[2 * k]) & 0xFu) |
+                                              ((static_cast<unsigned>(codes[2 * k + 1]) & 0xFu) << 4));
+    };
+    // one row, two groups: group 0 at +0.5 (bits 0x3800), group 1 at -0.25 (bits 0xB400);
+    // group 0's bytes are 0..17, group 1's are 18..35
+    std::vector<uint8_t> row(2 * kC3Q4GroupBytes, 0);
+    row[0] = 0x00;
+    row[1] = 0x38;
+    nibbles_of(row.data(), qc);
+    row[18] = 0x00;
+    row[19] = 0xB4;
+    nibbles_of(row.data() + 18, qc);
+
+    float out[64];
+    c3_q4g32_dequant_row(row.data(), 64, out);
+    for (int i = 0; i < 32; ++i)
+        check_msg(out[i] == static_cast<float>(qc[i]) * 0.5f,
+                  "dequant with a positive scale, code -8 included");
+    for (int i = 0; i < 32; ++i)
+        check_msg(out[32 + i] == static_cast<float>(qc[i]) * -0.25f,
+                  "dequant with a negative scale, code -8 included");
+    check_msg(out[0] == -4.0f && out[1] == 3.5f && out[2] == -3.5f && out[3] == 0.5f,
+              "the hand values: -8 x 0.5 = -4, 7 x 0.5 = 3.5");
+    check_msg(out[32] == 2.0f && out[33] == -1.75f && out[34] == 1.75f,
+              "the hand values: -8 x (-0.25) = 2, 7 x (-0.25) = -1.75");
+
+    // the dot: x = 1 on columns 0..7 and 32..39 - hand sums (-8) x 0.5 = -4 and (-8) x
+    // (-0.25) = 2, total -2; then the -8-only pattern x[0] = 2, x[8] = -1, x[24] = 0.5
+    std::vector<float> x(64, 0.0f);
+    for (int i = 0; i < 8; ++i) {
+        x[static_cast<size_t>(i)] = 1.0f;
+        x[32 + static_cast<size_t>(i)] = 1.0f;
+    }
+    check_msg(c3_q4g32_dot_row_fp32(row.data(), x.data(), 64) == -2.0f,
+              "the hand dot with -8 codes on both scales: -4 + 2 = -2");
+    for (int i = 0; i < 64; ++i) x[static_cast<size_t>(i)] = 0.0f;
+    x[0] = 2.0f;
+    x[8] = -1.0f;
+    x[24] = 0.5f;
+    check_msg(c3_q4g32_dot_row_fp32(row.data(), x.data(), 64) == -6.0f,
+              "the -8-only hand dot: -8 - (-4) - 2 = -6");
+
+    // the AVX2 row through the dispatcher the CPU MoE pool calls: the dyadic products make
+    // every partial sum exact, so the tiled kernel must match the scalar spec bitwise
+    std::vector<float> avx(1, -999.0f);
+    c3_q4g32_gemv_rows_cpu(row.data(), x.data(), 64, 1, avx.data(), false);
+    check_msg(avx[0] == c3_q4g32_dot_row_fp32(row.data(), x.data(), 64),
+              "the AVX2 row dots the -8 row exactly (dyadic terms)");
+}
+
 }  // namespace
 
 int main() {
@@ -858,6 +1067,9 @@ int main() {
     test_gaussian_cos();
     test_dot_parity();
     test_avx2_gemv_parity();
+    test_round_ratio_borders();
+    test_search_never_worse();
+    test_reader_minus8();
     test_container_roundtrip();
     test_container_rejects();
 

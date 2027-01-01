@@ -144,6 +144,31 @@ bool records_equal(const C3PackStatsRecord& a, const C3PackStatsRecord& b, std::
            }();
 }
 
+// Splits a TSV into lines of cells.
+std::vector<std::vector<std::string>> tsv_rows(const std::string& text) {
+    std::vector<std::vector<std::string>> rows;
+    size_t start = 0;
+    while (start < text.size()) {
+        const size_t nl = text.find('\n', start);
+        if (nl == std::string::npos) break;
+        const std::string line = text.substr(start, nl - start);
+        std::vector<std::string> cells;
+        size_t p = 0;
+        while (true) {
+            const size_t t = line.find('\t', p);
+            if (t == std::string::npos) {
+                cells.push_back(line.substr(p));
+                break;
+            }
+            cells.push_back(line.substr(p, t - p));
+            p = t + 1;
+        }
+        rows.push_back(std::move(cells));
+        start = nl + 1;
+    }
+    return rows;
+}
+
 // Packs one row of floats (cols a multiple of 32).
 void pack_row_of(const std::vector<float>& w, std::vector<uint8_t>& out) {
     const size_t base = out.size();
@@ -262,6 +287,96 @@ void test_hand_bytes_pins() {
         check_eq(static_cast<long long>(q.zero_cols), 0, "no rows, Q4G32: zero_cols");
         check_eq(static_cast<long long>(b.zero_rows), 0, "no rows, BF16: zero_rows");
         check_eq(static_cast<long long>(b.zero_cols), 0, "no rows, BF16: zero_cols");
+    }
+}
+
+// ---- negative scales and code -8 ----
+
+// A searched pack (--q4-search) stores negative scales and -8 codes; a negative scale is a
+// normal scale here: log2 uses the magnitude, the -8 codes land in c_n8, and neither
+// scale0_groups nor badscale_groups fires.  The shipped-pack pins above stay untouched.
+void test_negative_scales() {
+    {  // scale -1.0 (0xBC00), mixed nibbles: -8 x4, -7 x1, 0 x24, -1 x1, +7 x2
+        std::vector<uint8_t> g(kC3Q4GroupBytes, 0x00);
+        g[0] = 0x00;
+        g[1] = 0xBC;
+        const uint8_t nib[5] = {0x88, 0x88, 0x90, 0x0F, 0x77};
+        for (int k = 0; k < 5; ++k) g[2 + k] = nib[k];
+        const C3PackStatsRecord r = count_q4g32(g, 1, 32);
+        check_eq(r.code[0], 4, "tn1 c_n8");
+        check_eq(r.code[1], 1, "tn1 c_n7");
+        check_eq(r.code[7], 1, "tn1 c_n1");
+        check_eq(r.code[8], 24, "tn1 c_0");
+        check_eq(r.code[15], 2, "tn1 c_p7");
+        check_eq(static_cast<long long>(r.zero_weights), 24, "tn1 zero_weights");
+        check_eq(static_cast<long long>(r.zero_cols), 24, "tn1 zero_cols");
+        check_eq(static_cast<long long>(r.zero_rows), 0, "tn1 zero_rows");
+        check_eq(static_cast<long long>(r.live_groups), 1, "tn1 live_groups");
+        check_eq(static_cast<long long>(r.scale0_groups), 0, "tn1 scale0_groups");
+        check_eq(static_cast<long long>(r.badscale_groups), 0, "tn1 badscale_groups");
+        check_eq(static_cast<long long>(r.levels_sum), 5, "tn1 levels_sum");
+        check_eq(static_cast<long long>(r.few_level_groups), 1, "tn1 few_level_groups");
+        check_eq(static_cast<long long>(r.outlier_groups), 0, "tn1 outlier_groups");
+        check_eq(static_cast<long long>(r.one_sided_groups), 0, "tn1 one_sided_groups");
+        check_near(r.log2s_min, 0.0, 1e-12, "tn1 log2s_min (log2 of the magnitude)");
+        check_near(r.log2s_max, 0.0, 1e-12, "tn1 log2s_max");
+        check_near(r.h_code, 1.248778, 1e-6, "tn1 h_code");
+        check_near(r.h_scale, 0.0, 1e-12, "tn1 h_scale");
+        check_near(r.alloc_gain, 0.0, 1e-12, "tn1 alloc_gain");
+        check_near(r.var_row, 0.0, 1e-12, "tn1 var_row");
+        check_near(r.var_col, 0.0, 1e-12, "tn1 var_col");
+        check_near(r.var_resid, 0.0, 1e-12, "tn1 var_resid");
+
+        // the TSV shows the -8 count in its own column c_n8 (the eleventh)
+        const std::vector<std::vector<std::string>> rows = tsv_rows(c3_pack_stats_tsv_text({r}, {}));
+        check(rows.size() > 1 && rows[0][10] == "c_n8" && rows[1][10] == "4",
+              "tn1 tsv: the c_n8 cell holds the -8 count");
+    }
+    {  // the smallest negative subnormal, -(2^-24): log2 of the magnitude is exactly -24
+        std::vector<uint8_t> g(kC3Q4GroupBytes, 0x88);
+        g[0] = 0x01;
+        g[1] = 0x80;
+        const C3PackStatsRecord r = count_q4g32(g, 1, 32);
+        check_eq(r.code[0], 32, "tn2 c_n8");
+        check_eq(static_cast<long long>(r.zero_weights), 0, "tn2 zero_weights");
+        check_eq(static_cast<long long>(r.zero_cols), 0,
+                 "tn2 zero_cols (the dequant is +2^-21, not zero)");
+        check_eq(static_cast<long long>(r.live_groups), 1, "tn2 live_groups");
+        check_eq(static_cast<long long>(r.one_sided_groups), 1, "tn2 one_sided_groups");
+        check_near(r.log2s_min, -24.0, 1e-9, "tn2 log2s_min");
+        check_near(r.log2s_max, -24.0, 1e-9, "tn2 log2s_max");
+        check_near(r.h_code, 0.0, 1e-12, "tn2 h_code");
+        check_near(r.h_scale, 0.0, 1e-12, "tn2 h_scale");
+        check_near(r.alloc_gain, 0.0, 1e-9, "tn2 alloc_gain");
+    }
+    {  // -0 (0x8000): reads as zero, not as a broken scale - a searched pack never stores it
+        std::vector<uint8_t> g(kC3Q4GroupBytes, 0x11);
+        g[0] = 0x00;
+        g[1] = 0x80;
+        const C3PackStatsRecord r = count_q4g32(g, 1, 32);
+        check_eq(r.code[9], 32, "tn3 c_p1");
+        check_eq(static_cast<long long>(r.zero_weights), 32,
+                 "tn3 zero_weights (the decoded value)");
+        check_eq(static_cast<long long>(r.scale0_groups), 1, "tn3 scale0_groups");
+        check_eq(static_cast<long long>(r.zero_groups), 1, "tn3 zero_groups");
+        check_eq(static_cast<long long>(r.badscale_groups), 0, "tn3 badscale_groups");
+        check_eq(static_cast<long long>(r.live_groups), 0, "tn3 live_groups");
+        check_eq(static_cast<long long>(r.zero_rows), 1, "tn3 zero_rows (decoded value)");
+        check_eq(static_cast<long long>(r.zero_cols), 32, "tn3 zero_cols (decoded value)");
+    }
+    {  // -inf (0xFC00): badscale, like +inf in test 6
+        std::vector<uint8_t> g(kC3Q4GroupBytes, 0x11);
+        g[0] = 0x00;
+        g[1] = 0xFC;
+        const C3PackStatsRecord r = count_q4g32(g, 1, 32);
+        check_eq(r.code[9], 32, "tn4 c_p1");
+        check_eq(static_cast<long long>(r.badscale_groups), 1, "tn4 badscale_groups");
+        check_eq(static_cast<long long>(r.live_groups), 0, "tn4 live_groups");
+        check_eq(static_cast<long long>(r.zero_weights), 0, "tn4 zero_weights");
+        check_eq(static_cast<long long>(r.zero_groups), 0, "tn4 zero_groups");
+        check_eq(static_cast<long long>(r.scale0_groups), 0, "tn4 scale0_groups");
+        check_eq(static_cast<long long>(r.zero_rows), 0, "tn4 zero_rows");
+        check_eq(static_cast<long long>(r.zero_cols), 0, "tn4 zero_cols");
     }
 }
 
@@ -621,31 +736,6 @@ void test_accumulator_split() {
         data[row_bytes * 7 + 1] = 0x7F;
         split_check<C3PackStatsBF16>("split bf16 ", data, row_bytes, rows, cols);
     }
-}
-
-// Splits a TSV into lines of cells.
-std::vector<std::vector<std::string>> tsv_rows(const std::string& text) {
-    std::vector<std::vector<std::string>> rows;
-    size_t start = 0;
-    while (start < text.size()) {
-        const size_t nl = text.find('\n', start);
-        if (nl == std::string::npos) break;
-        const std::string line = text.substr(start, nl - start);
-        std::vector<std::string> cells;
-        size_t p = 0;
-        while (true) {
-            const size_t t = line.find('\t', p);
-            if (t == std::string::npos) {
-                cells.push_back(line.substr(p));
-                break;
-            }
-            cells.push_back(line.substr(p, t - p));
-            p = t + 1;
-        }
-        rows.push_back(std::move(cells));
-        start = nl + 1;
-    }
-    return rows;
 }
 
 // ---- reviewer 2: the TSV's shape ----
@@ -1481,6 +1571,7 @@ void test_cli(const char* tool) {
 int main(int argc, char** argv) {
     test_single_group_pins();
     test_hand_bytes_pins();
+    test_negative_scales();
     test_scale_variance();
     test_gaussian_bands();
     test_unit_counters();
