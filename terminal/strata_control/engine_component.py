@@ -642,6 +642,8 @@ _BACKEND_CACHE: dict = {}            # (env override, saved choice, platform, os
                                      # tools that cost ~17 ms each when warm and up to 8 s each when cold, and a launch
                                      # asks for the backend hundreds of times (once per model row). The cards do not
                                      # change inside one command, so the answer is kept for the process.
+_BACKEND_MISS: dict = {}             # the same key -> when no card was found (fork): a driver that is not up yet at boot answers soon after (#5427),
+_BACKEND_MISS_S = 5.0                # so "no card" is kept for a few seconds only, and never on the disk
 _BACKEND_DISK_TTL_S = 86400          # the cards do not change between commands; a cold driver costs up to 8 s per probe
 
 
@@ -654,7 +656,7 @@ def _backend_disk_read(key, environ):
         data = json.loads(_backend_disk_file(environ).read_text(encoding="utf-8"))
         if tuple(data.get("key") or ()) == key and time.time() - float(data.get("ts") or 0) < _BACKEND_DISK_TTL_S:
             backend, how = data["result"]
-            return (backend, how) if isinstance(backend, (str, type(None))) and isinstance(how, str) else None
+            return (backend, how) if isinstance(backend, str) and isinstance(how, str) else None      # (a stored "no card" is asked again)
     except Exception:                                    # noqa: BLE001 - no cache, no answer: probe as before
         pass
     return None
@@ -690,10 +692,16 @@ def detect_backend(environ=None) -> tuple[str | None, str]:
     mem_key = (*disk_key, str(_backend_disk_file(environ)))
     if mem_key in _BACKEND_CACHE:
         return _BACKEND_CACHE[mem_key]
+    missed = _BACKEND_MISS.get(mem_key)
+    if missed and time.monotonic() - missed[0] < _BACKEND_MISS_S:
+        return missed[1]
     result = _backend_disk_read(disk_key, environ)
     if result is None:                                   # only a real probe writes the disk entry: a hit must not
-        result = _detect_backend_probes()                # slide the timestamp forward and keep the answer (even a
-        _backend_disk_write(disk_key, result, environ)   # transient "no GPU tool answered") alive indefinitely
+        result = _detect_backend_probes()                # slide the timestamp forward and keep the answer alive
+        if result[0] is None:                            # indefinitely
+            _BACKEND_MISS[mem_key] = (time.monotonic(), result)
+            return result
+        _backend_disk_write(disk_key, result, environ)
     _BACKEND_CACHE[mem_key] = result
     return result
 

@@ -37,10 +37,11 @@ def _hub(server_names=SERVERS, settings=None) -> mcp_mod.McpHub:
             {"name": "read_a", "description": f"{sname} read_a", "inputSchema": {"type": "object"}},
             {"name": "write_b", "description": f"{sname} write_b", "inputSchema": {"type": "object"}},
         ]
-        hub.servers[sname] = SimpleNamespace(name=sname, status="ready", tools=tools)
+        hub.servers[sname] = SimpleNamespace(name=sname, kind="stdio", status="ready", tools=tools)
     hub._routes = {}
     hub._route_state = collections.OrderedDict()
     hub._route_lock = threading.Lock()
+    hub._retry_lock = threading.Lock()                      # (fork)
     hub._last_route = None
     return hub
 
