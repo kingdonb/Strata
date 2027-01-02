@@ -430,7 +430,7 @@ function reloadPage(messages) {
   const ctx = {crypto: require("node:crypto").webcrypto, messages, busy: null, submitting: null, chatsLoading: false, listOn: false, disk: [],
     H, window: events, document: events, store: {get: () => ({})},
     health: {family: "qwen4", model: "m"}, settings: {temperature: 0, thinking: "high", mcp: false, chatList: false}, mcpInfo: {tools: 0},
-    effortForFamily: () => "high", draftOwner: () => "one", warnStorage: nothing, storageWarning: nothing,
+    effortForFamily: () => "high", chatSkillNames: () => [], draftOwner: () => "one", warnStorage: nothing, storageWarning: nothing,
     StrataDrafts: {holdTurn: async () => nothing, singleTurn: (fn) => fn()},
     saveSingle(clean) { ctx.disk = JSON.parse(JSON.stringify(clean)); return true; }, StrataHistory: H, AbortController, TextDecoder, performance, setTimeout, clearTimeout,
     appendReply: () => ({}), updateAssistant: nothing, refreshAfterReply: nothing, setBusy: nothing, paintLive: nothing, scrollDown: nothing,
