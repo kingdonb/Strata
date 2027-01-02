@@ -1,0 +1,69 @@
+# Starts the fork's image build when a release of the mbp.rtx train is published (kingdonb/Strata).
+# docs/FORK_IMAGE.md is the guide ("The workflow, and what it can push").
+#
+# It does one thing: it starts the workflow "Fork image" (fork-image.yml) for the published release's tag, from that
+# tag, with "push" on. The build, its checks and every rule about what may be pushed are in fork-image.yml and are
+# not repeated here. To stop images from being made by themselves, disable this workflow in the repository's
+# settings: the builder still starts by hand.
+#
+# Why the published release and not the tag: the image is made from the release's signed feed. The owner signs the
+# feed on their own machine and uploads it before publishing, so a tag can exist before the feed does. A published
+# release has its files, when every file was uploaded to the draft first (docs/FORK.md, the steps of a release).
+#
+# What starts it, and what does not:
+#   - a published release whose tag reads v<upstream version>-mbp.rtx.<N>, not a draft and not a pre-release;
+#   - not a Wolf release. The Wolf workflow publishes with the run's own token, and GitHub starts no workflow from
+#     what that token does. A Wolf image is started by hand;
+#   - not a release whose tag was made before this file was merged. GitHub reads this file from the release's tag.
+#
+# Its only permission is to start a workflow. Starting one by hand ("workflow_dispatch") is the one thing GitHub lets
+# a run's own token start. There is no other secret in this file, and nothing is checked out.
+#
+# This file is the fork's own, so a sync with upstream cannot conflict in it.
+name: Fork image start
+
+on:
+  release:
+    types: [released]
+
+permissions: {}
+
+jobs:
+  start:
+    name: Fork image start / start the build for a published mbp.rtx release
+    if: ${{ github.repository_owner == 'kingdonb' && !github.event.release.draft && !github.event.release.prerelease && contains(github.event.release.tag_name, '-mbp.rtx.') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      # The job's condition only looks for "-mbp.rtx." in the tag. This reads the whole tag, as tools/fork/fork_image.py
+      # does (_MBP_TAG), so a tag that merely holds those words starts nothing and the run is red.
+      - name: The tag is a release of the mbp.rtx train
+        run: |
+          set -eu
+          if ! printf '%s\n' "$TAG" | grep -Eqx 'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*))?-mbp\.rtx\.[1-9][0-9]{0,2}'; then
+            echo "::error::$TAG is not a release tag of the mbp.rtx train (v<upstream version>-mbp.rtx.<N>, N from 1). No image build was started."
+            exit 1
+          fi
+          echo "$TAG is a release of the mbp.rtx train"
+
+      - name: Start the image build from the release's tag, with push on
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          if ! gh api --method POST "repos/$GH_REPO/actions/workflows/fork-image.yml/dispatches" \
+                 -f "ref=$TAG" -f "inputs[release_tag]=$TAG" -f "inputs[push]=true"; then
+            echo "::error::GitHub did not start \"Fork image\" for $TAG (its answer is above). Start it by hand: gh workflow run \"Fork image\" --ref $TAG -f release_tag=$TAG -f push=true"
+            exit 1
+          fi
+          {
+            echo "### Fork image start"
+            echo "- release: \`$TAG\`"
+            echo "- started: the workflow \"Fork image\" from the tag \`$TAG\`, with push on"
+            echo "- its run is on the Actions page under \"Fork image\". This run only started it and says nothing about how it ends."
+          } >> "$GITHUB_STEP_SUMMARY"

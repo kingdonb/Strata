@@ -3,8 +3,10 @@
 #
 #   ghcr.io/kingdonb/strata:<release tag without the v>-cuda13
 #
-# It starts by hand only, and it pushes only when it is asked to. A run without "push" builds the image on the
+# It starts by hand, and it pushes only when it is asked to. A run without "push" builds the image on the
 # runner, starts it a few times without a graphics card, and throws it away: that is the rehearsal.
+# One other thing starts it, the same way a person does: fork-image-start.yml, when a release of the mbp.rtx train
+# is published. That file starts this one from the release's tag with "push" on and does nothing else.
 #
 # What a run may push, and where from:
 #   - only the one name above. No name is ever "latest", for either train;

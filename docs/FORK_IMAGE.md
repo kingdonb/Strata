@@ -150,11 +150,41 @@ python3 tools/fork/fork_image.py build --release-tag v0.2.48-mbp.rtx.1 --work ~/
 
 ### The workflow, and what it can push
 
-The same build runs on GitHub: the workflow **Fork image** (`.github/workflows/fork-image.yml`). It starts by hand
-only, asks for the release tag, and pushes only when "push" is ticked. A run without it builds the image, starts it
-a few times without a graphics card, and throws it away. It pushes only from the main branch or from the release's
-own tag, and only a name the registry does not have yet. The registry is asked first. When it cannot be asked, or
-answers anything but "manifest unknown" (that name is not here), nothing is pushed.
+The same build runs on GitHub: the workflow **Fork image** (`.github/workflows/fork-image.yml`). It asks for the
+release tag, and pushes only when "push" is ticked. A run without it builds the image, starts it a few times
+without a graphics card, and throws it away. It pushes only from the main branch or from the release's own tag, and
+only a name the registry does not have yet. The registry is asked first. When it cannot be asked, or answers
+anything but "manifest unknown" (that name is not here), nothing is pushed.
+
+Two things start it:
+
+- **A published mbp.rtx release starts it by itself.** The workflow **Fork image start**
+  (`.github/workflows/fork-image-start.yml`) runs when a release is published. When the tag reads `vX-mbp.rtx.N`,
+  and the release is not a draft and not a pre-release, it starts Fork image from that tag with "push" on. It does
+  nothing else: it checks nothing out, and its only permission is to start a workflow.
+- **A person starts it by hand**, on the Actions page or from a shell. Leave `-f push=true` out for a rehearsal:
+
+  ```sh
+  TAG=vX-mbp.rtx.N      # the release's tag
+  gh workflow run "Fork image" --ref "$TAG" -f release_tag="$TAG" -f push=true
+  ```
+
+What the start by itself needs, and where it does not reach:
+
+- **The release's files must be there when it is published.** The build reads the signed feed and downloads the
+  Control package right after the publishing. So upload every file to a draft and publish last
+  ([FORK.md](FORK.md#releasing-from-the-fork)). The last four mbp.rtx releases were made that way: each one's last
+  file was uploaded 2 to 71 seconds before it was published.
+- **The release's tag must hold the starter.** GitHub reads the starter from the release's tag. A release whose tag
+  was made from a commit without `fork-image-start.yml` starts nothing; start its image by hand.
+- **A Wolf release does not start it.** The Wolf workflow publishes with the run's own token, and GitHub starts no
+  workflow from what that token does. A Wolf image is started by hand, with the Wolf tag in the command above.
+- **A build that fails pushed nothing.** The run is red and the name is still free. Start it again by hand when the
+  cause is gone.
+- **To stop images from being made by themselves**, disable the starter: `gh workflow disable "Fork image start"`.
+  The builder still starts by hand.
+- **A new image changes nothing that runs.** A container is started with the name of one release's image. It moves
+  to a newer image only when somebody changes that name.
 
 A run reads the workflow file from the branch or tag it is started from, and the tool stops when that checkout is
 of another version than the release. So what the workflow can push follows from the three cases above:
@@ -386,10 +416,30 @@ from a checkout of Strata 0.2.47:
   another project: "manifest unknown" for a tag it does not have, and the same for a package it does not have. So
   the workflow goes on to push only after "manifest unknown". After "no such manifest", or anything else, it stops.
 
+The workflow ran once on GitHub, on 2027-01-01, started by hand from the main branch (commit `035001c8f`, Strata
+0.2.48) for `v0.2.48-mbp.rtx.1` with "push" on. The runner was GitHub's `ubuntu-24.04` with Docker 28.0.4. The run's
+own log gives these numbers:
+
+- The whole run took 12 minutes 19 seconds and ended green.
+- Freeing disk space took 1 minute 53 seconds. After it the runner had 106 GB free of 145 GB.
+- The build took 4 minutes 32 seconds. That includes downloading the packages (5.1 GB) and the checks inside the
+  build. After it, with the build context deleted, 98 GB were free.
+- The six starts without a graphics card took 10 seconds, and all passed.
+- The registry was asked with the run's own token for a name it did not have. It answered "manifest unknown", so
+  the push went on. The push took 5 minutes 28 seconds. The registry took every layer.
+- The pushed image is `ghcr.io/kingdonb/strata:0.2.48-mbp.rtx.1-cuda13`, digest
+  `sha256:d35fcf8cfc8f409647266769f2b73ea3186aa4e3cea1914e6c8d009645c35566`.
+
+What starts runs at a release, looked up on GitHub on 2027-01-01: upstream's workflow `winget-release.yml` listens
+for the same event as the starter. In the fork it ran 2 seconds after each of the last three mbp.rtx releases was
+published (`v0.2.46-mbp.rtx.1`, `v0.2.47-mbp.rtx.1`, `v0.2.48-mbp.rtx.1`), each time at the release's tag. It did not
+run for the two Wolf releases published in the same days.
+
 The tests in `terminal/tests/terminal/test_fork_image.py` cover the rest with throwaway keys and no container
 engine: whose feed the build accepts, which package it takes, what it refuses, the work folder, the build context,
 the commands given to the container engine, and that the wrappers close the update switches under upstream's
-unchanged `entrypoint.sh`.
+unchanged `entrypoint.sh`. They also run the starter's two steps with a stand-in for `gh`: which tags get past the
+first step, and the one request the second step sends.
 
 ## Not measured
 
@@ -397,12 +447,18 @@ unchanged `entrypoint.sh`.
 - A start with a graphics card: that a model loads and answers, under Podman, Docker or Kubernetes. The commands
   and the Deployment's list above are put together from upstream's page and from reading the scripts.
 - The two commands under "Without a registry".
-- The workflow. It cannot be started before its file is on the default branch. Not known: whether a GitHub runner
-  has the disk for the mbp.rtx image (about 9 GB of packages and about 17 GB in Docker's store, by the plan's
-  estimate), whether the registry takes its largest layer, and what the registry answers to a run's own token for
-  a name it does not have. If that answer is not "manifest unknown", the run stops before the push and prints it.
+- **The starter.** No mbp.rtx release has been published since it was written, so it has never run. Not known from
+  a run: that the run's own token may start Fork image, that the build then runs at the release's tag, and that
+  "push" arrives switched on. If the starter's run is red, its last line names the command that starts the build
+  by hand.
+- **The workflow's refusals against the real registry.** Its one run pushed a new name. That a name the registry
+  already has stops the run before the push was run with a stand-in for Docker only. If the registry ever answers
+  something other than "manifest unknown" for a free name, the run stops before the push and prints the answer.
   Nothing is lost then: the image can be built by hand, and the check in the workflow is changed only after the
-  answer has been read. Also not tested: that a run cannot be started from a tag that does not hold the workflow.
+  answer has been read.
+- **A run of the workflow from a release's tag.** No release tag holds the workflow yet; the one run was from the
+  main branch. Also not tested: that a run cannot be started from a tag that does not hold the workflow.
+- **A Wolf image from the workflow.** The one run built an mbp.rtx image.
 - The tuned DFlash2 drafter in an image. That the start goes on without it, and that a file put at the path above
   is taken, are read from the Terminal's code (`ensure_tuned` in `terminal/strata_control/drafting_fetch.py`).
   Neither was run in an image. `STRATA_DFLASH2_TUNED_URL` was not tried at all.

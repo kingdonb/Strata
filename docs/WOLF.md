@@ -375,7 +375,8 @@ More to know:
 After a release is published, a container image of it can be built for NVIDIA cards on Linux:
 `ghcr.io/kingdonb/strata:<version>-wolf.<N>-cuda13` ([FORK_IMAGE.md](FORK_IMAGE.md)). It holds that release's
 Terminal, with the Wolf policy, and the engines its feed names. It never updates itself, and a Wolf image never has
-a `latest` tag.
+a `latest` tag. A Wolf image is started by hand. Publishing a Wolf release starts no build: only an mbp.rtx release
+does that ([FORK_IMAGE.md](FORK_IMAGE.md#the-workflow-and-what-it-can-push)).
 
 ### Where a release lives
 

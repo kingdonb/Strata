@@ -1973,5 +1973,132 @@ class Workflow(unittest.TestCase):
         self.assertIn("terminal/tests/terminal/test_fork_image.py", check)
 
 
+# ---------------------------------------------------------------------------------------------- the starter, read as data
+
+START_WORKFLOW = REPO / ".github" / "workflows" / "fork-image-start.yml"
+
+
+class Starter(unittest.TestCase):
+    """.github/workflows/fork-image-start.yml: a published mbp.rtx release starts the image build from its own tag, and the run can do nothing else."""
+
+    GH_STAND_IN = '#!/bin/sh\necho "gh $*" >> "$CALLS"\n[ "${GH_CODE:-0}" = 0 ] || { echo "HTTP 403: Resource not accessible by integration" >&2; exit "$GH_CODE"; }\n'
+    #: tags of the mbp.rtx train, and tags that only look like one or are another train's
+    GOOD = (MBP_TAG, "v0.2.49-mbp.rtx.1", "v0.2.36.1-mbp.rtx.12", "v1.0.0-mbp.rtx.999")
+    BAD = (WOLF_TAG, f"v{VERSION}", "wolf", "v0.2.49-mbp.rtx.0", "v0.2.49-mbp.rtx.01", "v0.2.49-mbp.rtx.1000", "v0.2.49-mbp.rtx.", "v0.2.49-mbp.rtx.1-cuda13",
+           "xv0.2.49-mbp.rtx.1", "0.2.49-mbp.rtx.1", "v0.2-mbp.rtx.1", "v00.2.49-mbp.rtx.1", "v0.2.49-mbp_rtx.1", "v0.2.49-mbpxrtx.1", "v0.2.49-wolf.1-mbp.rtx.1",
+           'v0.2.49-mbp.rtx.1";echo${IFS}hi;"', "v0.2.49-mbp.rtx.1 -f inputs[push]=true", "$(id)-mbp.rtx.1", "")
+
+    @classmethod
+    def setUpClass(cls):
+        import yaml
+        cls.text = START_WORKFLOW.read_text(encoding="utf-8")
+        cls.data = yaml.safe_load(cls.text)
+        cls.on = cls.data.get("on", cls.data.get(True))                               # YAML reads the bare word `on` as true
+        cls.job = cls.data["jobs"]["start"]
+        cls.steps = cls.job["steps"]
+        cls.check, cls.start = (s["run"] for s in cls.steps)
+
+    def run_script(self, script: str, tag: str, **env: str) -> tuple[int, str, list[str], Path]:
+        """Run one step's script as GitHub does (bash -e), with a stand-in for gh. Returns the exit code, what it printed, gh's calls and the summary file."""
+        temp = tempfile.TemporaryDirectory(prefix="strata-fork-image-start-")
+        self.addCleanup(temp.cleanup)
+        box = Path(temp.name).resolve()
+        (box / "bin").mkdir()
+        (box / "bin" / "gh").write_text(self.GH_STAND_IN, encoding="utf-8")
+        (box / "bin" / "gh").chmod(0o755)
+        calls = box / "calls.txt"
+        calls.write_text("", encoding="utf-8")
+        r = subprocess.run([BASH, "-e", "-c", script], capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, cwd=str(box),
+                           env={"PATH": f"{box / 'bin'}:/usr/bin:/bin", "TAG": tag, "CALLS": str(calls), "GITHUB_STEP_SUMMARY": str(box / "summary.md"), **env})
+        return r.returncode, r.stdout + r.stderr, calls.read_text(encoding="utf-8").splitlines(), box / "summary.md"
+
+    def test_only_a_published_release_starts_it(self):
+        self.assertEqual(self.on, {"release": {"types": ["released"]}})              # nothing else: not by hand, not a pull request, not a pre-release
+        self.assertEqual(list(self.data["jobs"]), ["start"])
+        wanted = ("github.repository_owner == 'kingdonb'", "!github.event.release.draft", "!github.event.release.prerelease",
+                  "contains(github.event.release.tag_name, '-mbp.rtx.')")
+        self.assertEqual(self.job["if"], "${{ " + " && ".join(wanted) + " }}")
+
+    def test_all_the_run_may_do_is_start_a_workflow(self):
+        self.assertEqual(self.data["permissions"], {})
+        self.assertEqual(self.job["permissions"], {"actions": "write"})
+        self.assertEqual(self.job["runs-on"], "ubuntu-24.04")
+        self.assertEqual(self.job["timeout-minutes"], 5)
+        self.assertEqual(re.findall(r"secrets\.\w+", self.text), ["secrets.GITHUB_TOKEN"])
+        self.assertEqual([s for s in self.steps if "uses" in s], [])                  # no action, and no checkout: the run reads no file of the release
+        self.assertEqual([s.get("env") for s in self.steps], [None, {"GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}", "GH_REPO": "${{ github.repository }}"}])
+        self.assertNotIn("continue-on-error", self.text)
+        for step in self.steps:
+            self.assertNotIn("if", step, step.get("name"))
+        low = self.text.lower()
+        for word in ("docker ", "ghcr.io", "packages:", "contents:", "git push", "niko1221"):
+            self.assertNotIn(word, low)
+
+    def test_no_github_value_is_written_into_a_script(self):
+        self.assertEqual(self.job["env"], {"TAG": "${{ github.event.release.tag_name }}"})
+        for step in self.steps:
+            self.assertNotIn("${{", step["run"], step.get("name"))
+            self.assertTrue(step["run"].startswith("set -eu\n"), step.get("name"))
+            for line in step["run"].splitlines():                                     # the tag is always inside one quoted word
+                for found in re.finditer(r"\$TAG\b|\$\{TAG\}", line):
+                    self.assertEqual(line[:found.start()].count('"') % 2, 1, f"{step.get('name')}: {line.strip()}")
+
+    def test_it_asks_the_builder_for_what_the_builder_takes(self):
+        import yaml
+        builder = yaml.safe_load(IMAGE_WORKFLOW.read_text(encoding="utf-8"))
+        inputs = builder.get("on", builder.get(True))["workflow_dispatch"]["inputs"]
+        self.assertEqual(sorted(re.findall(r"inputs\[(\w+)\]=", self.start)), sorted(inputs))
+        self.assertEqual(inputs["push"]["type"], "boolean")
+        self.assertIn('"repos/$GH_REPO/actions/workflows/fork-image.yml/dispatches"', self.start)
+        self.assertEqual(self.start.count("gh api"), 1)
+        self.assertEqual(self.text.count("gh "), self.text.count("gh api") + self.text.count("gh workflow run"))    # the other one is advice in an error line
+
+    @unittest.skipUnless(BASH is not None and os.name == "posix", "the steps run in bash on a GitHub runner")
+    def test_only_a_tag_of_the_mbp_rtx_train_gets_past_the_first_step(self):
+        for tag in self.GOOD:
+            self.assertIsNotNone(fi._MBP_TAG.fullmatch(tag), tag)
+            code, out, calls, _ = self.run_script(self.check, tag)
+            self.assertEqual((code, calls), (0, []), f"{tag}: {out}")
+        for tag in self.BAD:
+            self.assertIsNone(fi._MBP_TAG.fullmatch(tag), tag)
+            code, out, calls, _ = self.run_script(self.check, tag)
+            self.assertEqual((code, calls), (1, []), f"{tag}: {out}")
+            self.assertIn("No image build was started.", out, tag)
+
+    @unittest.skipUnless(BASH is not None and os.name == "posix", "the steps run in bash on a GitHub runner")
+    def test_the_build_is_started_once_from_the_releases_tag_with_push_on(self):
+        secret = {"GH_TOKEN": "a-token-nobody-prints", "GH_REPO": "kingdonb/Strata"}
+        for tag in self.GOOD:
+            code, out, calls, summary = self.run_script(self.start, tag, **secret)
+            self.assertEqual(code, 0, out)
+            self.assertEqual(calls, [f"gh api --method POST repos/kingdonb/Strata/actions/workflows/fork-image.yml/dispatches "
+                                     f"-f ref={tag} -f inputs[release_tag]={tag} -f inputs[push]=true"])
+            self.assertIn(f"- release: `{tag}`", summary.read_text(encoding="utf-8"))
+            self.assertNotIn(secret["GH_TOKEN"], out + summary.read_text(encoding="utf-8"))
+        # GitHub refuses: the run is red, names the command that starts the build by hand, and writes no summary that says it started
+        code, out, calls, summary = self.run_script(self.start, MBP_TAG, GH_CODE="1", **secret)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(len(calls), 1)
+        self.assertIn(f'::error::GitHub did not start "Fork image" for {MBP_TAG}', out)
+        self.assertIn(f'gh workflow run "Fork image" --ref {MBP_TAG} -f release_tag={MBP_TAG} -f push=true', out)
+        self.assertFalse(summary.exists())
+        self.assertNotIn(secret["GH_TOKEN"], out)
+
+    @unittest.skipUnless(SH is not None and BASH is not None and os.name == "posix", "the steps are POSIX sh")
+    def test_the_tag_it_starts_from_is_one_the_builder_pushes_from(self):
+        for step in self.steps:
+            r = subprocess.run([SH, "-n"], input=step["run"], capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, f"{step.get('name')}: {r.stderr}")
+        _, _, calls, _ = self.run_script(self.start, MBP_TAG, GH_TOKEN="t", GH_REPO="kingdonb/Strata")
+        ref = re.search(r"-f ref=(\S+)", calls[0]).group(1)
+        self.assertEqual(ref, MBP_TAG)                                                # GitHub makes refs/tags/<tag> of a tag's name
+        import yaml
+        builder = yaml.safe_load(IMAGE_WORKFLOW.read_text(encoding="utf-8"))
+        where = next(s for s in builder["jobs"]["image"]["steps"] if s.get("name") == "Where this run may push")["run"]
+        for github_ref, code in ((f"refs/tags/{ref}", 0), (f"refs/heads/{ref}", 1)):  # a branch of that name would be refused by the builder
+            r = subprocess.run([SH, "-c", where], capture_output=True, text=True, timeout=60, env={"PATH": os.environ.get("PATH", ""), "GITHUB_REF": github_ref, "TAG": MBP_TAG})
+            self.assertEqual(r.returncode, code, f"{github_ref}: {r.stdout}{r.stderr}")
+
+
 if __name__ == "__main__":
     unittest.main()
