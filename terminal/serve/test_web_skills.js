@@ -18,7 +18,7 @@ const cutOf = (text, a, b) => { const i = text.indexOf(a); assert.ok(i >= 0, a);
 // the skills block: from the `//` that opens its heading comment (the cut would otherwise start mid-line) to the next block
 const blockCut = () => { const i = src.indexOf("Skills (GET /skills)"); assert.ok(i >= 0, "Skills (GET /skills)");
   return src.slice(src.lastIndexOf("//", i), src.indexOf("Model settings (GET / POST /config", i)); };
-const DEFAULTS_CUT = cutOf(src, "const DEFAULTS", "let settings");
+const DEFAULTS_CUT = cutOf(src, "const DEFAULTS", "const rawSampling");
 const CHAT_CUT = cutOf(src, "const qwen4CacheReplies =", "function busyHint()");
 const SEND_CUT = cutOf(src, "async function send(payload)", "const canFinishFromThinking");
 const DRAWER_CUT = cutOf(src, "function loadDrawer(", '// "Use for other apps too"');
@@ -78,7 +78,7 @@ function harness(opts = {}) {
     setTimeout: () => 1, clearTimeout() {}, requestAnimationFrame: () => 1, cancelAnimationFrame() {},
     setBusy() {}, paintLive() {}, projectionLoaded: () => false, headers: () => ({}), scrollDown() {},
     settlePending() {}, updateAssistant() {}, refreshAfterReply() {}, renderChat() {}, thinkingForFamily: (v) => v,
-    appendReply: () => ({lastElementChild: {}}), userText: (m) => m.text,
+    appendReply: () => ({lastElementChild: {}}), userText: (m) => m.text, unknownModel: {}, effortForFamily: (v) => v, loadThinking() {}, lockThinking() {},
     window: {addEventListener() {}, removeEventListener() {}},
     document: {addEventListener() {}, removeEventListener() {}, get activeElement() { return docEl.active || null; }},
     fetch: async (_u, o) => { sent.push(JSON.parse(o.body));

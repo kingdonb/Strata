@@ -12,7 +12,7 @@ function harness(){
  const sent=[];
  let term="stop",done=true;
  const ctxt={crypto:require("node:crypto").webcrypto,messages:[],busy:null,health:{family:"qwen4",model:"test-ultra"},settings:{temperature:0,thinking:"high",mcp:false},
-  mcpInfo:{tools:0},thinkingForFamily:v=>v,renderChat(){},appendReply:()=>({}),refreshAfterReply(){},$:()=>({lastElementChild:{}}),
+  mcpInfo:{tools:0},renderChat(){},appendReply:()=>({}),refreshAfterReply(){},$:()=>({lastElementChild:{}}),
   chatSkillNames:()=>[],
   AbortController,TextEncoder,TextDecoder,performance,setTimeout:()=>1,clearTimeout(){},window:{addEventListener(){},removeEventListener(){}},document:{addEventListener(){},removeEventListener(){}},
   setBusy(){},paintLive(){},projectionLoaded:()=>false,headers:()=>({}),requestAnimationFrame:()=>1,cancelAnimationFrame(){},
@@ -24,7 +24,8 @@ function harness(){
    let read=false;return {ok:true,body:{getReader:()=>({read:async ()=>read?{done:true}:(read=true,{value:new TextEncoder().encode(data),done:false}),cancel:async ()=>{}})}};
   }};
  vm.createContext(ctxt);
- vm.runInContext(src.slice(start,end)+"\n"+src.slice(gen,genEnd),ctxt);
+ const efforts=src.slice(src.indexOf("const FAMILY_THINKING ="),src.indexOf("function loadThinking("));
+ vm.runInContext(efforts+"\n"+src.slice(start,end)+"\n"+src.slice(gen,genEnd),ctxt);
  return {ctxt,sent, reply:async(t="stop",d=true)=>{term=t;done=d;ctxt.messages.push({role:"user",text:"Synthetic question"});await ctxt.generateReply();}};
 }
 (async ()=>{
@@ -110,7 +111,7 @@ function harness(){
   assert.equal(els["s-thinking"].classes.has("seg--3"),wantSeg3,`seg--3 for ${family}`);
   for(const [k,v] of Object.entries(wantMap)){
    assert.equal(famCtxt.thinkingForFamily(k),v,`thinkingForFamily(${k}, ${family})`);
-   assert.equal(famCtxt.sharedDefaults({thinking:k,temperature:1,top_p:0.95,top_k:20}).reasoning_effort,v,`sharedDefaults(${k}, ${family})`);
+   assert.equal(famCtxt.sharedDefaults({thinking:k,museThinking:k,temperature:1,top_p:0.95,top_k:20}).reasoning_effort,v,`sharedDefaults(${k}, ${family})`);
   }
   for(const [k,v] of Object.entries(wantRadio)){
    assert.equal(famCtxt.thinkingRadioValue(k),v,`thinkingRadioValue(${k}, ${family})`);

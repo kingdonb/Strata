@@ -558,8 +558,10 @@ class ImageTerminalTrust(Case):
         self.assertEqual(len(lines), 4, r.stdout)
         self.assertIn(f"strata-glimmer 0.1.99.1, signed with {key('T')['key_id']}", r.stdout)
         self.assertIn(f"strata-inkling 0.1.99, signed with {key('U')['key_id']}", r.stdout)
-        # (the policy's self-test makes an empty install folder under the home's data folder; the image build gives it a home that is removed)
-        self.assertEqual(sorted(p.relative_to(self.tmp).as_posix() for p in (self.tmp / "home").rglob("*") if not p.is_dir()), [], "the check wrote a file into the home folder")
+        # (the policy's self-test makes an install folder under the home's data folder, and the Control keeps its answer about the card there
+        # (upstream 0.2.49, .backend-cache.json); the image build gives it a home that is removed)
+        self.assertEqual(sorted(p.relative_to(self.tmp).as_posix() for p in (self.tmp / "home").rglob("*") if not p.is_dir() and p.name != ".backend-cache.json"), [],
+                         "the check wrote a file into the home folder")
         self.assertEqual([p for p in staged_terminal("wolf").rglob("__pycache__")], [])
 
     def test_a_package_signed_with_the_other_trains_key_is_refused(self):

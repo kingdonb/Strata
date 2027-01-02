@@ -2213,11 +2213,12 @@ class GlimmerScript(unittest.TestCase):
 
     def test_it_stops_before_the_build_when_the_source_is_not_the_forks(self):
         build = self.text.index("python3 tools/packaging/glimmer/build.py")
-        for guard in ('[ -f LICENSE ] || {', '[ ! -e .git ] || {', 'grep -q "leaves_conversation" engine/src/glimmer/glimmer_engine.cu || {',
-                      'grep -q "restore_draft_kv" engine/src/glimmer/glimmer_engine.cu || {'):
+        for guard in ('[ -f LICENSE ] || {', '[ ! -e .git ] || {', 'grep -q "Chosen here, restored last" engine/src/glimmer/glimmer_engine.cu || {',
+                      'grep -q "restore_draft_kv" engine/src/glimmer/glimmer_engine.cu || {',
+                      'grep -q "trim_swa_checkpoints" engine/src/glimmer/glimmer_engine.cu || {'):
             self.assertLess(self.text.index(guard), build, guard)
         engine = (REPO / "engine" / "src" / "glimmer" / "glimmer_engine.cu").read_text(encoding="utf-8")
-        for word in ("leaves_conversation", "restore_draft_kv"):
+        for word in ("Chosen here, restored last", "restore_draft_kv", "trim_swa_checkpoints"):
             self.assertIn(word, engine)                                              # this tree has the fix the script asks for
 
     def test_the_workflow_gives_it_the_same_sources_as_a_build_by_hand(self):
