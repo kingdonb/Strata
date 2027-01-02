@@ -236,8 +236,13 @@ class ServeParityTest(unittest.TestCase):
 
     def test_vram_reserve_profile_and_binary_probe_12760(self):
         """#12760: ui_resource_profile='work' and explicit vram_reserve_mib forward --vram-reserve-mib when supported."""
+        import os
         import tempfile
+        from unittest import mock
         from strata_control import glimmer_family as gf
+        off = mock.patch.dict(os.environ, {"STRATA_NO_AUTO_CONVERSATION_CACHE": "1"})   # fork: its default --slot-cache-mib would come last on a PC with enough RAM
+        off.start()
+        self.addCleanup(off.stop)
         self.assertEqual(gf.vram_reserve_mib("work", 16.0), 1536)
         self.assertEqual(gf.vram_reserve_mib("work", 24.0), 1024)
         self.assertEqual(gf.vram_reserve_mib("work", 16.0, headless=True), 0)
